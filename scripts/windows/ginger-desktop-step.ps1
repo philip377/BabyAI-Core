@@ -27,25 +27,60 @@ function Write-ReadStage([string]$Stage) {
  [pscustomobject]@{stage=$Stage;elapsed_ms=$readClock.ElapsedMilliseconds;time_utc=[DateTime]::UtcNow.ToString('o')} |
   ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $OutputDirectory 'read-progress.jsonl') -Encoding UTF8
 }
+function Invoke-NewMatchingTab($Document) {
+ $tabDirectory=Join-Path $OutputDirectory 'matching-tab'
+ $tabRaw=@(& (Join-Path $PSScriptRoot 'ginger-new-matching-tab.ps1') -ConfirmNavigation `
+  -ExpectedProcessId $ownerId -ExpectedWindowHandle $window.ToInt64() `
+  -ExpectedDocumentNumber $Document.Number -ExpectedSupplier $Document.Supplier -OutputDirectory $tabDirectory)
+ $tab=ConvertFrom-Json -InputObject ($tabRaw -join [Environment]::NewLine)
+ if($tab -isnot [pscustomobject] -or $tab.status -isnot [string] -or
+    $tab.document_number_and_supplier_stable -isnot [bool] -or $tab.can_match -isnot [bool] -or
+    ($tab.process_id -isnot [int] -and $tab.process_id -isnot [long]) -or
+    ($tab.window_handle -isnot [int] -and $tab.window_handle -isnot [long]) -or
+    $tab.document.Number -isnot [string] -or $tab.document.Supplier -isnot [string] -or $tab.diagnostics -isnot [string] -or
+    $tab.status -cne 'new_matching_tab_visually_selected' -or $tab.document_number_and_supplier_stable -ne $true -or
+    $tab.process_id -ne $ownerId -or $tab.window_handle -ne $window.ToInt64() -or $tab.can_match -ne $false -or
+    $tab.document.Number -cne $Document.Number -or $tab.document.Supplier -cne $Document.Supplier -or
+    $tab.diagnostics -cne $tabDirectory) {
+  throw 'New matching tab returned a different context; no further input'
+ }
+ $tab | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'matching-tab-result.json') -Encoding UTF8
+}
 Write-ReadStage 'activate'
 [GingerMenuAccess]::ActivateForRead($window,$ownerId)
-Write-ReadStage 'initial_table'
+Write-ReadStage $(if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'})
 # Keep the original read failure before PowerShell formats or wraps stderr.
+if($Operation -eq 'Prepare' -and -not $ConfirmNavigation){throw 'Navigation confirmation required'}
 try {
- $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+ if($Operation -eq 'Prepare') {
+  $document=[GingerMenuAccess]::ReadDocumentIdentity($window,$ownerId)
+ } else {
+  $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+ }
 } catch {
  $initialFailure=$_.Exception.GetBaseException()
  $failureMessage=$initialFailure.Message
  if($failureMessage.Length -gt 8000){$failureMessage=$failureMessage.Substring(0,8000)}
- [pscustomobject]@{stage='initial_table';operation=$Operation;error_type=$initialFailure.GetType().FullName;
+ [pscustomobject]@{stage=$(if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'});operation=$Operation;error_type=$initialFailure.GetType().FullName;
   message=$failureMessage;navigation_started=$false;time_utc=[DateTime]::UtcNow.ToString('o')} |
   ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'initial-table-failure.json') -Encoding UTF8
  throw
 }
 if($Operation -eq 'Prepare') {
- if(-not $ConfirmNavigation){throw 'Navigation confirmation required'}
- $document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)
- [pscustomobject]@{operation='Prepare';document=$document;rows=$rows;time_utc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'navigation-intent.json') -Encoding UTF8
+ [pscustomobject]@{operation='Prepare';document=$document;process_id=$ownerId;window_handle=$window.ToInt64();time_utc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'navigation-intent.json') -Encoding UTF8
+ Write-ReadStage 'matching_tab'
+ Invoke-NewMatchingTab $document
+ Write-ReadStage 'matching_tab_verified'
+ # The active tab can legitimately change the entire table. Establish the row
+ # baseline only now; all later panel/search changes retain strict row guards.
+ Write-ReadStage 'table_after_tab'
+ $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+ if($rows.Length -eq 0){throw 'Product rows missing after tab selection; no further input'}
+ foreach($row in $rows) {
+  if($row.Observation.DocumentNumber -cne $document.Number -or $row.Observation.Supplier -cne $document.Supplier) {
+   throw 'Document changed after tab selection; no further input'
+  }
+ }
  [GingerMenuAccess]::OpenDocumentMatching($window,$ownerId,$document,$true)
  $deadline=[Diagnostics.Stopwatch]::StartNew()
  do {
@@ -62,7 +97,7 @@ if($Operation -eq 'Prepare') {
   Start-Sleep -Milliseconds 200
  } while($true)
  $afterDocument=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)
- if($afterDocument.Number -ne $document.Number -or $afterDocument.Supplier -ne $document.Supplier){throw 'Document changed during preparation'}
+ if($afterDocument.Number -cne $document.Number -or $afterDocument.Supplier -cne $document.Supplier){throw 'Document changed during preparation'}
  Write-ReadStage 'prepared_table'
  $preparedRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
  [GingerMenuAccess]::RequireSameProductRows($rows,$preparedRows,$true)

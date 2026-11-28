@@ -11,10 +11,12 @@ public class GingerSearchPendingException : InvalidOperationException {
  public GingerSearchPendingException(string message) : base(message) { }
 }
 public class GingerProductRow {
+ public PrepareObservation Observation = new PrepareObservation();
  public int Snapshot { get; set; }
  public long Table { get; set; }
  public bool Selected { get; set; }
 }
+public class PrepareObservation { public string DocumentNumber="document"; public string Supplier="supplier"; }
 public class GingerCandidateSnapshot { public string Marker { get; set; } }
 public class PrepareDocument { public string Number="document"; public string Supplier="supplier"; }
 public class PrepareView { public string Status="rows_observed_identity_unverified"; }
@@ -27,7 +29,8 @@ public static class GingerMenuAccess {
  public static bool Overflow, FilterContextConflict;
  public static string Pending;
  public static bool PendingThenOverflow,RepeatPending;
- public static string InitialFailure;
+ public static string InitialFailure, PostTabFailure;
+ public static bool WrongRowDocument;
  public static int FilterContextReads;
  public static List<string> Guards=new List<string>();
  public static void Reset() {
@@ -35,13 +38,20 @@ public static class GingerMenuAccess {
   ConflictRead=SelectionConflictRead=0; ChangeDocument=false; Guards.Clear();
   Overflow=FilterContextConflict=false; FilterContextReads=0;
   Pending="";PendingThenOverflow=RepeatPending=false;
-  InitialFailure="";
+  InitialFailure=PostTabFailure=""; WrongRowDocument=false;
  }
  public static GingerProductRow[] ReadProductRows(IntPtr window,uint owner) {
   RowReads++;
   if(RowReads==1 && InitialFailure!="") throw new InvalidOperationException(InitialFailure);
+  if(RowReads==1 && PostTabFailure!="") throw new InvalidOperationException(PostTabFailure);
   return new[] {new GingerProductRow {Snapshot=RowReads, Table=RowReads==ConflictRead?99:42,
+   Observation=new PrepareObservation {Supplier=WrongRowDocument?"other supplier":"supplier"},
    Selected=RowReads!=SelectionConflictRead}};
+ }
+ public static PrepareDocument ReadDocumentIdentity(IntPtr window,uint owner) {
+  DocumentReads++;
+  if(InitialFailure!="") throw new InvalidOperationException(InitialFailure);
+  return new PrepareDocument();
  }
  public static PrepareDocument ReadPriceDocument(IntPtr window,uint owner) {
   DocumentReads++;
@@ -104,7 +114,8 @@ function Invoke-PrepareFixture {
   [bool]$ChangeDocument=$false,[bool]$ConfirmNavigation=$true,
   [int]$ExpectedProcess=7,[long]$ExpectedTable=42,[string]$ExpectedFailure='',
   [bool]$Overflow=$false,[bool]$FilterContextConflict=$false,[bool]$PreviousFilterOnly=$false,[bool]$AmbiguousContext=$false,
-  [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='')
+  [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='',
+  [string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false)
  [GingerMenuAccess]::Reset()
  [GingerMenuAccess]::ConflictRead=$ConflictRead
  [GingerMenuAccess]::SelectionConflictRead=$SelectionConflictRead
@@ -115,6 +126,8 @@ function Invoke-PrepareFixture {
  [GingerMenuAccess]::PendingThenOverflow=$PendingThenOverflow
  [GingerMenuAccess]::RepeatPending=$RepeatPending
  [GingerMenuAccess]::InitialFailure=$InitialFailure
+ [GingerMenuAccess]::PostTabFailure=$PostTabFailure
+ [GingerMenuAccess]::WrongRowDocument=$WrongRowDocument
  $script:caseNumber++
  $caseRoot=Join-Path $fixtureRoot $script:caseNumber
  $OutputDirectory=Join-Path $caseRoot 'output'
@@ -133,8 +146,17 @@ function Invoke-PrepareFixture {
  $window=[IntPtr]::Zero; $ownerId=[uint32]7; $Position=2; $Word='needle'; $Enabled=$true
  $RequireFreshFilterContext=$false
  $stages=New-Object 'System.Collections.Generic.List[string]'
+ $tabState=@{Calls=0}
+ function Invoke-NewMatchingTab($Document) {
+  $tabState.Calls++
+  Require ($tabState.Calls -eq 1 -and [GingerMenuAccess]::RowReads -eq 0 -and [GingerMenuAccess]::OpenInputs -eq 0) 'Tab preparation repeated or required a table before tab selection'
+  Require ($Document.Number -ceq 'document' -and $Document.Supplier -ceq 'supplier') 'Wrong tab identity'
+  if($TabFailure -eq 'cancel'){throw [OperationCanceledException]::new('Synthetic tab cancel')}
+  if($TabFailure -eq 'timeout'){throw [TimeoutException]::new('Synthetic tab timeout')}
+  if($TabFailure){throw $TabFailure}
+ }
  function Write-ReadStage([string]$Stage) {
-  Require ($Stage -in @('prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
+  Require ($Stage -in @('matching_tab','matching_tab_verified','table_after_tab','prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
   $stages.Add($Stage)
  }
  $failed=$false
@@ -148,7 +170,8 @@ function Invoke-PrepareFixture {
  $initialFailurePath=Join-Path $OutputDirectory 'initial-table-failure.json'
  if($InitialFailure) {
   $initialReport=Get-Content -LiteralPath $initialFailurePath -Raw -Encoding UTF8 | ConvertFrom-Json
-  Require ($initialReport.stage -eq 'initial_table' -and $initialReport.operation -eq $Operation) 'Initial read failure lost its stage/operation'
+  $expectedInitialStage=if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'}
+  Require ($initialReport.stage -eq $expectedInitialStage -and $initialReport.operation -eq $Operation) 'Initial read failure lost its stage/operation'
   $expectedMessage=if($InitialFailure.Length -gt 8000){$InitialFailure.Substring(0,8000)}else{$InitialFailure}
   Require ($initialReport.message -ceq $expectedMessage) 'Original bounded failure message was not preserved'
   Require ($initialReport.error_type -eq 'System.InvalidOperationException' -and -not $initialReport.navigation_started) 'Initial failure was incorrectly attributed to navigation'
@@ -174,7 +197,7 @@ function Invoke-PrepareFixture {
   Documents=[GingerMenuAccess]::DocumentReads;Searches=[GingerMenuAccess]::SearchReads;
   SearchAtRow=[GingerMenuAccess]::FirstSearchAtRowRead;Opens=[GingerMenuAccess]::OpenInputs;
   Selects=[GingerMenuAccess]::SelectInputs;Filters=[GingerMenuAccess]::FilterInputs;
-  FilterContexts=[GingerMenuAccess]::FilterContextReads;Guards=[GingerMenuAccess]::Guards.ToArray()}
+  FilterContexts=[GingerMenuAccess]::FilterContextReads;Guards=[GingerMenuAccess]::Guards.ToArray();Tabs=$tabState.Calls}
 }
 
 try {
@@ -183,7 +206,7 @@ try {
     'Supplier price document table not verified; matching_tables=2; headers=[Название в прайсе | Цена | Товар]',
     ('Supplier price document table not verified; '+('x'*9000)))) {
    $initial=Invoke-PrepareFixture -Operation $operation -InitialFailure $initialFailure -ExpectedFailure 'Supplier price document table not verified'
-   Require ($initial.Rows -eq 1 -and $initial.Documents+$initial.Searches+$initial.FilterContexts -eq 0) "$operation repeated the failed initial read or reached search"
+   Require ($initial.Rows -eq [int]($operation -ne 'Prepare') -and $initial.Documents -eq [int]($operation -eq 'Prepare') -and $initial.Searches+$initial.FilterContexts+$initial.Tabs -eq 0) "$operation repeated the failed initial read or reached search"
    Require ($initial.Opens+$initial.Selects+$initial.Filters -eq 0) "$operation issued input after the initial read failure"
    Require ($initial.Stages.Count -eq 0) "$operation continued after the initial read failure"
   }
@@ -193,7 +216,16 @@ try {
  Require ($prepared.Saved.rows[0].Snapshot -eq 2) 'Prepare saved the initial or redundant snapshot instead of the prepared snapshot'
  Require (($prepared.Guards -join ',') -eq '1:2,2:3') 'Prepare or final source/selection comparison missing'
  Require ($prepared.Documents -eq 2 -and $prepared.Opens -eq 1 -and $prepared.Searches -eq 1) 'Prepare repeated input or skipped document verification'
- Require (($prepared.Stages -join ',') -eq 'prepared_table,search_pair,table_recheck,verified') 'Prepare stages include a redundant input read'
+ Require ($prepared.Tabs -eq 1) 'Prepare omitted the bound tab selection'
+ Require (($prepared.Stages -join ',') -eq 'matching_tab,matching_tab_verified,table_after_tab,prepared_table,search_pair,table_recheck,verified') 'Prepare stages omit the tab-before-table order'
+ foreach($tabFailure in @('Exact new matching tab label not uniquely recognized','cancel','timeout')) {
+  $blocked=Invoke-PrepareFixture -Operation Prepare -TabFailure $tabFailure -ExpectedFailure ($tabFailure -replace '^cancel$','Synthetic tab cancel' -replace '^timeout$','Synthetic tab timeout')
+  Require ($blocked.Tabs -eq 1 -and $blocked.Rows+$blocked.Opens+$blocked.Searches -eq 0) 'Failed tab was retried or reached table/panel/search'
+ }
+ $wrongRow=Invoke-PrepareFixture -Operation Prepare -WrongRowDocument $true -ExpectedFailure 'Document changed after tab selection'
+ Require ($wrongRow.Tabs -eq 1 -and $wrongRow.Rows -eq 1 -and $wrongRow.Opens+$wrongRow.Searches -eq 0) 'Rows of another document reached panel navigation'
+ $noTable=Invoke-PrepareFixture -Operation Prepare -PostTabFailure 'Supplier price document table not verified' -ExpectedFailure 'Supplier price document table not verified'
+ Require ($noTable.Tabs -eq 1 -and $noTable.Rows -eq 1 -and $noTable.Opens+$noTable.Searches -eq 0) 'Unverified table was retried or used'
 
  foreach($operation in @('Select','Filter')) {
   $result=Invoke-PrepareFixture -Operation $operation
@@ -217,7 +249,7 @@ try {
   $finalConflict=Invoke-PrepareFixture -Operation $operation -ConflictRead 3 -ExpectedFailure 'Table changed'
   Require ($finalConflict.Rows -eq 3 -and $finalConflict.Searches -eq 1) "$operation skipped the final table conflict check"
   $unconfirmed=Invoke-PrepareFixture -Operation $operation -ConfirmNavigation $false -ExpectedFailure 'confirmation required|Confirmed observation required'
-  Require ($unconfirmed.Rows -eq 1 -and $unconfirmed.Searches -eq 0 -and $unconfirmed.Opens+$unconfirmed.Selects+$unconfirmed.Filters -eq 0) "$operation acted without confirmation"
+  Require ($unconfirmed.Rows -eq [int]($operation -ne 'Prepare') -and $unconfirmed.Searches -eq 0 -and $unconfirmed.Opens+$unconfirmed.Selects+$unconfirmed.Filters+$unconfirmed.Tabs -eq 0) "$operation acted without confirmation"
  }
  foreach($operation in @('Select','Filter')) {
   $wrongProcess=Invoke-PrepareFixture -Operation $operation -ExpectedProcess 99 -ExpectedFailure 'Process changed'

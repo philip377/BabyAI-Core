@@ -258,6 +258,14 @@ Console.WriteLine("PASS: wrapped PowerShell table error, zero/ambiguous count di
 
 foreach (var (diagnostic, expected) in new[] {
     ("Product selection changed", "Выделение товара в Ginger изменилось"),
+    ("Document identity unavailable", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Document identity field unavailable", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Ambiguous document supplier", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Local Windows OCR timed out during recognize-text; shared budget 15000ms exhausted; no retry", "Распознавание вкладки Ginger не завершилось вовремя"),
+    ("Exact new matching tab label not uniquely recognized; no click", "Не удалось однозначно распознать вкладку"),
+    ("Selected-tab appearance not verified; no retry", "Не удалось подтвердить, что вкладка"),
+    ("Supplier price document changed after tab selection; no retry", "Документ Ginger изменился или результат подготовки"),
+    ("New matching tab returned a different context; no further input", "Документ Ginger изменился или результат подготовки"),
     ("Ginger UI is not responding; further input blocked", "Интерфейс Ginger не ответил вовремя") })
 {
     try

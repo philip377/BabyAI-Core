@@ -110,6 +110,18 @@ internal static class GingerDiagnostics
                     ? "Активное окно сменилось во время проверки Ginger. Проход остановлен; автоматический повтор запрещён. Подробности — в журнале сессии."
                     : error.Contains("Exactly one Ginger", StringComparison.OrdinalIgnoreCase)
                     ? "Не найдено единственное доступное окно Ginger. Открой Ginger и проверь, нет ли второго экземпляра."
+                    : unwrappedError.Contains("Document identity", StringComparison.OrdinalIgnoreCase) ||
+                      unwrappedError.Contains("Ambiguous document", StringComparison.OrdinalIgnoreCase)
+                    ? "Не удалось однозначно прочитать номер и поставщика открытого прайса Ginger. Подготовка остановлена; автоматического повтора нет. Подробности — в журнале сессии."
+                    : unwrappedError.Contains("Local Windows OCR timed out", StringComparison.OrdinalIgnoreCase)
+                    ? "Распознавание вкладки Ginger не завершилось вовремя. Подготовка остановлена; автоматического повтора нет. Подробности — в журнале сессии."
+                    : unwrappedError.Contains("Exact new matching tab label not uniquely recognized", StringComparison.OrdinalIgnoreCase)
+                    ? "Не удалось однозначно распознать вкладку «Сопоставление — новые». Нажатие на вкладку не выполнено. Подробности — в журнале сессии."
+                    : unwrappedError.Contains("Selected-tab appearance not verified", StringComparison.OrdinalIgnoreCase)
+                    ? "Не удалось подтвердить, что вкладка «Сопоставление — новые» стала активной. Дальнейшие действия остановлены; автоматического повтора нет."
+                    : unwrappedError.Contains("document changed", StringComparison.OrdinalIgnoreCase) ||
+                      unwrappedError.Contains("New matching tab returned a different context", StringComparison.OrdinalIgnoreCase)
+                    ? "Документ Ginger изменился или результат подготовки относится к другому контексту. Дальнейшие действия остановлены; нужно заново прочитать прайс."
                     : unwrappedError.Contains("Supplier price document table not verified", StringComparison.OrdinalIgnoreCase)
                     ? "Не удалось подтвердить единственную таблицу товаров открытого прайса Ginger. Проверь, что открыт сам документ нужного прайса и видна его таблица товаров; дождись загрузки и повтори чтение. Подробности сохранены в журнале сессии."
                     : error.Contains("Candidate panel missing", StringComparison.OrdinalIgnoreCase)

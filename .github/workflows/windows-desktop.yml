@@ -66,6 +66,9 @@ jobs:
       - name: Test Ginger document headers and bounded failure details without desktop access
         shell: powershell
         run: ./tests/ginger-navigation-smoke.ps1 -DocumentHeadersOnly
+      - name: Test Ginger document identity before table preparation without desktop access
+        shell: powershell
+        run: ./tests/ginger-document-identity-smoke.ps1
       - name: Test bounded Ginger search observation without input
         shell: powershell
         run: ./tests/ginger-search-wait-smoke.ps1
@@ -87,12 +90,18 @@ jobs:
       - name: Test tab OCR preprocessing on synthetic images
         shell: powershell
         run: ./tests/ginger-tab-image-smoke.ps1
+      - name: Test shared OCR task deadline and packaged helpers without WinRT
+        shell: powershell
+        run: ./tests/ginger-ocr-wait-smoke.ps1
       - name: Test bound tab selection without desktop access
         shell: powershell
         run: ./tests/ginger-tab-selection-smoke.ps1
       - name: Test tab caller binding and exact argument transport without desktop access
         shell: powershell
         run: ./tests/ginger-tab-binding-smoke.ps1
+      - name: Test Desktop tab-call context and failure routing without desktop access
+        shell: powershell
+        run: ./tests/ginger-desktop-tab-call-smoke.ps1
       - name: Install BabyAI Core package
         shell: pwsh
         run: python -m pip install -e ".[dev]"
