@@ -79,7 +79,7 @@ public static class GingerTabContrast {
 }
 '@
 [GingerMenuAccess]::RequireWindow($window,$processId)
-$initialDocument=[GingerMenuAccess]::ReadPriceDocument($window,$processId)
+$initialDocument=[GingerMenuAccess]::ReadDocumentIdentity($window,$processId)
 if($initialDocument.Number -cne $expectedDocument.Number -or $initialDocument.Supplier -cne $expectedDocument.Supplier) {
     throw 'Caller supplier price document changed; no navigation'
 }
@@ -129,7 +129,9 @@ function Invoke-TabOcr([string]$Path) {
 }
 # Begin bound tab selection orchestration.
 function Require-PriceDocument {
-    $document=[GingerMenuAccess]::ReadPriceDocument($window,$processId)
+    # Identity alone permits only the exact, visually verified tab transition.
+    # A full product-table proof is mandatory after that transition below.
+    $document=[GingerMenuAccess]::ReadDocumentIdentity($window,$processId)
     if($document.Number -cne $expectedDocument.Number -or $document.Supplier -cne $expectedDocument.Supplier){throw 'Supplier price document changed'}
 }
 function Require-TabGeometry($Expected) {
@@ -178,6 +180,10 @@ if($after.blue_ratio -lt 0.5 -or $othersBlue.Count -ne 0){throw 'Selected-tab ap
 [GingerMenuAccess]::RequireWindow($window,$processId)
 Require-PriceDocument
 Require-TabGeometry $candidates
+$confirmedDocument=[GingerMenuAccess]::ReadPriceDocument($window,$processId)
+if($confirmedDocument.Number -cne $expectedDocument.Number -or $confirmedDocument.Supplier -cne $expectedDocument.Supplier) {
+    throw 'Supplier price document changed after tab selection; no retry'
+}
 [pscustomobject]@{status='new_matching_tab_visually_selected';clicked=(-not $alreadySelected);can_match=$false;
     process_id=$processId;window_handle=$window.ToInt64();document=$expectedDocument;
     document_number_and_supplier_stable=$true;diagnostics=$directory} | ConvertTo-Json -Depth 4

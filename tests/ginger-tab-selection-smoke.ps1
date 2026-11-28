@@ -39,13 +39,14 @@ public class GingerTabCandidate {
     public long Handle,Parent; public int X,Y,Width,Height;
 }
 public static class GingerMenuAccess {
-    public static string Number,Supplier,GeometryChange,TargetFailure;
-    public static int DocumentReads,TabReads,TargetChecks,WindowChecks,Clicks;
+    public static string Number,Supplier,GeometryChange,TargetFailure,StrictFailure,FinalNumber,FinalSupplier;
+    public static int IdentityReads,StrictReads,TabReads,TargetChecks,WindowChecks,Clicks;
     public static bool UnknownClick;
     public static readonly List<string> Events=new List<string>();
     public static void Reset() {
         Number="Doc-A";Supplier="Supplier-A";GeometryChange=TargetFailure="";
-        DocumentReads=TabReads=TargetChecks=WindowChecks=Clicks=0;UnknownClick=false;Events.Clear();
+        StrictFailure="";FinalNumber=FinalSupplier=null;
+        IdentityReads=StrictReads=TabReads=TargetChecks=WindowChecks=Clicks=0;UnknownClick=false;Events.Clear();
     }
     private static void Owner(IntPtr root,uint process) {
         if(root.ToInt64()!=42 || process!=7) throw new Exception("Unexpected synthetic process/window");
@@ -53,9 +54,14 @@ public static class GingerMenuAccess {
     public static string Normalize(string value) {return (value ?? "").Replace("&","").Trim().ToLowerInvariant();}
     public static void RequireWindow(IntPtr root,uint process) {Owner(root,process);WindowChecks++;Events.Add("window");}
     public static void RequireForeground(IntPtr root,uint process) {Owner(root,process);if(TargetFailure!="")throw new Exception(TargetFailure);}
-    public static GingerPriceDocument ReadPriceDocument(IntPtr root,uint process) {
-        Owner(root,process);DocumentReads++;Events.Add("document");
+    public static GingerPriceDocument ReadDocumentIdentity(IntPtr root,uint process) {
+        Owner(root,process);IdentityReads++;Events.Add("document");
         return new GingerPriceDocument {Number=Number,Supplier=Supplier};
+    }
+    public static GingerPriceDocument ReadPriceDocument(IntPtr root,uint process) {
+        Owner(root,process);StrictReads++;Events.Add("strict_document");
+        if(StrictFailure!="")throw new InvalidOperationException(StrictFailure);
+        return new GingerPriceDocument {Number=FinalNumber ?? Number,Supplier=FinalSupplier ?? Supplier};
     }
     public static GingerTabCandidate[] TabCandidates(IntPtr root,uint process) {
         Owner(root,process);TabReads++;Events.Add("geometry");
@@ -200,7 +206,7 @@ function Start-Sleep([int]$Milliseconds) {
     [GingerMenuAccess]::Events.Add('settle')
 }
 function Invoke-SelectionCase {
-    param([string]$Name,[hashtable]$Options=@{},[string]$Failure='',[int]$ExpectedClicks=0,[switch]$PostFailure)
+    param([string]$Name,[hashtable]$Options=@{},[string]$Failure='',[int]$ExpectedClicks=0,[switch]$PostFailure,[int]$ExpectedStrictReads=0)
     [GingerMenuAccess]::Reset()
     $script:cases++
     $script:frameNames=[Collections.Generic.List[string]]::new()
@@ -211,6 +217,9 @@ function Invoke-SelectionCase {
     if($Options.ContainsKey('InitialSupplier')){[GingerMenuAccess]::Supplier=$Options.InitialSupplier}
     if($Options.ContainsKey('InitialGeometry')){[GingerMenuAccess]::GeometryChange=$Options.InitialGeometry}
     if($Options.ContainsKey('UnknownClick')){[GingerMenuAccess]::UnknownClick=$Options.UnknownClick}
+    if($Options.ContainsKey('StrictFailure')){[GingerMenuAccess]::StrictFailure=$Options.StrictFailure}
+    if($Options.ContainsKey('FinalNumber')){[GingerMenuAccess]::FinalNumber=$Options.FinalNumber}
+    if($Options.ContainsKey('FinalSupplier')){[GingerMenuAccess]::FinalSupplier=$Options.FinalSupplier}
     $window=[IntPtr]42;$processId=[uint32]7
     $expectedDocument=[GingerPriceDocument]@{Number='Doc-A';Supplier='Supplier-A'}
     $directory=Join-Path $fixtureRoot ([string]$script:cases)
@@ -224,6 +233,8 @@ function Invoke-SelectionCase {
     Require ([GingerMenuAccess]::Clicks -eq $ExpectedClicks) "$Name sent an unexpected or repeated click"
     Require ($script:ocrCalls -le 3) "$Name repeated OCR"
     Require ($script:waits -le 1) "$Name repeated a settling/input cycle"
+    $strictReads=if($Failure){$ExpectedStrictReads}else{1}
+    Require ([GingerMenuAccess]::StrictReads -eq $strictReads) "$Name skipped, repeated or prematurely attempted strict table proof"
     if($Failure) {
         Require ($null -ne $errorMessage -and $errorMessage.Contains($Failure)) "$Name failed unexpectedly: $errorMessage"
         Require ($null -eq $result) "$Name published a successful result after failure"
@@ -237,13 +248,20 @@ function Invoke-SelectionCase {
         Require ($result.diagnostics -ceq $directory) "$Name lost its diagnostic directory"
         Require ($result.process_id -eq 7 -and $result.window_handle -eq 42 -and $result.document.Number -ceq 'Doc-A' -and $result.document.Supplier -ceq 'Supplier-A') "$Name returned an unbound process/document result"
         Require ($script:ocrCalls -eq 3 -and $script:frameNames.Count -eq 9 -and $script:waits -eq 1) "$Name skipped full OCR/recheck/after observations"
-        Require ([GingerMenuAccess]::DocumentReads -ge 3 -and [GingerMenuAccess]::TabReads -ge 3) "$Name skipped document or whole-tab rechecks"
+        Require ([GingerMenuAccess]::IdentityReads -ge 3 -and [GingerMenuAccess]::TabReads -ge 3) "$Name skipped identity or whole-tab rechecks"
         $events=@([GingerMenuAccess]::Events)
         $lastRecheck=[Array]::IndexOf($events,'frame:recheck-2')
         $action=if($ExpectedClicks -eq 1){[Array]::IndexOf($events,('click:'+(100+$scenario.TargetIndex)))}else{[Array]::IndexOf($events,'settle')}
         Require ($lastRecheck -ge 0 -and $action -gt $lastRecheck) "$Name changed the input ordering"
         Require (@($events[($lastRecheck+1)..($action-1)] | Where-Object {$_ -ceq 'document'}).Count -ge 1) "$Name did not recheck the document after the final recheck frame"
         Require (@($events[($lastRecheck+1)..($action-1)] | Where-Object {$_ -ceq ('target:'+(100+$scenario.TargetIndex))}).Count -ge 1) "$Name did not verify the native target before click/accept"
+    }
+    if([GingerMenuAccess]::StrictReads -gt 0) {
+        $events=@([GingerMenuAccess]::Events)
+        $strictIndex=[Array]::IndexOf($events,'strict_document')
+        $afterIndices=@(for($index=0;$index -lt $events.Count;$index++){if($events[$index] -like 'frame:after*'){$index}})
+        Require ($afterIndices.Count -eq 3 -and $strictIndex -gt $afterIndices[-1]) "$Name used strict proof before observing the final tab appearance"
+        Require ($events[-1] -ceq 'strict_document') "$Name continued observation or input after the final strict proof/result failure"
     }
     return [pscustomobject]@{Frames=@($script:frameNames);Events=@([GingerMenuAccess]::Events);Ocr=$script:ocrCalls;Waits=$script:waits}
 }
@@ -301,6 +319,18 @@ try {
     $unknown=Invoke-SelectionCase 'unknown click outcome' @{UnknownClick=$true} -Failure 'Tab click outcome unknown' -ExpectedClicks 1
     Require ($unknown.Waits -eq 0 -and @($unknown.Frames | Where-Object {$_ -like 'after*'}).Count -eq 0) 'Unknown input continued to postprocessing or retry'
     [void](Invoke-SelectionCase 'cancellation before input' @{Changes=@{'after:recheck-2'='cancel'}} -Failure 'Synthetic cancellation')
+    foreach($selected in $false,$true) {
+        foreach($count in 0,2) {
+            $message="matching_tables=$count; Supplier price document table not verified"
+            [void](Invoke-SelectionCase "final table count $count selected=$selected" @{AlreadySelected=$selected;StrictFailure=$message} -Failure $message -ExpectedClicks ([int](-not $selected)) -PostFailure -ExpectedStrictReads 1)
+        }
+        foreach($field in 'FinalNumber','FinalSupplier') {
+            foreach($value in 'different','doc-a','supplier-a') {
+                $options=@{AlreadySelected=$selected};$options[$field]=$value
+                [void](Invoke-SelectionCase "final $field/$value selected=$selected" $options -Failure 'Supplier price document changed after tab selection' -ExpectedClicks ([int](-not $selected)) -PostFailure -ExpectedStrictReads 1)
+            }
+        }
+    }
     Write-Output "PASS: $script:cases bound tab scenarios, $script:checks checks + $nativeChecks production native-guard checks; no native UI or model"
 } finally {
     $cleanup=[IO.Path]::GetFullPath($fixtureRoot)

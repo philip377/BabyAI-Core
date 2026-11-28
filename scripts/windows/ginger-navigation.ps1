@@ -598,7 +598,6 @@ public static class GingerMenuAccess {
             observedHeaders.Count+"; headers="+String.Join("; ",groups.ToArray());
     }
     public static GingerPriceDocument ReadPriceDocument(IntPtr root,uint process) {
-        string number=null,supplier=null;
         int tables=0;
         List<string[]> observedHeaders=Headers(root,process);
         foreach(string[] headers in observedHeaders) {
@@ -609,6 +608,12 @@ public static class GingerMenuAccess {
             if((records || matching) && Column(headers,"товар")>=0) tables++;
         }
         if(tables!=1) throw new InvalidOperationException(DocumentTableFailure(tables,observedHeaders));
+        return ReadDocumentIdentity(root,process);
+    }
+    // Identity fields can bind tab preparation before a product table is visible.
+    // They do not verify a product table, selected row or permission to write.
+    public static GingerPriceDocument ReadDocumentIdentity(IntPtr root,uint process) {
+        string number=null,supplier=null;
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
             IAccessible value=Client(hwnd);

@@ -23,6 +23,7 @@ if($DocumentHeadersOnly) {
         'public static List<string[]> Headers(',
         'private static int Column(',
         'private static string DocumentTableFailure(',
+        'public static GingerPriceDocument ReadDocumentIdentity(',
         'public static GingerPriceDocument ReadPriceDocument('
     ) | ForEach-Object {Get-DocumentMethod $_}
     $fixture=@'
