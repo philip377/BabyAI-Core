@@ -171,8 +171,10 @@ try
             TimeSpan.FromSeconds(10), CancellationToken.None, failureFolder);
         throw new Exception("Failed subprocess accepted");
     }
-    catch (InvalidOperationException)
+    catch (InvalidOperationException ex)
     {
+        if (!ex.Message.Contains("Драйвер Ginger завершился с кодом 7"))
+            throw new Exception("Unrecognized failures lost the generic exit diagnostic", ex);
         var reports = Directory.GetFiles(failureFolder, "subprocess-failure-*.json");
         if (reports.Length != 1) throw new Exception("Missing failure report");
         using var report = JsonDocument.Parse(File.ReadAllText(reports[0]));
@@ -183,6 +185,76 @@ try
 }
 finally { if (Directory.Exists(failureFolder)) Directory.Delete(failureFolder, true); }
 Console.WriteLine("PASS: original subprocess error and exit code retained locally");
+
+// Same PowerShell method-invocation wrapper and mid-word break as the installed
+// initial ReadProductRows failure; only the machine-specific path is replaced.
+var tableError = "C:\\fixture\\app\\Ginger\\ging\r\n" +
+    "er-desktop-step.ps1 : Исключение при вызове \"ReadProductRows\" с \"2\" аргументами: \"Supplier price document table not ver\r\n" +
+    "ified\"\r\n" +
+    "    + CategoryInfo          : NotSpecified: (:) [ginger-desktop-step.ps1], MethodInvocationException\r\n" +
+    "    + FullyQualifiedErrorId : InvalidOperationException,ginger-desktop-step.ps1\r\n \r\n";
+var temporaryRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
+var tableFailureFolder = Path.Combine(temporaryRoot, "ginger-table-error-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    async Task CheckTableFailure(string command, string caseName, string? exactError = null, int? expectedTableCount = null)
+    {
+        var folder = Path.Combine(tableFailureFolder, caseName);
+        try
+        {
+            await GingerDiagnostics.RunAsync(Command("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + command),
+                TimeSpan.FromSeconds(10), CancellationToken.None, folder);
+            throw new Exception("Unverified supplier table accepted");
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!ex.Message.StartsWith("Не удалось подтвердить единственную таблицу товаров открытого прайса Ginger.", StringComparison.Ordinal) ||
+                !ex.Message.Contains("дождись загрузки и повтори чтение") ||
+                ex.Message.Contains("прайс закрыт") || ex.Message.Contains("действий не было"))
+                throw new Exception("Supplier-table diagnostic is missing or overstates the cause/outcome", ex);
+            var reports = Directory.GetFiles(folder, "subprocess-failure-*.json");
+            if (reports.Length != 1) throw new Exception("Supplier-table failure did not save exactly one report");
+            using var report = JsonDocument.Parse(File.ReadAllText(reports[0]));
+            var original = report.RootElement.GetProperty("stderr").GetString()!;
+            var unwrapped = original.Replace("\r", "").Replace("\n", "");
+            if (report.RootElement.GetProperty("exit_code").GetInt32() != 1 ||
+                (exactError is not null && original != exactError) ||
+                !unwrapped.Contains("Supplier price document table not verified") ||
+                (expectedTableCount.HasValue && !unwrapped.Contains("matching_tables=" + expectedTableCount)) ||
+                !original.Contains("MethodInvocationException") ||
+                report.RootElement.GetProperty("stdout").GetString() != "")
+                throw new Exception("Original supplier-table PowerShell failure was altered or lost");
+        }
+    }
+
+    var encodedError = Convert.ToBase64String(Encoding.UTF8.GetBytes(tableError));
+    await CheckTableFailure($"[Console]::Error.Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encodedError}'))); exit 1",
+        "wrapped-initial-read", tableError);
+
+    // Both diagnostic counts must retain the same cautious message. The native
+    // table-count predicate itself is covered by ginger-navigation-smoke.ps1.
+    foreach (var count in new[] { 0, 2 })
+    {
+        var countedError = tableError.Replace("Supplier price document table not ver\r\nified",
+            $"matching_tables={count}; Supplier price document table not verified; header_groups={count}; headers=[]");
+        var encodedCountedError = Convert.ToBase64String(Encoding.UTF8.GetBytes(countedError));
+        await CheckTableFailure($"[Console]::Error.Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encodedCountedError}'))); exit 1",
+            "table-count-" + count, countedError, count);
+    }
+}
+finally
+{
+    var cleanup = Path.GetFullPath(tableFailureFolder);
+    if (Path.GetDirectoryName(cleanup) != temporaryRoot || !Path.GetFileName(cleanup).StartsWith("ginger-table-error-test-", StringComparison.Ordinal))
+        throw new Exception("Unexpected table-error fixture cleanup path");
+    if (Directory.Exists(cleanup))
+    {
+        if ((File.GetAttributes(cleanup) & FileAttributes.ReparsePoint) != 0)
+            throw new Exception("Unexpected table-error fixture reparse point");
+        Directory.Delete(cleanup, true);
+    }
+}
+Console.WriteLine("PASS: wrapped PowerShell table error, zero/ambiguous count diagnostics, original failure reports");
 
 foreach (var (diagnostic, expected) in new[] {
     ("Product selection changed", "Выделение товара в Ginger изменилось"),

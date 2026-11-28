@@ -576,15 +576,39 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Foreground changed during observation; expected="+root.ToInt64()+", observed="+foreground.ToInt64()+", owner="+foregroundProcess);
         }
     }
+    private static string DocumentTableFailure(int tables,List<string[]> observedHeaders) {
+        // Diagnostics reuse the completed header read, never row contents or a
+        // second native observation. Bound every dimension and mark truncation.
+        List<string> groups=new List<string>();
+        for(int group=0;group<Math.Min(observedHeaders.Count,6);group++) {
+            string[] headers=observedHeaders[group];
+            List<string> columns=new List<string>();
+            for(int column=0;column<Math.Min(headers.Length,16);column++) {
+                string header=headers[column] ?? "";
+                StringBuilder text=new StringBuilder();
+                for(int i=0;i<Math.Min(header.Length,64);i++) text.Append(Char.IsControl(header[i]) ? ' ' : header[i]);
+                if(header.Length>64) text.Append("...");
+                columns.Add(text.ToString());
+            }
+            if(headers.Length>16) columns.Add("... +"+(headers.Length-16)+" columns");
+            groups.Add("["+String.Join(" | ",columns.ToArray())+"]");
+        }
+        if(observedHeaders.Count>6) groups.Add("... +"+(observedHeaders.Count-6)+" header groups");
+        return "matching_tables="+tables+"; Supplier price document table not verified; header_groups="+
+            observedHeaders.Count+"; headers="+String.Join("; ",groups.ToArray());
+    }
     public static GingerPriceDocument ReadPriceDocument(IntPtr root,uint process) {
         string number=null,supplier=null;
         int tables=0;
-        foreach(string[] headers in Headers(root,process)) {
-            bool records=Column(headers,"название у поставщика")>=0 && Column(headers,"цена в прайсе")>=0 && Column(headers,"новый")>=0;
+        List<string[]> observedHeaders=Headers(root,process);
+        foreach(string[] headers in observedHeaders) {
+            // "Новый" is optional metadata; row reading uses only these columns
+            // plus "Товар". Document identity and table uniqueness stay required.
+            bool records=Column(headers,"название у поставщика")>=0 && Column(headers,"цена в прайсе")>=0;
             bool matching=Column(headers,"название в прайсе")>=0 && Column(headers,"цена")>=0;
             if((records || matching) && Column(headers,"товар")>=0) tables++;
         }
-        if(tables!=1) throw new InvalidOperationException("Supplier price document table not verified");
+        if(tables!=1) throw new InvalidOperationException(DocumentTableFailure(tables,observedHeaders));
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
             IAccessible value=Client(hwnd);

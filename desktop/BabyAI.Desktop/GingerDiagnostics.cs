@@ -101,12 +101,17 @@ internal static class GingerDiagnostics
                     await File.WriteAllTextAsync(Path.Combine(failureDirectory, "subprocess-failure-" + Guid.NewGuid().ToString("N") + ".json"),
                         JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }), Encoding.UTF8, CancellationToken.None);
                 }
+                // Windows PowerShell can wrap an exception message inside a word.
+                // Match that presentation without changing the original saved stderr.
+                var unwrappedError = error.Replace("\r", "").Replace("\n", "");
                 var reason = error.Contains("Ginger activation blocked before observation", StringComparison.OrdinalIgnoreCase)
                     ? "Не удалось сделать Ginger активным перед чтением. Проход остановлен без автоматического повтора. Закрой мешающие окна установщиков или диалогов и открой Ginger."
                     : error.Contains("Foreground changed", StringComparison.OrdinalIgnoreCase)
                     ? "Активное окно сменилось во время проверки Ginger. Проход остановлен; автоматический повтор запрещён. Подробности — в журнале сессии."
                     : error.Contains("Exactly one Ginger", StringComparison.OrdinalIgnoreCase)
                     ? "Не найдено единственное доступное окно Ginger. Открой Ginger и проверь, нет ли второго экземпляра."
+                    : unwrappedError.Contains("Supplier price document table not verified", StringComparison.OrdinalIgnoreCase)
+                    ? "Не удалось подтвердить единственную таблицу товаров открытого прайса Ginger. Проверь, что открыт сам документ нужного прайса и видна его таблица товаров; дождись загрузки и повтори чтение. Подробности сохранены в журнале сессии."
                     : error.Contains("Candidate panel missing", StringComparison.OrdinalIgnoreCase)
                     ? "Не найдена панель кандидатов Ginger. Проверь, что прайс открыт двойным кликом, выбрана вкладка «Сопоставление — новые» и включено «Дополнительно → Сопоставления снизу». Дождись загрузки и повтори чтение прайса."
                     : error.Contains("Product selection changed", StringComparison.OrdinalIgnoreCase)

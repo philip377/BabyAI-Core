@@ -1,7 +1,142 @@
 ﻿# Run with Windows PowerShell 5.1 -STA. All actions target this test's own form.
-param([switch]$InteractiveInput)
+param([switch]$InteractiveInput,[switch]$DocumentHeadersOnly)
 $ErrorActionPreference = 'Stop'
 $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows/ginger-navigation.ps1'))
+if($DocumentHeadersOnly) {
+    if($InteractiveInput){throw 'Document header tests never permit interactive input'}
+    # Compile only the production recognizer/diagnostic methods with synthetic
+    # accessibility data. No driver import, Windows Form, native API or UI input.
+    function Get-DocumentMethod([string]$Signature) {
+        $start=$source.IndexOf($Signature,[StringComparison]::Ordinal)
+        if($start -lt 0){throw "Production method missing: $Signature"}
+        $brace=$source.IndexOf('{',$start);$depth=1;$end=$brace+1
+        while($end -lt $source.Length -and $depth -gt 0) {
+            if($source[$end] -eq '{'){$depth++}
+            if($source[$end] -eq '}'){$depth--}
+            $end++
+        }
+        if($depth -ne 0){throw 'Production method boundary missing'}
+        return $source.Substring($start,$end-$start)
+    }
+    $methods=@(
+        'public static string Normalize(',
+        'public static List<string[]> Headers(',
+        'private static int Column(',
+        'private static string DocumentTableFailure(',
+        'public static GingerPriceDocument ReadPriceDocument('
+    ) | ForEach-Object {Get-DocumentMethod $_}
+    $fixture=@'
+using System;
+using System.Collections.Generic;
+using System.Text;
+public sealed class GingerPriceDocument { public string Number,Supplier; public bool CanWrite=false; }
+public static class DocumentHeaderFixture {
+    private interface IAccessible {
+        object get_accRole(int child); string get_accName(int child); string get_accValue(int child);
+    }
+    private sealed class Node : IAccessible {
+        public int Role; public string Name="",Value="ROW_PRIVATE_CONTENT"; public bool Visible=true;
+        public string[] Columns=new string[0];
+        public object get_accRole(int child) {return Role;}
+        public string get_accName(int child) {return Name;}
+        public string get_accValue(int child) {ValueReads++;return Value;}
+    }
+    private sealed class GingerMenuNode {public string Name="";}
+    private static Dictionary<long,Node> nodes=new Dictionary<long,Node>();
+    private static int HeaderReads,WindowReads,ValueReads,checks;
+    private static void RequireWindow(IntPtr root,uint process) {
+        if(root.ToInt64()!=1 || process!=1) throw new InvalidOperationException("Wrong synthetic owner");
+    }
+    private static List<IntPtr> Windows(IntPtr root,uint process) {
+        RequireWindow(root,process);WindowReads++;
+        List<long> keys=new List<long>(nodes.Keys);keys.Sort();
+        return keys.ConvertAll(key=>new IntPtr(key));
+    }
+    private static bool IsWindowVisible(IntPtr handle) {return nodes[handle.ToInt64()].Visible;}
+    private static void GetClassNameW(IntPtr handle,StringBuilder name,int count) {name.Append("FixtureGrid");}
+    private static IAccessible Client(IntPtr handle) {return nodes[handle.ToInt64()];}
+    private static string[] TableHeaders(IAccessible table) {HeaderReads++;return ((Node)table).Columns;}
+    private static void Walk(IAccessible value,int child,string path,int depth,List<GingerMenuNode> result) {
+        throw new InvalidOperationException("Unexpected native header traversal");
+    }
+    private static readonly string[] Records={"Название у поставщика","Цена в прайсе","Товар"};
+    private static readonly string[] Matching={"Название в прайсе","Цена","Товар"};
+    private static void Reset(string[] columns) {
+        nodes.Clear();HeaderReads=WindowReads=ValueReads=0;
+        nodes.Add(1,new Node {Role=9});
+        nodes.Add(10,new Node {Role=24,Columns=columns});
+        nodes.Add(11,new Node {Role=42,Name="Номер",Value="document-1"});
+        nodes.Add(12,new Node {Role=42,Name="Поставщик",Value="supplier-A"});
+    }
+    private static void Check(bool condition,string message) {checks++;if(!condition)throw new Exception(message);}
+    private static string Denied() {
+        try {ReadPriceDocument(new IntPtr(1),1);}
+        catch(InvalidOperationException error) {checks++;return error.Message;}
+        throw new Exception("Invalid document was accepted");
+    }
+'@ + [Environment]::NewLine + ($methods -join [Environment]::NewLine) + @'
+
+    public static int Run() {
+        foreach(string[] columns in new[] {Records,Matching,
+            new[] {"Название у поставщика","Цена в прайсе","Новый","Товар"},
+            new[] {" Название у поставщика ","&Цена в прайсе","ТОВАР"}}) {
+            Reset(columns);var document=ReadPriceDocument(new IntPtr(1),1);
+            Check(document.Number=="document-1" && document.Supplier=="supplier-A" && !document.CanWrite,
+                "Recognized layout lost document identity or granted write permission");
+            Check(HeaderReads==1 && WindowReads==2 && ValueReads==2,"Unexpected repeated header read");
+        }
+        foreach(string[] layout in new[] {Records,Matching}) {
+            for(int missing=0;missing<layout.Length;missing++) {
+                string[] columns=(string[])layout.Clone();columns[missing]="Unrelated";
+                Reset(columns);string failure=Denied();
+                Check(failure.StartsWith("matching_tables=0;",StringComparison.Ordinal),"Missing required column not diagnosed");
+                Check(failure.Contains("Unrelated") && !failure.Contains("ROW_PRIVATE_CONTENT"),"Header diagnostic lost provenance");
+                Check(HeaderReads==1 && WindowReads==1 && ValueReads==0,"Failure reread headers or read data cells");
+            }
+        }
+        Reset(new[] {"Номер","Поставщик","Дата","Вкл в сводный"});
+        Check(Denied().StartsWith("matching_tables=0;",StringComparison.Ordinal),"Price journal mistaken for product document");
+        Reset(Records);nodes[10].Visible=false;
+        string hidden=Denied();
+        Check(hidden.Contains("header_groups=0") && HeaderReads==0 && ValueReads==0,"Hidden table was accepted or read");
+        Reset(new string[0]);
+        Check(Denied().Contains("header_groups=0"),"Missing accessible headers accepted");
+        Reset(Records);nodes.Add(20,new Node {Role=24,Columns=Matching});
+        string ambiguous=Denied();
+        Check(ambiguous.StartsWith("matching_tables=2;",StringComparison.Ordinal) && ambiguous.Contains("header_groups=2"),
+            "Ambiguous tables confused with missing tables");
+        Check(HeaderReads==2 && WindowReads==1 && ValueReads==0,"Ambiguity reread headers or document fields");
+        Reset(Records);nodes.Add(20,new Node {Role=24,Columns=Matching,Visible=false});
+        Check(ReadPriceDocument(new IntPtr(1),1).Number=="document-1" && HeaderReads==1,"Hidden second table caused ambiguity");
+        foreach(long field in new long[] {11,12}) {
+            Reset(Records);nodes[field].Value="";
+            Check(Denied().Contains("identity field unavailable"),"Empty identity was accepted");
+            Reset(Records);nodes.Remove(field);
+            Check(Denied().Contains("identity unavailable"),"Missing identity was accepted");
+            Reset(Records);nodes.Add(20,new Node {Role=42,Name=nodes[field].Name,Value=nodes[field].Value});
+            Check(Denied().Contains("Ambiguous document"),"Duplicate identity was accepted");
+        }
+        Reset(Records);nodes.Add(20,new Node {Role=24,Columns=new[] {"Unrelated","Columns"}});
+        Check(ReadPriceDocument(new IntPtr(1),1).Supplier=="supplier-A","Unrelated table became a document");
+        Reset(Records);nodes.Remove(10);
+        string[] oversized=new string[20];
+        for(int column=0;column<oversized.Length;column++) oversized[column]="Header\r\n\t"+new string('x',400);
+        for(int group=0;group<8;group++) nodes.Add(20+group,new Node {Role=24,Columns=oversized});
+        string bounded=Denied();
+        Check(bounded.Length<7000 && bounded.Contains("... +4 columns") && bounded.Contains("... +2 header groups"),
+            "Large diagnostics were unbounded or silently truncated");
+        Check(!bounded.Contains("\r") && !bounded.Contains("\n") && !bounded.Contains("\t"),"Control characters escaped diagnostic boundary");
+        Check(HeaderReads==8 && WindowReads==1 && ValueReads==0 && !bounded.Contains("ROW_PRIVATE_CONTENT"),
+            "Bounded diagnostics collected data or performed extra native observations");
+        return checks;
+    }
+}
+'@
+    Add-Type -TypeDefinition $fixture -Language CSharp
+    $checks=[DocumentHeaderFixture]::Run()
+    Write-Output "PASS: $checks production document/header checks; no windows, native UI, input or model"
+    return
+}
 # The fixture must keep pumping its own window while the driver runs on another thread.
 $source = $source.Replace('public static class GingerMenuAccess {', 'public static class GingerMenuAccess { public static System.Threading.Tasks.Task ActivateFixtureAsync(IntPtr root,uint owner) { return System.Threading.Tasks.Task.Run(() => ActivateForRead(root,owner)); }')
 $boundary = $source.IndexOf('$processes = @(')
@@ -225,6 +360,50 @@ try {
     [Windows.Forms.Application]::DoEvents()
     $document=[GingerMenuAccess]::ReadPriceDocument($root,$ownerId)
     if($document.Number -ne '1' -or $document.Supplier -ne 'Supplier A' -or $document.CanWrite){throw 'Wrong document identity'}
+    $grid.Columns[0].HeaderText='Название у поставщика'
+    $grid.Columns[1].HeaderText='Цена в прайсе'
+    [Windows.Forms.Application]::DoEvents()
+    $recordsDocument=[GingerMenuAccess]::ReadPriceDocument($root,$ownerId)
+    if($recordsDocument.Number -ne $document.Number -or $recordsDocument.Supplier -ne $document.Supplier -or $recordsDocument.CanWrite){
+        throw 'Records layout without optional New column lost document identity'
+    }
+    foreach($index in @(0,1,2)) {
+        $header=$grid.Columns[$index].HeaderText
+        $grid.Columns[$index].HeaderText='Unrelated'
+        [Windows.Forms.Application]::DoEvents()
+        $failure=$null
+        try{[void][GingerMenuAccess]::ReadPriceDocument($root,$ownerId)}catch{$failure=$_.Exception.GetBaseException().Message}
+        if($null -eq $failure -or -not $failure.StartsWith('matching_tables=0;') -or -not $failure.Contains('Unrelated')){
+            throw 'Missing required records column was accepted or not diagnosed'
+        }
+        $grid.Columns[$index].HeaderText=$header
+    }
+    $grid.ColumnHeadersVisible=$false
+    [Windows.Forms.Application]::DoEvents()
+    $failure=$null
+    try{[void][GingerMenuAccess]::ReadPriceDocument($root,$ownerId)}catch{$failure=$_.Exception.GetBaseException().Message}
+    if($null -eq $failure -or -not $failure.StartsWith('matching_tables=0;')){throw 'Hidden document headers accepted'}
+    $grid.ColumnHeadersVisible=$true
+    $otherDocument=New-Object Windows.Forms.DataGridView
+    try {
+        foreach($header in @('Название в прайсе','Цена','Товар')){[void]$otherDocument.Columns.Add($header,$header)}
+        $form.Controls.Add($otherDocument)
+        $otherDocument.BringToFront()
+        [Windows.Forms.Application]::DoEvents()
+        $failure=$null
+        try{[void][GingerMenuAccess]::ReadPriceDocument($root,$ownerId)}catch{$failure=$_.Exception.GetBaseException().Message}
+        if($null -eq $failure -or -not $failure.StartsWith('matching_tables=2;')){throw 'Ambiguous records/matching tables accepted'}
+    } finally {$otherDocument.Dispose()}
+    $newColumn=$grid.Columns.Add('OptionalNew','Новый')
+    [Windows.Forms.Application]::DoEvents()
+    if(([GingerMenuAccess]::ReadPriceDocument($root,$ownerId)).Number -ne '1'){throw 'Records layout with optional New column rejected'}
+    $grid.Columns.RemoveAt($newColumn)
+    $grid.Columns[0].HeaderText='Название в прайсе'
+    $grid.Columns[1].HeaderText='Цена'
+    [Windows.Forms.Application]::DoEvents()
+    $document=[GingerMenuAccess]::ReadPriceDocument($root,$ownerId)
+    if($document.Number -ne '1' -or $document.Supplier -ne 'Supplier A' -or $document.CanWrite){throw 'Previous matching layout regressed'}
+    Write-Output 'PASS: optional New column; required, hidden and ambiguous document headers; bounded failure diagnostics'
     $denied=$false
     try{[GingerMenuAccess]::OpenDocumentMatching($root,$ownerId,$document,$false)}catch{$denied=$true}
     if(-not $denied -or $script:matchingInvocations -ne 0){throw 'Unconfirmed document menu accepted'}
@@ -254,6 +433,14 @@ try {
     if($observed.Title -ne 'Synthetic perfume 100 ml' -or $observed.PriceText -ne '123,45' -or
        $observed.LinkedProductText -ne '<не указано>' -or $observed.ObservedRowPosition -ne 1 -or
        $observed.IdentityVerified -or $observed.CanMatch){throw 'Product observation incorrectly identified or authorized'}
+    $grid.Columns[0].HeaderText='Название у поставщика'
+    $grid.Columns[1].HeaderText='Цена в прайсе'
+    [Windows.Forms.Application]::DoEvents()
+    $recordsObserved=[GingerMenuAccess]::ReadSelectedProduct($root,$ownerId)
+    [GingerMenuAccess]::RequireSameSelectedProduct($observed,$recordsObserved)
+    $grid.Columns[0].HeaderText='Название в прайсе'
+    $grid.Columns[1].HeaderText='Цена'
+    [Windows.Forms.Application]::DoEvents()
     foreach($i in @(1,2)) {
         $grid.Rows[$i].Cells[0].Value='Same displayed product'
         $grid.Rows[$i].Cells[1].Value='125,00'
