@@ -653,15 +653,22 @@ public static class GingerMenuAccess {
         }
         return result.ToArray();
     }
-    public static void ClickVerifiedTab(IntPtr root,uint process,GingerTabCandidate expected,bool confirmed) {
-        if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
-        RequireWindow(root,process);
+    public static void RequireTabTarget(IntPtr root,uint process,GingerTabCandidate expected) {
+        if(expected==null) throw new InvalidOperationException("Tab target missing");
+        RequireForeground(root,process);
         RequireInputScale(root);
         GingerTabCandidate[] matches=Array.FindAll(TabCandidates(root,process),c=>c.Handle==expected.Handle && c.Parent==expected.Parent &&
             c.X==expected.X && c.Y==expected.Y && c.Width==expected.Width && c.Height==expected.Height);
         if(matches.Length!=1 || GetForegroundWindow()!=root) throw new InvalidOperationException("Tab target changed");
         Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         if(WindowFromPoint(point)!=new IntPtr(expected.Handle)) throw new InvalidOperationException("Tab is covered");
+        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
+        if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height) throw new InvalidOperationException("Tab outside desktop");
+    }
+    public static void ClickVerifiedTab(IntPtr root,uint process,GingerTabCandidate expected,bool confirmed) {
+        if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
+        RequireTabTarget(root,process,expected);
+        Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
         if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height) throw new InvalidOperationException("Tab outside desktop");
         int x=(int)(((long)(point.X-left)*65536+32768)/width),y=(int)(((long)(point.Y-top)*65536+32768)/height);
