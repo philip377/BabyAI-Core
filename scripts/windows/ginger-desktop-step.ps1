@@ -30,7 +30,18 @@ function Write-ReadStage([string]$Stage) {
 Write-ReadStage 'activate'
 [GingerMenuAccess]::ActivateForRead($window,$ownerId)
 Write-ReadStage 'initial_table'
-$rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+# Keep the original read failure before PowerShell formats or wraps stderr.
+try {
+ $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+} catch {
+ $initialFailure=$_.Exception.GetBaseException()
+ $failureMessage=$initialFailure.Message
+ if($failureMessage.Length -gt 8000){$failureMessage=$failureMessage.Substring(0,8000)}
+ [pscustomobject]@{stage='initial_table';operation=$Operation;error_type=$initialFailure.GetType().FullName;
+  message=$failureMessage;navigation_started=$false;time_utc=[DateTime]::UtcNow.ToString('o')} |
+  ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'initial-table-failure.json') -Encoding UTF8
+ throw
+}
 if($Operation -eq 'Prepare') {
  if(-not $ConfirmNavigation){throw 'Navigation confirmation required'}
  $document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)

@@ -27,6 +27,7 @@ public static class GingerMenuAccess {
  public static bool Overflow, FilterContextConflict;
  public static string Pending;
  public static bool PendingThenOverflow,RepeatPending;
+ public static string InitialFailure;
  public static int FilterContextReads;
  public static List<string> Guards=new List<string>();
  public static void Reset() {
@@ -34,9 +35,11 @@ public static class GingerMenuAccess {
   ConflictRead=SelectionConflictRead=0; ChangeDocument=false; Guards.Clear();
   Overflow=FilterContextConflict=false; FilterContextReads=0;
   Pending="";PendingThenOverflow=RepeatPending=false;
+  InitialFailure="";
  }
  public static GingerProductRow[] ReadProductRows(IntPtr window,uint owner) {
   RowReads++;
+  if(RowReads==1 && InitialFailure!="") throw new InvalidOperationException(InitialFailure);
   return new[] {new GingerProductRow {Snapshot=RowReads, Table=RowReads==ConflictRead?99:42,
    Selected=RowReads!=SelectionConflictRead}};
  }
@@ -82,7 +85,7 @@ public static class GingerMenuAccess {
 }
 '@
 $source=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/windows/ginger-desktop-step.ps1') -Raw
-$start=$source.IndexOf('$rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)')
+$start=$source.IndexOf('# Keep the original read failure before PowerShell formats or wraps stderr.')
 $end=$source.IndexOf('# Emit a single explicitly typed observation', $start)
 if($start -lt 0 -or $end -le $start){throw 'Production Prepare/read boundaries missing'}
 $fragmentText=$source.Substring($start,$end-$start)
@@ -101,7 +104,7 @@ function Invoke-PrepareFixture {
   [bool]$ChangeDocument=$false,[bool]$ConfirmNavigation=$true,
   [int]$ExpectedProcess=7,[long]$ExpectedTable=42,[string]$ExpectedFailure='',
   [bool]$Overflow=$false,[bool]$FilterContextConflict=$false,[bool]$PreviousFilterOnly=$false,[bool]$AmbiguousContext=$false,
-  [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false)
+  [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='')
  [GingerMenuAccess]::Reset()
  [GingerMenuAccess]::ConflictRead=$ConflictRead
  [GingerMenuAccess]::SelectionConflictRead=$SelectionConflictRead
@@ -111,6 +114,7 @@ function Invoke-PrepareFixture {
  [GingerMenuAccess]::Pending=$Pending
  [GingerMenuAccess]::PendingThenOverflow=$PendingThenOverflow
  [GingerMenuAccess]::RepeatPending=$RepeatPending
+ [GingerMenuAccess]::InitialFailure=$InitialFailure
  $script:caseNumber++
  $caseRoot=Join-Path $fixtureRoot $script:caseNumber
  $OutputDirectory=Join-Path $caseRoot 'output'
@@ -141,6 +145,18 @@ function Invoke-PrepareFixture {
  Require ($failed -eq [bool]$ExpectedFailure) 'Expected rejection did not occur'
  $beforePath=Join-Path $OutputDirectory 'before.json'
  $saved=$null
+ $initialFailurePath=Join-Path $OutputDirectory 'initial-table-failure.json'
+ if($InitialFailure) {
+  $initialReport=Get-Content -LiteralPath $initialFailurePath -Raw -Encoding UTF8 | ConvertFrom-Json
+  Require ($initialReport.stage -eq 'initial_table' -and $initialReport.operation -eq $Operation) 'Initial read failure lost its stage/operation'
+  $expectedMessage=if($InitialFailure.Length -gt 8000){$InitialFailure.Substring(0,8000)}else{$InitialFailure}
+  Require ($initialReport.message -ceq $expectedMessage) 'Original bounded failure message was not preserved'
+  Require ($initialReport.error_type -eq 'System.InvalidOperationException' -and -not $initialReport.navigation_started) 'Initial failure was incorrectly attributed to navigation'
+  Require (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'navigation-intent.json'))) 'Initial failure started preparation'
+  Require (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'intent.json'))) 'Initial failure started input'
+ } else {
+  Require (-not (Test-Path -LiteralPath $initialFailurePath)) 'A later failure was mislabeled as initial-table failure'
+ }
  if($failed) {
   Require (-not (Test-Path -LiteralPath $beforePath)) 'Conflict produced an accepted snapshot'
   Require (-not (Test-Path -LiteralPath (Join-Path $OutputDirectory 'search-context.json'))) 'Conflict published a complete context'
@@ -162,6 +178,16 @@ function Invoke-PrepareFixture {
 }
 
 try {
+ foreach($operation in @('Prepare','Observe','Select','Filter')) {
+  foreach($initialFailure in @('Supplier price document table not verified; matching_tables=0; headers=[Товар | Цена]',
+    'Supplier price document table not verified; matching_tables=2; headers=[Название в прайсе | Цена | Товар]',
+    ('Supplier price document table not verified; '+('x'*9000)))) {
+   $initial=Invoke-PrepareFixture -Operation $operation -InitialFailure $initialFailure -ExpectedFailure 'Supplier price document table not verified'
+   Require ($initial.Rows -eq 1 -and $initial.Documents+$initial.Searches+$initial.FilterContexts -eq 0) "$operation repeated the failed initial read or reached search"
+   Require ($initial.Opens+$initial.Selects+$initial.Filters -eq 0) "$operation issued input after the initial read failure"
+   Require ($initial.Stages.Count -eq 0) "$operation continued after the initial read failure"
+  }
+ }
  $prepared=Invoke-PrepareFixture -Operation Prepare
  Require ($prepared.Rows -eq 3 -and $prepared.SearchAtRow -eq 2) 'Prepare repeated the already verified post-navigation read'
  Require ($prepared.Saved.rows[0].Snapshot -eq 2) 'Prepare saved the initial or redundant snapshot instead of the prepared snapshot'

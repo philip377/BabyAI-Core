@@ -63,6 +63,9 @@ jobs:
       - name: Test Ginger semantic navigation on an isolated fixture
         shell: powershell
         run: ./tests/ginger-navigation-smoke.ps1
+      - name: Test Ginger document headers and bounded failure details without desktop access
+        shell: powershell
+        run: ./tests/ginger-navigation-smoke.ps1 -DocumentHeadersOnly
       - name: Test bounded Ginger search observation without input
         shell: powershell
         run: ./tests/ginger-search-wait-smoke.ps1
