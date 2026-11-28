@@ -6,17 +6,18 @@ internal sealed record GingerChatScanRow(GingerChatItem Item, int Count, long Pr
 // from the empty array used by an overflow observation.
 internal sealed record GingerChatSearchReview(string Reason, long CandidateCount, string EvidenceDirectory);
 internal sealed record GingerChatScanResult(GingerChatScanRow Row, string? Proposal,
-    int DeferredCount, int AlreadyLinkedCount, bool ReachedEnd);
+    int DeferredCount, int AlreadyLinkedCount, bool ReachedEnd, int MatchedCount = 0, bool ReachedLimit = false);
 internal sealed record GingerChatComparison(string Proposal, string? Candidate);
 
-// Navigation only. Matching remains behind the separate one-use confirmation gate.
+// Preview by default. Explicit batch execution is a separate scoped capability;
+// the injected writer still uses the existing one-use pair gate and native guards.
 internal sealed class GingerChatScanFlow(
     Func<CancellationToken, Task<GingerChatScanRow>> read,
     Func<GingerChatScanRow, CancellationToken, Task<GingerChatScanRow>> filter,
     Func<GingerChatScanRow, CancellationToken, Task<GingerChatScanRow>> next,
     Func<GingerChatScanRow, CancellationToken, Task> defer,
     Func<GingerChatItem, CancellationToken, Task<GingerChatComparison>> compare,
-    Action<GingerChatStage, string> report)
+    Action<GingerChatStage, string> report, GingerChatBatchExecution? batch = null)
 {
     public async Task<GingerChatScanResult> RunAsync(CancellationToken token)
     {
@@ -30,6 +31,8 @@ internal sealed class GingerChatScanFlow(
             token.ThrowIfCancellationRequested();
             Validate(row);
             var start = row;
+            var permit = batch?.Authorize(row) ?? (batch is null ? null :
+                throw new InvalidDataException("Не создано разрешение на автоматический проход."));
             var seen = new HashSet<int>();
             var linked = 0;
             while (true)
@@ -38,6 +41,7 @@ internal sealed class GingerChatScanFlow(
                 Validate(row);
                 if (!SameDocument(start, row) || !seen.Add(row.Item.Position))
                     throw new InvalidDataException("Прайс или порядок строк изменился. Автоматический переход остановлен.");
+                permit?.RequireCurrent(permit.ChatId, permit.RunId, row);
                 if (row.Item.Linked)
                 {
                     linked++;
@@ -55,6 +59,7 @@ internal sealed class GingerChatScanFlow(
                         if (!SameDocument(row, filtered) || !SameItem(row.Item, filtered.Item))
                             throw new InvalidDataException("Товар изменился во время подготовки поиска. Нужно новое чтение.");
                         row = filtered;
+                        permit?.RequireCurrent(permit.ChatId, permit.RunId, row);
                     }
                     if (row.SearchReview is null)
                         GingerChatPreparation.RequireCandidateLimit(row.Item.Candidates.Length);
@@ -66,27 +71,57 @@ internal sealed class GingerChatScanFlow(
                         comparison = ValidateComparison(comparison, row.Item);
                         if (comparison.Candidate is not null)
                         {
-                            report(GingerChatStage.Review, "Ответ готов к проверке. Привязка товара ещё не выполнена.");
-                            return new(row, comparison.Proposal, deferred, linked, false);
+                            if (batch is null)
+                            {
+                                report(GingerChatStage.Review, "Ответ готов к проверке. Привязка товара ещё не выполнена.");
+                                return new(row, comparison.Proposal, deferred, linked, false);
+                            }
+                            token.ThrowIfCancellationRequested();
+                            permit!.Reserve(row, comparison.Candidate);
+                            var matched = await batch.Match(row, comparison.Candidate, token);
+                            // Reconcile a dispatched action even after Stop/deadline. Count only
+                            // its exact verified receipt; never the model's proposal or an attempt.
+                            if (matched is null) throw new InvalidDataException("Нет результата сопоставления Ginger.");
+                            Validate(matched.Row);
+                            if (!SameDocument(row, matched.Row) || row.Item.Position != matched.Row.Item.Position ||
+                                row.Item.Title != matched.Row.Item.Title || !matched.Row.Item.Linked ||
+                                matched.Row.SearchReview is not null || matched.LinkedCandidate != comparison.Candidate)
+                                throw new InvalidDataException("Результат относится к другой паре. Повтор запрещён.");
+                            // The writer callback normally records this before its follow-up read.
+                            // This call is idempotent only for the same exact receipt.
+                            permit.RecordVerified(row, comparison.Candidate, matched.ReceiptDirectory);
+                            row = matched.Row;
+                            report(GingerChatStage.Comparing, $"Сопоставление строки {row.Item.Position} проверено в Ginger. Выполнено в этом проходе: {permit.VerifiedCount} из {permit.Limit}.");
+                            if (permit.VerifiedCount == permit.Limit)
+                            {
+                                report(GingerChatStage.Completed, $"Лимит задания достигнут: проверено сопоставлений {permit.VerifiedCount} из {permit.Limit}. Документ оставлен открытым.");
+                                return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, true);
+                            }
+                            token.ThrowIfCancellationRequested();
                         }
                     }
-                    // The durable inbox must accept this exact observation before any next-row input.
-                    await defer(row, token);
-                    deferred++;
-                    report(GingerChatStage.Skipping, row.SearchReview is { } searchReview
-                        ? $"Строка {row.Item.Position}: поиск требует объяснения. Сохранил для ручного разбора: {row.Item.Title}\n{searchReview.Reason}"
-                        : comparison is null
-                        ? $"Строка {row.Item.Position}: кандидатов после фильтров нет. Сохранил для разбора: {row.Item.Title}"
-                        : $"Строка {row.Item.Position}: однозначный выбор не подтверждён. Сохранил для ручного разбора: {row.Item.Title}\n{comparison.Proposal}");
-                    token.ThrowIfCancellationRequested();
+                    if (!row.Item.Linked)
+                    {
+                        // The durable inbox must accept this exact observation before any next-row input.
+                        permit?.RequireCurrent(permit.ChatId, permit.RunId, row);
+                        await defer(row, token);
+                        deferred++;
+                        report(GingerChatStage.Skipping, row.SearchReview is { } searchReview
+                            ? $"Строка {row.Item.Position}: поиск требует объяснения. Сохранил для ручного разбора: {row.Item.Title}\n{searchReview.Reason}"
+                            : comparison is null
+                            ? $"Строка {row.Item.Position}: кандидатов после фильтров нет. Сохранил для разбора: {row.Item.Title}"
+                            : $"Строка {row.Item.Position}: однозначный выбор не подтверждён. Сохранил для ручного разбора: {row.Item.Title}\n{comparison.Proposal}");
+                        token.ThrowIfCancellationRequested();
+                    }
                 }
                 if (row.Item.Position == row.Count)
                 {
                     report(GingerChatStage.Completed, $"Достигнут конец открытого прайса. Отложено для ручного разбора: {deferred}; уже сопоставлено: {linked}.");
-                    return new(row, null, deferred, linked, true);
+                    return new(row, null, deferred, linked, true, permit?.VerifiedCount ?? 0);
                 }
                 report(GingerChatStage.Reading, $"Использую компьютер: проверяю текущую строку и перехожу к строке {row.Item.Position + 1} из {row.Count}.");
                 token.ThrowIfCancellationRequested();
+                permit?.RequireCurrent(permit.ChatId, permit.RunId, row);
                 var after = await next(row, token);
                 token.ThrowIfCancellationRequested();
                 Validate(after);
@@ -97,7 +132,9 @@ internal sealed class GingerChatScanFlow(
         }
         catch (OperationCanceledException)
         {
-            report(GingerChatStage.Cancelled, GingerChatOutcomeText.Cancelled(token.IsCancellationRequested, deferred) +
+            report(GingerChatStage.Cancelled, (batch is not null
+                ? "Проход прерван. " + GingerChatOutcomeText.Deferred(deferred)
+                : GingerChatOutcomeText.Cancelled(token.IsCancellationRequested, deferred)) +
                 " Отправленные действия не повторяются.");
             throw;
         }

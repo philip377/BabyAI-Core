@@ -8,6 +8,9 @@ internal sealed class GingerDesktopSession : IDisposable
     private readonly FileStream _lock;
     public string DirectoryPath { get; }
     public Action<string>? FilterProgress { get; set; }
+    // Called only after the writer's exact durable result is verified, before the
+    // extra observation. A later read failure must not erase an already written pair.
+    public Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
     public int? FilterCandidateTarget { get; init; }
     public Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>>? ChooseSearchWord { get; set; }
     private readonly GingerReasonedFilterFlow _reasonedFilters = new();
@@ -131,7 +134,8 @@ internal sealed class GingerDesktopSession : IDisposable
         var json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", "-ObservationDirectory", before.Directory,
             "-ReceiptDirectory", receipt, "-CandidateTitle", candidate, "-ConfirmMatch"), TimeSpan.FromSeconds(90), CancellationToken.None, DirectoryPath);
         using var result = JsonDocument.Parse(json);
-        if (result.RootElement.GetProperty("status").GetString() != "matched_verified") throw new InvalidDataException("Результат не подтверждён. Повтор запрещён.");
+        GingerBatchPermit.RequireWriterReceipt(receipt, result.RootElement, before.Position, candidate);
+        MatchVerified?.Invoke(before, candidate, receipt);
         Record("Сопоставление подтверждено повторным чтением всей таблицы. Документ не закрывался.");
         return await ObserveAsync(CancellationToken.None);
     }

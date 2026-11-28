@@ -38,6 +38,13 @@ public sealed partial class MainWindow
 
     private async Task<bool> TryRouteGingerFromChatAsync(string message)
     {
+        // Only the current, directly submitted user message can request a batch.
+        // History, model interpretations and contextual "continue" stay previews.
+        if (GingerBatchRequest.TryParse(message, DateTimeOffset.Now, out var batchRequest))
+        {
+            await RunGingerFromChatAsync(message, batchRequest: batchRequest);
+            return true;
+        }
         if (await TryRouteGingerFollowUpAsync(message)) return true;
         if (GingerChatIntent.IsStart(message))
         {
@@ -122,7 +129,7 @@ public sealed partial class MainWindow
     }
 
     private async Task RunGingerFromChatAsync(string message, string? expectedChatId = null,
-        GingerDeferredRow? revisit = null)
+        GingerDeferredRow? revisit = null, GingerBatchRequest? batchRequest = null)
     {
         if (_busy || _gingerRunning || _gingerDialogOpen || _agentsDialogOpen) return;
         if (ApprovalCard.Visibility == Visibility.Visible)
@@ -130,10 +137,20 @@ public sealed partial class MainWindow
             ReplyText.Text = "Сначала подтверди или отклони ожидающее действие.";
             return;
         }
+        using var cancellation = new CancellationTokenSource();
+        if (batchRequest is not null)
+        {
+            var remaining = batchRequest.DeadlineUtc - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero || revisit is not null)
+            {
+                ReplyText.Text = "Срок задания истёк или выбран ручной разбор одной строки. Автоматический проход не запущен.";
+                return;
+            }
+            cancellation.CancelAfter(remaining);
+        }
         InvalidateGingerChatContext();
         StopVoiceListening(updateUi: false);
         _chatCancellation?.Dispose();
-        using var cancellation = new CancellationTokenSource();
         _chatCancellation = _gingerCancellation = cancellation;
         _gingerRunning = true;
         var transcript = new StringBuilder();
@@ -150,6 +167,9 @@ public sealed partial class MainWindow
         GingerChatAnswerReview? review = null;
         string? reviewObservationDirectory = null;
         string? chatId = null;
+        GingerBatchPermit? batchPermit = null;
+        string? comparisonLearningState = null;
+        string? verifiedReceipt = null;
         var notificationKind = GingerNotificationKind.Failed;
         static GingerChatItem Item(GingerDesktopObservation value) => new(
             value.Supplier, value.Document, value.Position, value.Title, value.Linked, value.Candidates);
@@ -263,8 +283,11 @@ public sealed partial class MainWindow
                     !compared.Candidates.SequenceEqual(item.Candidates, StringComparer.Ordinal))
                     throw new InvalidDataException("Наблюдение изменилось до сравнения кандидатов.");
                 SetGingerCaptureMode(false);
+                if (batchRequest is not null) comparisonLearningState = BatchLearningState(item.Supplier);
                 var lessons = new GingerLearning().ReadLanguageLessons(item.Supplier);
                 var lesson = GingerLearning.ComposeLanguageLessons(lessons);
+                if (batchRequest is not null && comparisonLearningState != BatchLearningState(item.Supplier))
+                    throw new InvalidDataException("Уроки изменились во время подготовки сравнения. Нужно новое чтение.");
                 var candidates = item.Candidates.ToArray();
                 var result = await _bridge.PreviewGingerLessonAsync(item.Supplier, item.Title,
                     lesson, candidates, token);
@@ -279,12 +302,90 @@ public sealed partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 session.Record("Полный отчёт сравнения сохранён: " + reportPath);
                 proposedCandidate = result.GetProperty("candidate").GetString();
+                if (batchRequest is not null && proposedCandidate is not null)
+                {
+                    var latestPair = new GingerLearning().Read().LastOrDefault(pair =>
+                        pair.Supplier == item.Supplier && pair.Source == item.Title);
+                    var revoked = latestPair is not null &&
+                        (!latestPair.AllowAutomatic || latestPair.Candidate != proposedCandidate);
+                    if (revoked || !GingerAutomaticComparison.IsEligible(result, item.Title, candidates, proposedCandidate, lesson))
+                    {
+                        proposedCandidate = null;
+                        formatted += "\nДля автоматического сопоставления недостаточно подтверждений или сохранён запрет пользователя. Позиция оставлена для ручного разбора.";
+                    }
+                }
                 review = new GingerChatAnswerReview(chatId!, report);
                 reviewObservationDirectory = compared.Directory;
                 return new(formatted, proposedCandidate);
             }
             string proposal;
             GingerChatScanResult? scan = null;
+            GingerChatBatchExecution? batch = null;
+            if (batchRequest is not null)
+            {
+                batch = new(first =>
+                {
+                    batchPermit = GingerBatchPermit.Create(Path.Combine(session.DirectoryPath, "batch"),
+                        chatId!, taskRunId, first, batchRequest.Count, batchRequest.DeadlineUtc);
+                    session.Record($"Пользователь разрешил один автоматический проход текущего прайса: до {batchRequest.Count} проверенных сопоставлений, срок {batchRequest.DeadlineUtc.ToLocalTime():HH:mm}. Спорные строки не входят в счётчик.");
+                    return batchPermit;
+                }, async (before, candidate, token) =>
+                {
+                    await RequireSearchRun(token);
+                    var original = observation ?? throw new InvalidDataException("Нет исходного наблюдения пары.");
+                    if (original.Directory != before.ObservationDirectory || comparisonLearningState is null ||
+                        comparisonLearningState != BatchLearningState(before.Item.Supplier))
+                        throw new InvalidDataException("Наблюдение или уроки изменились после сравнения. Автоматическое сопоставление остановлено.");
+                    var permit = batchPermit ?? throw new InvalidOperationException("Нет разрешения на текущий прайс.");
+                    verifiedReceipt = null;
+                    session.MatchVerified = (source, chosen, receipt) =>
+                    {
+                        if (source.Directory != original.Directory || chosen != candidate)
+                            throw new InvalidDataException("Подтверждение результата относится к другой паре.");
+                        permit.RecordVerified(before, chosen, receipt);
+                        verifiedReceipt = receipt;
+                    };
+                    GingerDesktopObservation? matched = null;
+                    try
+                    {
+                        var gate = new GingerChatMatchGate(MatchSnapshot(original), chatId!, candidate);
+                        await gate.RunAsync(chatId!, async readToken =>
+                        {
+                            await RequireSearchRun(readToken);
+                            SetGingerCaptureMode(true);
+                            return MatchSnapshot(await session.ObserveAsync(readToken));
+                        }, () => session.HasPriorAttempt(original), async matchToken =>
+                        {
+                            await RequireSearchRun(matchToken);
+                            permit.RequireReserved(chatId!, taskRunId, before, candidate);
+                            if (comparisonLearningState != BatchLearningState(before.Item.Supplier))
+                                throw new InvalidDataException("Уроки изменились перед сопоставлением.");
+                            _gingerChatReconciling = true;
+                            matched = await session.MatchAsync(original, candidate, matchToken);
+                            return MatchSnapshot(matched);
+                        }, (stage, text) =>
+                        {
+                            transcript.AppendLine(text);
+                            session.Record(text);
+                            progress?.Report(stage, text);
+                            ReplyText.Text = text;
+                        }, token);
+                    }
+                    finally
+                    {
+                        _gingerChatReconciling = false;
+                        session.MatchVerified = null;
+                    }
+                    if (matched is null || verifiedReceipt is null)
+                        throw new InvalidDataException("Нет проверенного результата сопоставления. Повтор запрещён.");
+                    observation = matched;
+                    review?.Invalidate();
+                    review = null;
+                    reviewObservationDirectory = null;
+                    proposedCandidate = null;
+                    return new(Row(matched), matched.Source.GetProperty("LinkedProductText").GetString()!, verifiedReceipt);
+                });
+            }
             if (revisit is not null)
             {
                 // An explicit review of a saved row must stay on that row, even when still empty.
@@ -320,9 +421,10 @@ public sealed partial class MainWindow
                         review = null;
                         reviewObservationDirectory = null;
                         proposedCandidate = null;
-                    }, Compare, Report);
+                    }, Compare, Report, batch);
                 scan = await flow.RunAsync(cancellation.Token);
-                proposal = scan.Proposal is null ? "В открытом прайсе больше нет следующих строк."
+                proposal = scan.ReachedLimit ? "Заданный лимит проверенных сопоставлений достигнут."
+                    : scan.Proposal is null ? "В открытом прайсе больше нет следующих строк."
                     : $"{scan.Row.Item.Supplier} · документ {scan.Row.Item.Document} · строка {scan.Row.Item.Position}\n{scan.Row.Item.Title}\n{scan.Proposal}";
             }
             if (observation is not null && chatId is not null)
@@ -341,7 +443,15 @@ public sealed partial class MainWindow
             if (review is not null)
                 transcript.AppendLine("Здесь можно оценить ответ или объяснить правило поставщика. Перед сохранением урока проверь понимание модели в блоке «Объяснить UNIX».");
             session.Record(proposal);
-            if (scan?.ReachedEnd == true)
+            if (batchRequest is not null && scan is not null)
+            {
+                taskState = scan.ReachedLimit ? GingerChatTaskState.Matched : GingerChatTaskState.End;
+                summary = $"Проверено сопоставлений: {batchPermit?.VerifiedCount ?? 0} из {batchRequest.Count}. " +
+                    (scan.ReachedLimit ? "Лимит задания достигнут." : "Достигнут конец открытого прайса.") +
+                    $" Отложено для разбора: {deferred.Count}. Документ оставлен открытым.";
+                notificationKind = deferred.Count > 0 ? GingerNotificationKind.ManualReview : GingerNotificationKind.RunFinished;
+            }
+            else if (scan?.ReachedEnd == true)
             {
                 taskState = GingerChatTaskState.End;
                 summary = $"Дошёл до конца открытого прайса. Отложено для разбора: {scan.DeferredCount}. " +
@@ -385,10 +495,14 @@ public sealed partial class MainWindow
         }
         catch (OperationCanceledException)
         {
-            taskState = GingerChatTaskState.Cancelled;
-            notificationKind = GingerNotificationKind.Cancelled;
-            summary = GingerChatOutcomeText.Cancelled(cancellation.IsCancellationRequested, deferred.Count);
-            failureStatus = cancellation.IsCancellationRequested ? "остановлено пользователем" : "прервано";
+            var deadlineExpired = batchRequest is not null && DateTimeOffset.UtcNow >= batchRequest.DeadlineUtc;
+            taskState = deadlineExpired ? GingerChatTaskState.TimedOut : GingerChatTaskState.Cancelled;
+            notificationKind = deadlineExpired ? GingerNotificationKind.RunFinished : GingerNotificationKind.Cancelled;
+            summary = deadlineExpired
+                ? "Срок автоматического задания истёк. Новые действия не запускаются. " + GingerChatOutcomeText.Deferred(deferred.Count)
+                : GingerChatOutcomeText.Cancelled(cancellation.IsCancellationRequested, deferred.Count);
+            failureStatus = deadlineExpired ? "срок задания истёк"
+                : cancellation.IsCancellationRequested ? "остановлено пользователем" : "прервано";
             InvalidateGingerChatContext();
             Report(GingerChatStage.Cancelled, summary + " Отправленные действия не повторяются.");
         }
@@ -405,6 +519,11 @@ public sealed partial class MainWindow
         }
         finally
         {
+            if (batchRequest is not null)
+            {
+                summary += $" Учтено по проверенным результатам: {batchPermit?.VerifiedCount ?? 0}/{batchRequest.Count}.";
+                if (batchPermit is not null) transcript.AppendLine("Журнал автоматического прохода: " + Path.Combine(session!.DirectoryPath, "batch"));
+            }
             RecordGingerTaskResult(chatId, taskRunId, taskStarted, taskState, deferred.Count, summary);
             try
             {
@@ -455,11 +574,22 @@ public sealed partial class MainWindow
             finally
             {
                 _gingerRunning = false;
+                _gingerChatReconciling = false;
                 _gingerCancellation = _chatCancellation = null;
                 try { SetBusy(false); }
                 finally { NotifyGingerOutcome(notificationKind, chatId); }
             }
         }
+    }
+
+    private static string BatchLearningState(string supplier)
+    {
+        var learning = new GingerLearning();
+        return JsonSerializer.Serialize(new {
+            lessons = learning.ReadLanguageLessons(supplier),
+            pairs = learning.Read().Where(pair => pair.Supplier == supplier).ToArray(),
+            dentedTester = learning.HasDentedTesterRule(supplier)
+        });
     }
 
     private static string FormatGingerChatProposal(JsonElement result)

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using BabyAI.Desktop;
 using TestEnvironment = BabyAI.Desktop.Environment;
 
@@ -61,13 +62,18 @@ internal static class ScanRoutingTests
         await SearchDeclineAtEndHasNoPairCards();
         await SearchFailuresNeverBecomeDeferrals();
         await RevisitSearchDeclineStaysOnItsRow();
+        await ExplicitBatchCountsOnlyVerifiedPairs();
+        await OrdinaryContinueRemainsPreview();
+        await BatchFailureKeepsVerifiedFacts();
+        await BatchFreshReadRejectsChangedPair();
+        await BatchInvalidEvidenceCannotDispatch();
         Check(TestEnvironment.SyntheticRoot is null && Scenario.Current is null, "Fixture isolation leaked");
         Console.WriteLine($"PASS: {_checks} scan-routing integration checks against linked MainWindow/flow/store/evidence/reviews; fake UI/bridge/session, temp data only; no Ginger or model started");
     }
 
     private static void Released(Fixture fixture)
     {
-        Check(!fixture.Window.Busy && !fixture.Window.Running && !fixture.Window.HasCancellation,
+        Check(!fixture.Window.Busy && !fixture.Window.Running && !fixture.Window.Reconciling && !fixture.Window.HasCancellation,
             "Actual finally retained busy/running/cancellation state");
         Check(!fixture.Window.CaptureMode && fixture.Scenario.Disposals == 1 && fixture.Window.Progress.Finished,
             "Actual finally retained capture/session or failed to finish the turn");
@@ -668,6 +674,168 @@ internal static class ScanRoutingTests
         NoCards(fixture); Released(fixture);
     }
 
+    private static void PrepareBatch(Fixture fixture)
+    {
+        for (var index = 0; index < fixture.Scenario.Rows.Count; index++)
+        {
+            var row = fixture.Scenario.Rows[index];
+            var data = JsonNode.Parse(row.Data.GetRawText())!;
+            var report = BatchFixture(row.Position);
+            var request = report.GetProperty("request");
+            data["source"]!["Title"] = request.GetProperty("source").GetString();
+            data["candidates"] = new JsonArray(request.GetProperty("candidates").EnumerateArray()
+                .Select((candidate, position) => (JsonNode)new JsonObject {
+                    ["Title"] = candidate.GetString(), ["ObservedPosition"] = position + 1, ["IdentityVerified"] = false
+                }).ToArray());
+            fixture.Scenario.Rows[index] = new(row.Directory, JsonSerializer.SerializeToElement(data));
+            fixture.Bridge.Replies.Enqueue(() => report.GetProperty("result").Clone());
+        }
+    }
+
+    private static JsonElement BatchFixture(int position)
+    {
+        // This fixture was emitted by the real Python consultation with synthetic
+        // model replies. Keep its independent identity/volume evidence and full
+        // matching+conflicting candidate list. Only distinguish synthetic row names.
+        return Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "actual-recognition.json"))
+            .Replace("Bloom", "Bloom" + position, StringComparison.Ordinal)
+            .Replace("BLOOM", "BLOOM" + position, StringComparison.Ordinal));
+    }
+
+    private static string BatchRoot(Fixture fixture) => Path.Combine(fixture.Root, "batch");
+    private static JsonElement ReadJson(string path)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        return document.RootElement.Clone();
+    }
+
+    private static async Task ExplicitBatchCountsOnlyVerifiedPairs()
+    {
+        // One-row receipt also reproduces PowerShell's single-object after.json shape.
+        foreach (var (count, limit) in new[] { (1, 1), (3, 1), (3, 2) })
+        {
+            using var fixture = new Fixture(count);
+            PrepareBatch(fixture);
+            var command = $"Сопоставь {limit} {(limit == 1 ? "позицию" : "позиции")} текущего прайса автоматически";
+            Check(await fixture.Window.RouteAsync(command).WaitAsync(TimeSpan.FromSeconds(10)), "Fresh batch command was not routed");
+            var authorization = ReadJson(Path.Combine(BatchRoot(fixture), "authorization.json"));
+            Check(authorization.GetProperty("limit").GetInt32() == limit &&
+                authorization.GetProperty("chat_id").GetString() == "chat-current" &&
+                !authorization.GetProperty("automatic_resume").GetBoolean(), "Grant was not scoped to this explicit run/chat/count");
+            Check(fixture.Scenario.MatchCalls.Count == limit && fixture.Scenario.VerifiedCallbacks == limit &&
+                fixture.Scenario.GateReads == limit && fixture.Scenario.PriorAttemptChecks == limit,
+                "Batch bypassed fresh one-use gate or dispatched more than the explicit limit");
+            Check(fixture.Scenario.NextPositions.SequenceEqual(Enumerable.Range(2, limit - 1)),
+                "Batch skipped/replayed input or advanced after reaching its limit");
+            Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == limit &&
+                Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == limit,
+                "Verified callback was lost, double-counted or omitted durable attempt evidence");
+            for (var position = 1; position <= limit; position++)
+            {
+                var receipt = fixture.Scenario.ReceiptDirectories[position - 1];
+                var before = ReadJson(Path.Combine(receipt, "before.json"));
+                var result = ReadJson(Path.Combine(receipt, "result.json"));
+                var ledger = ReadJson(Path.Combine(BatchRoot(fixture), $"verified-{position:D4}.json"));
+                Check(before.GetProperty("rows").GetArrayLength() == count &&
+                    result.GetProperty("source_position").GetInt32() == position &&
+                    ledger.GetProperty("receipt_directory").GetString() == receipt,
+                    "Matched count was not backed by its exact complete-table writer receipt");
+                Check(Evidence(fixture.Scenario.Rows[position - 1]).GetProperty("request").GetProperty("source").GetString()
+                    == fixture.Scenario.Rows[position - 1].Title, "Batch comparison evidence belongs to another row");
+            }
+            Check(fixture.Window.Progress.MatchStages.Count(stage => stage.Stage == GingerChatMatchStage.Verified) == limit &&
+                fixture.Window.Progress.Summary.Contains($"{limit}/{limit}", StringComparison.Ordinal) &&
+                fixture.Window.Outcomes.Single().State == GingerChatTaskState.Matched, "Success display did not use verified count");
+            Check(fixture.Bridge.History.Single().Message == command && fixture.Store.Read().Count == 0,
+                "Batch changed original command or deferred successful pairs");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task OrdinaryContinueRemainsPreview()
+    {
+        using var fixture = new Fixture(2);
+        PrepareBatch(fixture);
+        Check(await fixture.Window.RouteAsync("Продолжи сопоставление").WaitAsync(TimeSpan.FromSeconds(10)),
+            "Ordinary continuation did not route to existing preview");
+        Check(fixture.Scenario.MatchCalls.Count == 0 && fixture.Scenario.GateReads == 0 &&
+            fixture.Scenario.NextPositions.Count == 0 && !Directory.Exists(BatchRoot(fixture)),
+            "Generic continuation acquired a batch grant or dispatched a writer");
+        Check(fixture.Window.ConfirmationOffers.Count == 1 &&
+            fixture.Window.Outcomes.Single().State == GingerChatTaskState.PairReady,
+            "Ordinary continuation lost its explicit one-pair confirmation");
+        Released(fixture);
+    }
+
+    private static async Task BatchFailureKeepsVerifiedFacts()
+    {
+        foreach (var failure in new[] { "after-verified", "unknown-result", "other-row-changed" })
+        {
+            using var fixture = new Fixture(3);
+            PrepareBatch(fixture);
+            fixture.Scenario.WriterFailure = failure;
+            Check(await fixture.Window.RouteAsync("Сопоставь 2 позиции текущего прайса автоматически")
+                .WaitAsync(TimeSpan.FromSeconds(10)), "Batch failure fell through to another route");
+            var expectedCount = failure == "after-verified" ? 1 : 0;
+            Check(fixture.Scenario.MatchCalls.Count == 1 && fixture.Scenario.NextPositions.Count == 0 &&
+                fixture.Bridge.Comparisons.Count == 1 && fixture.Store.Read().Count == 0,
+                "Unknown/failed writer was retried, deferred, advanced, or compared again: " + failure);
+            Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == expectedCount &&
+                Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == 1 &&
+                fixture.Window.Progress.Summary.Contains($"{expectedCount}/2", StringComparison.Ordinal),
+                "Failure erased a verified fact or counted an unverified receipt: " + failure);
+            Check(fixture.Window.Outcomes.Single().State == GingerChatTaskState.Failed &&
+                fixture.Window.Notifications.Single() == GingerNotificationKind.Failed, "Writer failure claimed completed batch");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task BatchFreshReadRejectsChangedPair()
+    {
+        foreach (var change in new[] { "source", "candidate", "chat" })
+        {
+            using var fixture = new Fixture(2);
+            PrepareBatch(fixture);
+            fixture.Scenario.BeforeMatchRead = before => {
+                if (change == "chat") { fixture.Bridge.CurrentChat = "another-chat"; return before; }
+                var data = JsonNode.Parse(before.Data.GetRawText())!;
+                if (change == "source") data["source"]!["Title"] = "Different selected row";
+                else data["candidates"]![0]!["Title"] = "Different candidate";
+                return new(before.Directory, JsonSerializer.SerializeToElement(data));
+            };
+            await fixture.Window.RouteAsync("Сопоставь 2 позиции текущего прайса автоматически").WaitAsync(TimeSpan.FromSeconds(10));
+            Check(fixture.Scenario.GateReads == 1 && fixture.Scenario.MatchCalls.Count == 0 &&
+                fixture.Scenario.NextPositions.Count == 0 && fixture.Store.Read().Count == 0,
+                "Stale pre-input observation/chat reached the fake writer: " + change);
+            Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == 0 &&
+                fixture.Window.Progress.Summary.Contains("0/2", StringComparison.Ordinal), "Stale pair counted as success");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task BatchInvalidEvidenceCannotDispatch()
+    {
+        foreach (var failure in new[] { "authority", "missing-evidence", "foreign-source" })
+        {
+            using var fixture = new Fixture(2);
+            PrepareBatch(fixture);
+            fixture.Bridge.Replies.Clear();
+            var answer = JsonNode.Parse(BatchFixture(1).GetProperty("result").GetRawText())!;
+            if (failure == "authority") answer["identity_evidence"]!["can_match"] = true;
+            if (failure == "missing-evidence") answer.AsObject().Remove("volume_evidence");
+            if (failure == "foreign-source") answer["identity_evidence"]!["source"] = "Different observed source";
+            fixture.Bridge.Replies.Enqueue(() => JsonSerializer.SerializeToElement(answer));
+            await fixture.Window.RouteAsync("Сопоставь 2 позиции текущего прайса автоматически").WaitAsync(TimeSpan.FromSeconds(10));
+            Check(fixture.Scenario.MatchCalls.Count == 0 && fixture.Scenario.GateReads == 0 &&
+                fixture.Scenario.NextPositions.Count == 0 && fixture.Store.Read().Count == 0,
+                "Invalid completed comparison reached writer/defer/next: " + failure);
+            Check(Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == 0 &&
+                fixture.Window.Outcomes.Single().State == GingerChatTaskState.Failed,
+                "Malformed evidence was treated as authorization or ordinary ambiguity");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
     private static GingerDesktopObservation Observation(string directory, int position, int count, bool linked, string[] candidates, bool enabled = false)
         => new(directory, JsonSerializer.SerializeToElement(new {
             status = "observed", directory, search_completion_verified = false, process_id = 1234L, row_count = count,
@@ -723,7 +891,14 @@ internal static class ScanRoutingTests
             if (!full.StartsWith(_temporaryParent.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
                 StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(full).StartsWith("BabyAI-ScanRouting-", StringComparison.Ordinal))
                 throw new InvalidOperationException("Unexpected fixture cleanup path");
-            if (Directory.Exists(full)) Directory.Delete(full, recursive: true);
+            if (Directory.Exists(full))
+            {
+                if ((File.GetAttributes(full) & FileAttributes.ReparsePoint) != 0 ||
+                    Directory.EnumerateFileSystemEntries(full, "*", SearchOption.AllDirectories)
+                        .Any(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0))
+                    throw new InvalidOperationException("Fixture cleanup refuses reparse points");
+                Directory.Delete(full, recursive: true);
+            }
         }
     }
 }
