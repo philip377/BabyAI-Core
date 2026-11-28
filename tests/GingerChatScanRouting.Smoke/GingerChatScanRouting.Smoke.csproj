@@ -10,6 +10,10 @@
     <Compile Include="../../desktop/BabyAI.Desktop/MainWindow.GingerChat.cs" Link="MainWindow.GingerChat.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatFlow.cs" Link="GingerChatFlow.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatScanFlow.cs" Link="GingerChatScanFlow.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBatchPermit.cs" Link="GingerBatchPermit.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBatchRequest.cs" Link="GingerBatchRequest.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerAutomaticComparison.cs" Link="GingerAutomaticComparison.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerChatMatchGate.cs" Link="GingerChatMatchGate.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatOutcomeText.cs" Link="GingerChatOutcomeText.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerDeferredRows.cs" Link="GingerDeferredRows.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatComparisonEvidence.cs" Link="GingerChatComparisonEvidence.cs" />
@@ -18,5 +22,8 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerLearning.cs" Link="GingerLearning.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatIntent.cs" Link="GingerChatIntent.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerTaskNotification.cs" Link="GingerTaskNotification.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="../GingerAutomaticComparison.Smoke/actual-recognition.json" Link="actual-recognition.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

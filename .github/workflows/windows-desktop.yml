@@ -35,9 +35,18 @@ jobs:
       - name: Test durable comparison evidence before deferral without desktop input
         shell: pwsh
         run: dotnet run --project tests/GingerComparisonEvidence.Smoke/GingerComparisonEvidence.Smoke.csproj -c Release
+      - name: Test automatic matching evidence and unsupported lesson choices without UI or model
+        shell: pwsh
+        run: dotnet run --project tests/GingerAutomaticComparison.Smoke/GingerAutomaticComparison.Smoke.csproj -c Release
       - name: Test real chat scan orchestration and skipped-row context isolation
         shell: pwsh
         run: dotnet run --project tests/GingerChatScanRouting.Smoke/GingerChatScanRouting.Smoke.csproj -c Release
+      - name: Test explicit bounded Ginger batch requests without UI or model
+        shell: pwsh
+        run: dotnet run --project tests/GingerBatchRequest.Smoke/GingerBatchRequest.Smoke.csproj -c Release
+      - name: Test bounded automatic matching receipts and no-repeat behavior without UI
+        shell: pwsh
+        run: dotnet run --project tests/GingerChatBatch.Smoke/GingerChatBatch.Smoke.csproj -c Release
       - name: Test bounded Ginger filter preparation and incomplete observation guards
         shell: pwsh
         run: dotnet run --project tests/GingerDesktopSession.Smoke/GingerDesktopSession.Smoke.csproj -c Release

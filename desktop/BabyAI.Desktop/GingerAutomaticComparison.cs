@@ -1,0 +1,336 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace BabyAI.Desktop;
+
+// This validates a completed, request-bound comparison. It is not a grant to
+// interact with Ginger; the caller still needs a scoped permit and fresh UI checks.
+internal static class GingerAutomaticComparison
+{
+    private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
+
+    internal static bool IsEligible(JsonElement result, string source, string[] candidates, string candidate, string lesson = "")
+    {
+        RequireText(source, 2000);
+        RequireText(candidate, 2000);
+        if (lesson is null || lesson.Length > 4000 || candidates is null || candidates.Length is < 1 or > 100)
+            throw Invalid("Invalid comparison context.");
+        foreach (var title in candidates) RequireText(title, 2000);
+        if (candidates.Distinct(StringComparer.Ordinal).Count() != candidates.Length ||
+            candidates.Count(title => title == candidate) != 1)
+            throw Invalid("Candidate list is duplicate or does not contain the selected title.");
+        UniqueFields(result);
+        Object(result);
+        if (result.TryGetProperty("error", out _) || result.TryGetProperty("mode", out _) ||
+            result.TryGetProperty("ok", out var ok) && ok.ValueKind != JsonValueKind.True)
+            throw Invalid("Failed or unrelated model response.");
+        var withLessons = !string.IsNullOrWhiteSpace(lesson);
+        if (result.TryGetProperty("command", out var command) &&
+            Text(command, 100) != (withLessons ? "ginger.teach.preview" : "ginger.recognize.preview"))
+            throw Invalid("Response came from another comparison mode.");
+        if (result.TryGetProperty("id", out var id) &&
+            (id.ValueKind != JsonValueKind.Number || !id.TryGetInt64(out var number) || number < 0))
+            throw Invalid("Invalid response identifier.");
+        Text(Property(result, "understanding"), 4000);
+        Text(Property(result, "explanation"), 4000);
+        var selected = Property(result, "candidate");
+        if (selected.ValueKind != JsonValueKind.Null && Text(selected, 2000) != candidate)
+            throw Invalid("Comparison selected a different title.");
+        return withLessons
+            ? Lesson(result, source, candidates, candidate, lesson, selected.ValueKind != JsonValueKind.Null)
+            : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
+    }
+
+    private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
+    {
+        if (candidates.Length > 10 || result.TryGetProperty("lesson_evidence", out _))
+            throw Invalid("Unsupported recognition report.");
+        var comparisons = Array(Property(result, "comparisons"), candidates.Length);
+        var identities = Identity(Property(result, "identity_evidence"), source, candidates);
+        var volumes = Volume(Property(result, "volume_evidence"), source, candidates);
+        var statuses = new string[candidates.Length];
+        for (var index = 0; index < candidates.Length; index++)
+        {
+            var comparison = comparisons[index];
+            Fields(comparison, "index", "candidate", "attributes", "status");
+            var actualIndex = Property(comparison, "index");
+            if (actualIndex.ValueKind != JsonValueKind.Number || !actualIndex.TryGetInt32(out var value) || value != index ||
+                Text(Property(comparison, "candidate"), 2000) != candidates[index])
+                throw Invalid("Comparison is missing, reordered or from another candidate list.");
+            var attributes = Verdicts(Property(comparison, "attributes"), Attributes);
+            var status = Aggregate(attributes.Values);
+            if (Verdict(Property(comparison, "status")) != status)
+                throw Invalid("Comparison status contradicts its attributes.");
+            if (identities[index] == "conflict" && attributes["identity"] != "conflict" ||
+                identities[index] == "unknown" && attributes["identity"] == "match" ||
+                volumes[index] == "conflict" && attributes["volume"] != "conflict" ||
+                volumes[index] == "unknown" && attributes["volume"] != "unknown")
+                throw Invalid("Independent evidence was promoted into an unsupported comparison.");
+            statuses[index] = status;
+        }
+        var unique = statuses.Count(status => status == "match") == 1 && !statuses.Contains("unknown");
+        if (selected != unique || selected && statuses[System.Array.IndexOf(candidates, candidate)] != "match")
+            throw Invalid("Selected candidate contradicts the complete comparison.");
+        return unique;
+    }
+
+    private static bool Lesson(JsonElement result, string source, string[] candidates, string candidate, string lesson, bool selected)
+    {
+        if (result.TryGetProperty("comparisons", out _) || result.TryGetProperty("volume_evidence", out _))
+            throw Invalid("Mixed lesson and recognition reports.");
+        if (!result.TryGetProperty("lesson_evidence", out var evidence))
+        {
+            if (selected || result.TryGetProperty("identity_evidence", out _))
+                throw Invalid("The proposal has no independent lesson check.");
+            return false; // A valid consultation can abstain before proposing a pair.
+        }
+        Object(evidence);
+        OnlyFields(evidence, "attributes", "can_match", "identity_evidence", "marking_evidence");
+        NoAuthority(evidence);
+        var attributes = Verdicts(Property(evidence, "attributes"), Attributes);
+        string[]? identities = null;
+        if (evidence.TryGetProperty("identity_evidence", out var identity))
+        {
+            identities = Identity(identity, source, [candidate]);
+            if (!result.TryGetProperty("identity_evidence", out var copy) ||
+                !JsonElement.DeepEquals(identity, copy))
+                throw Invalid("Lesson identity evidence differs from the comparison report.");
+            if (identities[0] != "match" && attributes["identity"] != identities[0])
+                throw Invalid("Lesson identity conflict or uncertainty was ignored.");
+        }
+        else if (attributes["identity"] == "match" || result.TryGetProperty("identity_evidence", out _))
+            throw Invalid("Lesson identity match is missing its independent proof.");
+        var allMatch = attributes.Values.All(value => value == "match");
+        if (evidence.TryGetProperty("marking_evidence", out var markings))
+        {
+            var markingVerdicts = Markings(markings, source, candidate, lesson);
+            foreach (var name in new[] { "concentration", "tester" })
+                if (markingVerdicts[name] != "match" && attributes[name] != markingVerdicts[name])
+                    throw Invalid("An independent marking verdict was ignored.");
+        }
+        else if (allMatch)
+            throw Invalid("Lesson proposal has no independent marking proof.");
+        if (selected != allMatch) throw Invalid("Lesson selection contradicts its independent checks.");
+        // The lesson consultation checks only its chosen pair, not alternatives.
+        // It cannot establish uniqueness among several different catalogue rows.
+        return selected && candidates.Length == 1 && identities?[0] == "match";
+    }
+
+    private static string[] Identity(JsonElement evidence, string source, string[] candidates)
+    {
+        Fields(evidence, "source", "source_fields", "candidates", "can_match");
+        NoAuthority(evidence);
+        if (Text(Property(evidence, "source"), 2000) != source) throw Invalid("Identity source changed.");
+        var sourceKnown = IdentityFields(Property(evidence, "source_fields"), source);
+        var rows = Array(Property(evidence, "candidates"), candidates.Length);
+        var statuses = new string[candidates.Length];
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = rows[index];
+            Fields(row, "candidate", "candidate_fields", "identity", "reason");
+            if (Text(Property(row, "candidate"), 2000) != candidates[index]) throw Invalid("Identity candidates changed.");
+            Text(Property(row, "reason"), 1000);
+            var known = IdentityFields(Property(row, "candidate_fields"), candidates[index]);
+            var status = Verdict(Property(row, "identity"));
+            if ((!sourceKnown || !known) && status != "unknown") throw Invalid("Ungrounded identity verdict.");
+            statuses[index] = status;
+        }
+        return statuses;
+    }
+
+    private static bool IdentityFields(JsonElement fields, string title)
+    {
+        if (fields.ValueKind == JsonValueKind.Null) return false;
+        Fields(fields, "brand", "fragrance");
+        var brand = Span(title, Text(Property(fields, "brand"), 500));
+        var fragrance = Span(title, Text(Property(fields, "fragrance"), 500));
+        if (Math.Max(brand.Index, fragrance.Index) < Math.Min(brand.Index + brand.Length, fragrance.Index + fragrance.Length))
+            throw Invalid("Identity fragments overlap.");
+        return true;
+    }
+
+    private static string[] Volume(JsonElement evidence, string source, string[] candidates)
+    {
+        Fields(evidence, "source", "source_measure", "candidates", "can_match");
+        NoAuthority(evidence);
+        if (Text(Property(evidence, "source"), 2000) != source) throw Invalid("Volume source changed.");
+        var sourceMeasure = Measure(Property(evidence, "source_measure"), source);
+        var rows = Array(Property(evidence, "candidates"), candidates.Length);
+        var statuses = new string[candidates.Length];
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = rows[index];
+            Fields(row, "candidate", "measure", "volume", "reason");
+            if (Text(Property(row, "candidate"), 2000) != candidates[index]) throw Invalid("Volume candidates changed.");
+            Text(Property(row, "reason"), 1000);
+            var measure = Measure(Property(row, "measure"), candidates[index]);
+            var status = sourceMeasure is null || measure is null ? "unknown" : sourceMeasure == measure ? "match" : "conflict";
+            if (Verdict(Property(row, "volume")) != status) throw Invalid("Volume verdict contradicts measured values.");
+            statuses[index] = status;
+        }
+        return statuses;
+    }
+
+    private static decimal? Measure(JsonElement measure, string title)
+    {
+        Fields(measure, "evidence", "millilitres", "reason");
+        Text(Property(measure, "reason"), 1000);
+        var spans = Array(Property(measure, "evidence"));
+        if (spans.Length > title.Length) throw Invalid("Unbounded volume evidence.");
+        foreach (var span in spans)
+            if (!title.Contains(Text(span, 500), StringComparison.Ordinal)) throw Invalid("Volume evidence is absent from title.");
+        var raw = Property(measure, "millilitres");
+        if (raw.ValueKind == JsonValueKind.Null) return null;
+        var value = Text(raw, 40);
+        if (spans.Length != 1 || !Regex.IsMatch(value, @"^\d+(?:\.\d+)?$", RegexOptions.CultureInvariant) ||
+            !decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+            throw Invalid("Invalid explicit volume.");
+        var fragment = Text(spans[0], 500);
+        Span(title, fragment);
+        var parsed = Regex.Match(fragment, @"^(?<amount>\d{1,8}(?:[.,]\d{1,6})?)\s*(?<unit>ml|мл|l|л)$",
+            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
+        if (!parsed.Success || !decimal.TryParse(parsed.Groups["amount"].Value.Replace(',', '.'),
+                NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var original))
+            throw Invalid("Volume fragment is not an explicit measure.");
+        if (parsed.Groups["unit"].Value.Equals("l", StringComparison.OrdinalIgnoreCase) ||
+            parsed.Groups["unit"].Value.Equals("л", StringComparison.OrdinalIgnoreCase)) original *= 1000;
+        if (amount != original) throw Invalid("Volume value contradicts its literal fragment.");
+        return amount;
+    }
+
+    private static Dictionary<string, string> Markings(JsonElement evidence, string source, string candidate, string lesson)
+    {
+        OnlyFields(evidence, "source", "candidate", "attributes", "can_match", "lesson_evidence");
+        NoAuthority(evidence);
+        var sourceFields = MarkingFields(Property(evidence, "source"), source);
+        var candidateFields = MarkingFields(Property(evidence, "candidate"), candidate);
+        var verdicts = Verdicts(Property(evidence, "attributes"), ["concentration", "tester"]);
+        foreach (var name in verdicts.Keys)
+        {
+            var a = sourceFields[name];
+            var b = candidateFields[name];
+            var expected = a == "unknown" || b == "unknown" ? "unknown" : a == b ? "match" : "conflict";
+            if (verdicts[name] != expected) throw Invalid("Marking verdict contradicts the separate extracted values.");
+        }
+        var definitions = Property(evidence, "lesson_evidence");
+        Fields(definitions, "rules", "can_match");
+        NoAuthority(definitions);
+        var rules = Array(Property(definitions, "rules"));
+        if (rules.Length > 24) throw Invalid("Unbounded lesson definitions.");
+        foreach (var rule in rules)
+        {
+            Fields(rule, "marking", "attribute", "value", "quote");
+            var attribute = Text(Property(rule, "attribute"), 20);
+            MarkingValue(attribute, Property(rule, "value"));
+            var marking = Text(Property(rule, "marking"), 200);
+            var quote = Text(Property(rule, "quote"), 1000);
+            var matchingQuote = Regex.Matches(lesson, Regex.Escape(quote), RegexOptions.CultureInvariant)
+                .Cast<Match>().Any(q => Regex.Matches(lesson, @"(?<!\w)" + Regex.Escape(marking) + @"(?!\w)", RegexOptions.CultureInvariant)
+                    .Cast<Match>().Any(m => m.Index >= q.Index && m.Index + m.Length <= q.Index + q.Length));
+            if (!matchingQuote) throw Invalid("Marking definition is not grounded in the supplied lesson.");
+        }
+        return verdicts;
+    }
+
+    private static Dictionary<string, string> MarkingFields(JsonElement fields, string title)
+    {
+        Fields(fields, "concentration", "tester");
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var name in new[] { "concentration", "tester" })
+        {
+            var field = Property(fields, name);
+            Fields(field, "value", "evidence");
+            var value = MarkingValue(name, Property(field, "value"));
+            var evidence = Property(field, "evidence");
+            if (evidence.ValueKind == JsonValueKind.Null)
+            {
+                if (value != "unknown" && !(name == "tester" && value == "regular"))
+                    throw Invalid("Known marking has no title evidence.");
+            }
+            else
+            {
+                if (value == "unknown") throw Invalid("Unknown marking cannot have affirmative evidence.");
+                Span(title, Text(evidence, 500));
+            }
+            values[name] = value;
+        }
+        return values;
+    }
+
+    private static string MarkingValue(string name, JsonElement value)
+    {
+        var text = Text(value, 20);
+        if (!(name == "concentration" && text is "edp" or "edt" or "edc" or "parfum" or "unknown" ||
+            name == "tester" && text is "tester" or "regular" or "unknown")) throw Invalid("Invalid marking value.");
+        return text;
+    }
+
+    private static Match Span(string title, string fragment)
+    {
+        var matches = Regex.Matches(title, @"(?<!\w)" + Regex.Escape(fragment) + @"(?!\w)", RegexOptions.CultureInvariant);
+        if (matches.Count != 1) throw Invalid("Evidence must be one exact, unique title fragment.");
+        return matches[0];
+    }
+
+    private static Dictionary<string, string> Verdicts(JsonElement value, string[] names)
+    {
+        Fields(value, names);
+        return names.ToDictionary(name => name, name => Verdict(Property(value, name)), StringComparer.Ordinal);
+    }
+
+    private static string Aggregate(IEnumerable<string> values) => values.Contains("conflict") ? "conflict" : values.Contains("unknown") ? "unknown" : "match";
+    private static string Verdict(JsonElement value) => Text(value, 20) is "match" or "conflict" or "unknown" ? value.GetString()! : throw Invalid("Invalid verdict.");
+    private static void NoAuthority(JsonElement value)
+    {
+        if (Property(value, "can_match").ValueKind != JsonValueKind.False) throw Invalid("Evidence cannot grant matching permission.");
+    }
+    private static JsonElement Property(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var property)
+        ? property : throw Invalid("Missing evidence field: " + name);
+    private static string Text(JsonElement value, int maximum)
+    {
+        if (value.ValueKind != JsonValueKind.String) throw Invalid("Expected evidence text.");
+        var text = value.GetString()!;
+        RequireText(text, maximum);
+        return text;
+    }
+    private static void RequireText(string? value, int maximum)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length > maximum) throw Invalid("Invalid evidence text.");
+    }
+    private static JsonElement[] Array(JsonElement value, int? count = null)
+    {
+        if (value.ValueKind != JsonValueKind.Array || count is not null && value.GetArrayLength() != count) throw Invalid("Missing or incomplete evidence list.");
+        return value.EnumerateArray().ToArray();
+    }
+    private static void Object(JsonElement value)
+    {
+        if (value.ValueKind != JsonValueKind.Object) throw Invalid("Expected evidence object.");
+    }
+    private static void Fields(JsonElement value, params string[] names)
+    {
+        OnlyFields(value, names);
+        if (value.EnumerateObject().Count() != names.Length) throw Invalid("Incomplete evidence object.");
+    }
+    private static void OnlyFields(JsonElement value, params string[] names)
+    {
+        Object(value);
+        if (value.EnumerateObject().Any(field => !names.Contains(field.Name, StringComparer.Ordinal))) throw Invalid("Unsupported evidence field.");
+    }
+    private static void UniqueFields(JsonElement value, int depth = 0)
+    {
+        if (depth > 32) throw Invalid("Evidence nesting is too deep.");
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var property in value.EnumerateObject())
+            {
+                if (!names.Add(property.Name)) throw Invalid("Duplicate evidence field: " + property.Name);
+                UniqueFields(property.Value, depth + 1);
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+            foreach (var item in value.EnumerateArray()) UniqueFields(item, depth + 1);
+    }
+    private static InvalidDataException Invalid(string message) => new("Недостаточно проверяемых данных для автоматического сопоставления. " + message);
+}

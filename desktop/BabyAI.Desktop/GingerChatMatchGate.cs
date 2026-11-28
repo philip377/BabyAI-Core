@@ -4,8 +4,9 @@ internal enum GingerChatMatchStage { Checking, Matching, Verified }
 internal sealed record GingerChatMatchSnapshot(long ProcessId, long TableHandle, int RowCount,
     string Price, string LinkedProduct, GingerChatItem Item);
 
-// An in-memory, one-use confirmation of the exact pair displayed in one chat.
-// Model output only proposes a candidate; only the UI confirmation invokes this gate.
+// An in-memory, one-use check of the exact pair in one chat. The caller must hold
+// either the displayed pair confirmation or an explicit, current batch permit.
+// A model proposal alone cannot authorize this gate.
 internal sealed class GingerChatMatchGate
 {
     private readonly GingerChatMatchSnapshot _source;

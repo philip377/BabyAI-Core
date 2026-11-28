@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 // Link the production orchestration, flow, evidence writer, deferred store and
 // review models verbatim. Replace only external UI/bridge/session boundaries.
@@ -72,12 +73,19 @@ namespace BabyAI.Desktop
         internal int FilterActions;
         internal GingerDeferredRow? Revisit;
         internal GingerDesktopSession? Session;
+        internal GingerDesktopObservation? CurrentObservation;
+        internal Func<GingerDesktopObservation, GingerDesktopObservation>? BeforeMatchRead;
+        internal readonly List<(int Position, string Candidate)> MatchCalls = [];
+        internal readonly List<string> ReceiptDirectories = [];
+        internal string? WriterFailure;
+        internal int VerifiedCallbacks, GateReads, PriorAttemptChecks;
     }
     internal sealed class GingerDesktopSession : IDisposable
     {
         private readonly Scenario _scenario = Scenario.Current ?? throw new InvalidOperationException("Missing synthetic scenario");
         private readonly GingerReasonedFilterFlow _reasonedFilters = new();
         internal Action<string>? FilterProgress { get; set; }
+        internal Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
         internal int? FilterCandidateTarget { get; init; }
         internal Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>>? ChooseSearchWord { get; set; }
         internal string DirectoryPath => Path.GetDirectoryName(_scenario.Rows[0].Directory)!;
@@ -105,14 +113,70 @@ namespace BabyAI.Desktop
             GingerDesktopObservation? before = null, int? position = null, bool prepareFiltersOnOverflow = false)
         {
             token.ThrowIfCancellationRequested();
+            if (before is null && position is null && _scenario.CurrentObservation is { } current)
+            {
+                _scenario.GateReads++;
+                return Task.FromResult(_scenario.BeforeMatchRead?.Invoke(current) ?? current);
+            }
             if (before is null || position is null)
                 throw new InvalidOperationException("Unexpected fresh/empty read in this nonempty-candidate test");
             _scenario.NextPositions.Add(position.Value);
             if (_scenario.NextPositions.Count > 3) throw new InvalidOperationException("Unbounded scan");
             _scenario.BeforeNext?.Invoke(before);
             var observed = _scenario.Rows.Single(row => row.Position == position);
+            _scenario.CurrentObservation = observed;
             return observed.NeedsFilters && prepareFiltersOnOverflow
                 ? PrepareFiltersAsync(observed, token) : Task.FromResult(observed);
+        }
+        internal bool HasPriorAttempt(GingerDesktopObservation observation)
+        { _scenario.PriorAttemptChecks++; return _scenario.MatchCalls.Any(call => call.Position == observation.Position); }
+        internal Task<GingerDesktopObservation> MatchAsync(GingerDesktopObservation before, string candidate, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            // The real route must reserve durably before reaching this fake input boundary.
+            var reservation = Path.Combine(DirectoryPath, "batch", $"attempt-{before.Position:D4}.json");
+            if (!File.Exists(reservation)) throw new InvalidOperationException("Writer reached before durable reservation");
+            _scenario.MatchCalls.Add((before.Position, candidate));
+            var receipt = Path.Combine(DirectoryPath, "match-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(receipt);
+            _scenario.ReceiptDirectories.Add(receipt);
+            var oldRows = _scenario.Rows.Select(row => new {
+                Selected = row.Position == before.Position, Observation = row.Source
+            }).ToArray();
+            File.WriteAllText(Path.Combine(receipt, "before.json"), JsonSerializer.Serialize(new {
+                process_id = before.ProcessId, rows = oldRows,
+                context = new { Products = new { Candidates = before.Candidates.Select(title => new { Title = title }) } }
+            }));
+            var afterData = JsonNode.Parse(before.Data.GetRawText())!;
+            afterData["source"]!["LinkedProductText"] = candidate;
+            var after = new GingerDesktopObservation(before.Directory, JsonSerializer.SerializeToElement(afterData));
+            var newRows = _scenario.Rows.Select(row => new {
+                Selected = row.Position == before.Position,
+                Observation = row.Position == before.Position ? after.Source : row.Source
+            }).ToArray();
+            // Mirror PS pipeline serialization: one row is an object, multiple rows an array.
+            File.WriteAllText(Path.Combine(receipt, "after.json"), newRows.Length == 1
+                ? JsonSerializer.Serialize(newRows[0]) : JsonSerializer.Serialize(newRows));
+            var result = JsonSerializer.SerializeToElement(new {
+                status = _scenario.WriterFailure == "unknown-result" ? "unknown" : "matched_verified",
+                source_position = before.Position, candidate, verified_in_ginger = true, document_closed = false
+            });
+            File.WriteAllText(Path.Combine(receipt, "result.json"), result.GetRawText());
+            if (_scenario.WriterFailure == "other-row-changed")
+            {
+                var corrupted = JsonNode.Parse(File.ReadAllText(Path.Combine(receipt, "after.json")))!;
+                corrupted[1]!["Observation"]!["LinkedProductText"] = "Unrelated write";
+                File.WriteAllText(Path.Combine(receipt, "after.json"), corrupted.ToJsonString());
+            }
+            // Exercise real result and full-table validators, not a canned success callback.
+            GingerBatchPermit.RequireWriterReceipt(receipt, result, before.Position, candidate);
+            _scenario.VerifiedCallbacks++;
+            MatchVerified?.Invoke(before, candidate, receipt);
+            _scenario.Rows[before.Position - 1] = after;
+            _scenario.CurrentObservation = after;
+            if (_scenario.WriterFailure == "after-verified")
+                throw new IOException("Synthetic follow-up observation failed after verified writer receipt");
+            return Task.FromResult(after);
         }
         public void Dispose() => _scenario.Disposals++;
     }
@@ -156,6 +220,8 @@ namespace BabyAI.Desktop
         internal bool Finished;
         internal string Transcript => Summary + "\n" + Details;
         internal void Report(GingerChatStage stage, string text) => Stages.Add((stage, text));
+        internal readonly List<(GingerChatMatchStage Stage, string Text)> MatchStages = [];
+        internal void Report(GingerChatMatchStage stage, string text) => MatchStages.Add((stage, text));
         internal void Finish(string summary, string details, string? failureStatus)
         { Summary = summary; Details = details; Finished = true; }
     }
@@ -165,6 +231,7 @@ namespace BabyAI.Desktop
     public sealed partial class MainWindow
     {
         private bool _busy, _gingerRunning;
+        private bool _gingerChatReconciling;
         private bool _gingerDialogOpen = false, _agentsDialogOpen = false;
         private CancellationTokenSource? _chatCancellation, _gingerCancellation;
         private int _chatGeneration;
@@ -187,12 +254,18 @@ namespace BabyAI.Desktop
         internal string? ResearchSource;
         internal bool Busy => _busy;
         internal bool Running => _gingerRunning;
+        internal bool Reconciling => _gingerChatReconciling;
         internal bool HasCancellation => _chatCancellation is not null || _gingerCancellation is not null;
         internal FakeConfirmation? Confirmation => _gingerChatConfirmation;
         internal void CancelRun() => _gingerCancellation?.Cancel();
         internal MainWindow(FakeBridge bridge) => _bridge = bridge;
         internal Task RunAsync(GingerDeferredRow? revisit = null) => RunGingerFromChatAsync(
             "Продолжи сопоставление", expectedChatId: "chat-current", revisit: revisit);
+        internal Task<bool> RouteAsync(string message) => TryRouteGingerFromChatAsync(message);
+        private static GingerChatMatchSnapshot MatchSnapshot(GingerDesktopObservation value) => new(
+            value.ProcessId, value.TableHandle, value.Count, value.Source.GetProperty("PriceText").GetString()!,
+            value.Source.GetProperty("LinkedProductText").GetString()!,
+            new(value.Supplier, value.Document, value.Position, value.Title, value.Linked, value.Candidates));
         internal void SeedOldCards(GingerChatAnswerReview review, GingerChatLessonReview lesson)
         {
             ShownReview = review; ShownLesson = lesson;
@@ -221,6 +294,7 @@ namespace BabyAI.Desktop
             scenario.StartReads++;
             scenario.Revisit = revisit;
             var observed = scenario.Rows[0];
+            scenario.CurrentObservation = observed;
             return observed.NeedsFilters ? session.PrepareFiltersAsync(observed, token) : Task.FromResult(observed);
         }
         private void ShowBottleResearch(string chatId, string source) => ResearchSource = source;
