@@ -50,6 +50,20 @@ if($targets.Count -ne 1 -or [IO.Path]::GetFileName($targets[0].Path) -ine 'Ginge
 }
 $window=$targets[0].MainWindowHandle
 $ownerId=[uint32]$targets[0].Id
+function New-BoundTabCommand([string]$ScriptPath,[uint32]$ProcessId,[long]$WindowHandle,
+    [string]$Number,[string]$Supplier,[string]$OutputDirectory) {
+    # Legacy native argument quoting can remove quotes from a supplier's name.
+    # Transport only base64 JSON inside fixed code; never interpolate source text.
+    $payload=[pscustomobject]@{script=$ScriptPath;process_id=$ProcessId;window_handle=$WindowHandle;
+        number=$Number;supplier=$Supplier;output=$OutputDirectory} | ConvertTo-Json -Compress
+    $encodedPayload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload))
+    $command=@'
+$ErrorActionPreference='Stop'
+$bound=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__PAYLOAD__')))
+& $bound.script -ConfirmNavigation -ExpectedProcessId ([uint32]$bound.process_id) -ExpectedWindowHandle ([long]$bound.window_handle) -ExpectedDocumentNumber $bound.number -ExpectedSupplier $bound.supplier -OutputDirectory $bound.output
+'@
+    return [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command.Replace('__PAYLOAD__',$encodedPayload)))
+}
 function Read-QueuedDocument {
     $state=Invoke-Queue 'status'
     if(-not $state.awaiting_read -or -not $state.requires_read){throw 'No pending document reading'}
@@ -59,11 +73,16 @@ function Read-QueuedDocument {
     }
     $tabScript=Join-Path $PSScriptRoot 'ginger-new-matching-tab.ps1'
     $powershell=Join-Path $env:WINDIR 'System32/WindowsPowerShell/v1.0/powershell.exe'
-    $tabRaw=& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $tabScript -ConfirmNavigation 2> (Join-Path $diagnostics 'tab-error.txt')
+    $tabDirectory=Join-Path $diagnostics 'matching-tab'
+    $tabCommand=New-BoundTabCommand $tabScript $ownerId $window.ToInt64() $current.Number $current.Supplier $tabDirectory
+    $tabRaw=& $powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand $tabCommand 2> (Join-Path $diagnostics 'tab-error.txt')
     if($LASTEXITCODE -ne 0){throw 'New matching tab not verified; pending reading retained'}
     $tab=($tabRaw -join "`n") | ConvertFrom-Json
     $tab | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $diagnostics 'tab-result.json') -Encoding UTF8
-    if($tab.status -ne 'new_matching_tab_visually_selected' -or $tab.document_number_and_supplier_stable -ne $true) {
+    if($tab.status -ne 'new_matching_tab_visually_selected' -or $tab.document_number_and_supplier_stable -ne $true -or
+       $tab.process_id -ne $ownerId -or $tab.window_handle -ne $window.ToInt64() -or
+       $tab.document.Number -cne $current.Number -or $tab.document.Supplier -cne $current.Supplier -or
+       $tab.can_match -ne $false) {
         throw 'Unexpected tab result; pending reading retained'
     }
     $current=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)
