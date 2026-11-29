@@ -11,6 +11,8 @@ internal sealed class GingerDesktopSession : IDisposable
     // Called only after the writer's exact durable result is verified, before the
     // extra observation. A later read failure must not erase an already written pair.
     public Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
+    // Limits authorization to send matching input, not the later read-only proof.
+    public DateTimeOffset? MatchInputDeadlineUtc { get; set; }
     public int? FilterCandidateTarget { get; init; }
     public Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>>? ChooseSearchWord { get; set; }
     private readonly GingerReasonedFilterFlow _reasonedFilters = new();
@@ -128,11 +130,20 @@ internal sealed class GingerDesktopSession : IDisposable
         token.ThrowIfCancellationRequested();
         before.RequireComplete();
         if (before.Linked || before.Candidates.Count(c => c == candidate) != 1) throw new InvalidDataException("Пара не уникальна или строка уже сопоставлена.");
+        var inputDeadline = MatchInputDeadlineUtc;
+        if (inputDeadline is { } expired && expired <= DateTimeOffset.UtcNow)
+            throw new TimeoutException("Срок разрешения на сопоставление истёк до запуска ввода.");
         var receipt = Path.Combine(DirectoryPath, "match-" + Guid.NewGuid().ToString("N"));
         Record($"Подтверждено сопоставление строки {before.Position}: {candidate}. Проверяю синее выделение.");
-        // Once dispatch may have happened, Stop waits for reconciliation. It never kills the writer mid-flight.
-        var json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", "-ObservationDirectory", before.Directory,
-            "-ReceiptDirectory", receipt, "-CandidateTitle", candidate, "-ConfirmMatch"), TimeSpan.FromSeconds(90), CancellationToken.None, DirectoryPath);
+        var args = new List<string> { "-ObservationDirectory", before.Directory, "-ReceiptDirectory", receipt,
+            "-CandidateTitle", candidate, "-ConfirmMatch", "-PreInputTimeoutSeconds", "150", "-ReconciliationTimeoutSeconds", "90" };
+        if (inputDeadline is { } deadline)
+            args.AddRange(["-MatchingDeadlineUtc", deadline.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)]);
+        // Expensive fresh guards have their own input deadline. After input, Stop or
+        // batch expiry must not erase a verified result; reconciliation is read-only.
+        // The outer cap also bounds a native read that never returns.
+        var json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", args.ToArray()),
+            TimeSpan.FromSeconds(240), CancellationToken.None, DirectoryPath);
         using var result = JsonDocument.Parse(json);
         GingerBatchPermit.RequireWriterReceipt(receipt, result.RootElement, before.Position, candidate);
         MatchVerified?.Invoke(before, candidate, receipt);

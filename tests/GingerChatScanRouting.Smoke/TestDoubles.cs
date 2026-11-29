@@ -76,6 +76,7 @@ namespace BabyAI.Desktop
         internal GingerDesktopObservation? CurrentObservation;
         internal Func<GingerDesktopObservation, GingerDesktopObservation>? BeforeMatchRead;
         internal readonly List<(int Position, string Candidate)> MatchCalls = [];
+        internal readonly List<DateTimeOffset?> MatchDeadlines = [];
         internal readonly List<string> ReceiptDirectories = [];
         internal string? WriterFailure;
         internal int VerifiedCallbacks, GateReads, PriorAttemptChecks;
@@ -86,6 +87,7 @@ namespace BabyAI.Desktop
         private readonly GingerReasonedFilterFlow _reasonedFilters = new();
         internal Action<string>? FilterProgress { get; set; }
         internal Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
+        internal DateTimeOffset? MatchInputDeadlineUtc { get; set; }
         internal int? FilterCandidateTarget { get; init; }
         internal Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>>? ChooseSearchWord { get; set; }
         internal string DirectoryPath => Path.GetDirectoryName(_scenario.Rows[0].Directory)!;
@@ -133,6 +135,9 @@ namespace BabyAI.Desktop
         internal Task<GingerDesktopObservation> MatchAsync(GingerDesktopObservation before, string candidate, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
+            _scenario.MatchDeadlines.Add(MatchInputDeadlineUtc);
+            if (MatchInputDeadlineUtc is not { } deadline || deadline <= DateTimeOffset.UtcNow)
+                throw new InvalidOperationException("Batch writer did not receive its current input deadline");
             // The real route must reserve durably before reaching this fake input boundary.
             var reservation = Path.Combine(DirectoryPath, "batch", $"attempt-{before.Position:D4}.json");
             if (!File.Exists(reservation)) throw new InvalidOperationException("Writer reached before durable reservation");
@@ -262,6 +267,8 @@ namespace BabyAI.Desktop
         internal Task RunAsync(GingerDeferredRow? revisit = null) => RunGingerFromChatAsync(
             "Продолжи сопоставление", expectedChatId: "chat-current", revisit: revisit);
         internal Task<bool> RouteAsync(string message) => TryRouteGingerFromChatAsync(message);
+        internal Task RunBatchAsync(GingerBatchRequest request) => RunGingerFromChatAsync(
+            "Synthetic explicitly scoped batch", expectedChatId: "chat-current", batchRequest: request);
         private static GingerChatMatchSnapshot MatchSnapshot(GingerDesktopObservation value) => new(
             value.ProcessId, value.TableHandle, value.Count, value.Source.GetProperty("PriceText").GetString()!,
             value.Source.GetProperty("LinkedProductText").GetString()!,

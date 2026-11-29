@@ -360,6 +360,9 @@ public sealed partial class MainWindow
                             permit.RequireReserved(chatId!, taskRunId, before, candidate);
                             if (comparisonLearningState != BatchLearningState(before.Item.Supplier))
                                 throw new InvalidDataException("Уроки изменились перед сопоставлением.");
+                            // Preserve the original permit deadline through the slow writer
+                            // preflight, down to its final native input boundary.
+                            session.MatchInputDeadlineUtc = permit.ExpiresUtc;
                             _gingerChatReconciling = true;
                             matched = await session.MatchAsync(original, candidate, matchToken);
                             return MatchSnapshot(matched);
@@ -375,6 +378,7 @@ public sealed partial class MainWindow
                     {
                         _gingerChatReconciling = false;
                         session.MatchVerified = null;
+                        session.MatchInputDeadlineUtc = null;
                     }
                     if (matched is null || verifiedReceipt is null)
                         throw new InvalidDataException("Нет проверенного результата сопоставления. Повтор запрещён.");

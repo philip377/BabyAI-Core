@@ -3,7 +3,11 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type @'
 using System;
-public class Context { public bool QueryWordsMatchSource; }
+public class SearchWords {
+ public string Source="Giv.Songe Precieux (L) 50ml edt L.E.";
+ public string[] Candidates=new[]{"previous", "query"};
+}
+public class Context { public bool QueryWordsMatchSource; public SearchWords SearchWords=new SearchWords(); }
 public class GingerUiBusyException : Exception { }
 public class GingerCandidateLimitException : Exception { }
 public class GingerSearchPendingException : InvalidOperationException {
@@ -64,6 +68,9 @@ function Invoke-SearchFixture {
   [string]$FilterDefault='unexpected',[int]$ConflictGuard=0,[int]$SlowFirstMilliseconds=0,[string]$ExpectedError='')
  [GingerMenuAccess]::Reset($Full,$Filter,$FullDefault,$FilterDefault,$ConflictGuard,$SlowFirstMilliseconds)
  $window=[IntPtr]::Zero;$ownerId=[uint32]0;$rows=[GingerMenuAccess]::OriginalRows
+ $Operation='Observe'
+ $OutputDirectory=Join-Path ([IO.Path]::GetTempPath()) ('babyai-search-wait-'+[Guid]::NewGuid().ToString('N'))
+ [void][IO.Directory]::CreateDirectory($OutputDirectory)
  $stages=New-Object 'System.Collections.Generic.List[string]'
  function Write-ReadStage([string]$Stage) {
   Require ($Stage -in @('search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
@@ -74,16 +81,31 @@ function Invoke-SearchFixture {
   $base=$_.Exception.GetBaseException()
   if(-not $ExpectedError -or ($base.Message -notmatch $ExpectedError -and $base.GetType().Name -notmatch $ExpectedError)){throw}
   $failed=$true
+ } finally {
+  $mismatchPath=Join-Path $OutputDirectory 'search-source-mismatch.jsonl'
+  $mismatches=@()
+  if(Test-Path -LiteralPath $mismatchPath) {
+   $mismatches=@(Get-Content -LiteralPath $mismatchPath | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+   foreach($mismatch in $mismatches) {
+    Require ($mismatch.status -ceq 'rejected_source_query' -and $mismatch.can_match -eq $false -and
+     $mismatch.query_words_match_source -eq $false -and $mismatch.source -ceq 'Giv.Songe Precieux (L) 50ml edt L.E.' -and
+     (@($mismatch.words) -join '|') -ceq 'previous|query') 'Rejected query diagnostic lost source, words or non-authorizing status'
+   }
+   [IO.File]::Delete($mismatchPath)
+  }
+  # Only our single file is removed; refuse to remove any unexpected contents.
+  [IO.Directory]::Delete($OutputDirectory,$false)
  }
  Require ($failed -eq [bool]$ExpectedError) 'Expected rejection did not occur'
  Require ($stages.Contains('verified') -eq (-not $failed)) 'An incomplete context reached verified stage'
  $script:cases++
  [pscustomobject]@{Reads=[GingerMenuAccess]::Reads;Filters=[GingerMenuAccess]::FilterReads;
-  Guards=[GingerMenuAccess]::Guards;Stages=$stages.ToArray();Seconds=$elapsed.Elapsed.TotalSeconds}
+  Guards=[GingerMenuAccess]::Guards;Stages=$stages.ToArray();Seconds=$elapsed.Elapsed.TotalSeconds;Mismatches=$mismatches.Count}
 }
 
 $normal=Invoke-SearchFixture -Full @('stale','ready')
 Require ($normal.Reads -eq 2 -and $normal.Guards -eq 2 -and $normal.Filters -eq 0) 'Normal stale-to-fresh observation changed'
+Require ($normal.Mismatches -eq 1) 'Rejected source query was not recorded separately'
 $busy=Invoke-SearchFixture -Full @('busy','ready')
 Require ($busy.Reads -eq 2 -and $busy.Guards -eq 1) 'One busy read did not recover'
 $busyTwice=Invoke-SearchFixture -Full @('busy','busy','ready') -ExpectedError 'GingerUiBusyException'
@@ -117,6 +139,14 @@ Require ($changedFilter.Reads -eq 1 -and $changedFilter.Filters -eq 1 -and $chan
 
 $slow=Invoke-SearchFixture -Full @('overflow','ready') -Filter @('bounded') -SlowFirstMilliseconds 10100
 Require ($slow.Seconds -ge 10 -and $slow.Reads -eq 2 -and $slow.Guards -eq 2) 'First expensive observation consumed the pending retry before it could read fresh data'
-$never=Invoke-SearchFixture -Full @() -FullDefault 'stale' -ExpectedError 'Search query differs from source after bounded observation; no input retry'
-Require ($never.Seconds -ge 10 -and $never.Seconds -lt 20 -and $never.Reads -eq $never.Guards) 'Ordinary stale observation lost its bounded deadline or guard'
+$slowStale=Invoke-SearchFixture -Full @('stale','ready') -SlowFirstMilliseconds 10100
+Require ($slowStale.Seconds -ge 10 -and $slowStale.Reads -eq 2 -and $slowStale.Guards -eq 2 -and $slowStale.Mismatches -eq 1) 'Expensive stale query did not receive one guarded observation'
+$staleConflict=Invoke-SearchFixture -Full @('stale','ready') -ConflictGuard 2 -ExpectedError 'Rows changed'
+Require ($staleConflict.Reads -eq 2 -and $staleConflict.Guards -eq 2) 'Stale recovery accepted a changed source table'
+$never=Invoke-SearchFixture -Full @() -FullDefault 'stale' -ExpectedError 'Search query differs from source after one additional observation; no input retry'
+Require ($never.Reads -eq 2 -and $never.Guards -eq 2 -and $never.Mismatches -eq 2) 'Stale observation exceeded its one extra read or lost diagnostic evidence'
+$pendingThenStale=Invoke-SearchFixture -Full @('overflow','stale','ready') -Filter @('bounded') -ExpectedError 'Search query differs from source after one additional observation; no input retry'
+Require ($pendingThenStale.Reads -eq 2 -and $pendingThenStale.Guards -eq 2) 'Overflow pending and stale query received independent retry budgets'
+$staleThenPending=Invoke-SearchFixture -Full @('stale','overflow','ready') -Filter @('bounded') -ExpectedError 'Ginger search did not settle after one additional observation; no input retry'
+Require ($staleThenPending.Reads -eq 2 -and $staleThenPending.Guards -eq 2) 'Stale query and overflow pending received independent retry budgets'
 "PASS: $cases production search-loop cases; slow/pending overflow transitions, hard conflicts and separate one-read budgets; no real UI or input"

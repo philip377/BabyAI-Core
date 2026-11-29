@@ -93,6 +93,9 @@ jobs:
       - name: Test bounded search-word reads without desktop access
         shell: powershell
         run: ./tests/ginger-search-word-read-smoke.ps1
+      - name: Test writer deadlines and read-only reconciliation without desktop access
+        shell: powershell
+        run: ./tests/ginger-match-budget-smoke.ps1
       - name: Test Ginger panel loading without repeating navigation
         shell: powershell
         run: ./tests/ginger-panel-wait-smoke.ps1
