@@ -140,7 +140,10 @@ def consult(provider, payload, *, recognize=False):
     if candidate is not None and (not isinstance(candidate, str) or candidates.count(candidate) != 1):
         raise ValueError("Предложенный кандидат отсутствует или неоднозначен.")
     if candidate is not None:
-        evidence = review_lesson_candidate(provider, supplier, source, lesson, candidate)
+        # Chat observations are capped at ten. Keep the larger legacy preview
+        # pair-only; it cannot establish automatic uniqueness among alternatives.
+        evidence = review_lesson_candidate(provider, supplier, source, lesson, candidate,
+                                           candidates=candidates if len(candidates) <= 10 else None)
         result['lesson_evidence'] = evidence
         if 'identity_evidence' in evidence:
             result['identity_evidence'] = evidence['identity_evidence']

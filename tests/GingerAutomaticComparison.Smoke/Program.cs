@@ -215,9 +215,90 @@ marking["lesson_evidence"]!["rules"] = new JsonArray(new JsonObject
 });
 Check(Eligible(withCode, codeSource, [testerCandidate], testerCandidate, codeLesson), "Grounded supplier marking can support the sole candidate.");
 
+// Synthetic full-scope lesson reports: host contract tests, not model-quality claims.
+string[] explorerNames = ["Explorer", "Explorer Platinum", "Explorer Ultra Blue"];
+const string explorerLesson = "Explorer, Explorer Platinum и Explorer Ultra Blue — разные полные названия ароматов.";
+(JsonObject Result, string Source, string[] Titles, string Chosen) ExplorerFixture(int selectedIndex = 1, int[]? order = null, bool upperSource = false)
+{
+    order ??= [0, 1, 2];
+    var sourceName = upperSource ? explorerNames[selectedIndex].ToUpperInvariant() : explorerNames[selectedIndex];
+    var source = $"Mont Blanc {sourceName} (M) 30ml EDP";
+    var titles = order.Select(index => $"Mont Blanc {explorerNames[index].ToUpperInvariant()} edp 30ml").ToArray();
+    var chosen = $"Mont Blanc {explorerNames[selectedIndex].ToUpperInvariant()} edp 30ml";
+    var identity = new JsonObject
+    {
+        ["source"] = source, ["source_fields"] = new JsonObject { ["brand"] = "Mont Blanc", ["fragrance"] = sourceName },
+        ["can_match"] = false,
+        ["candidates"] = new JsonArray(order.Select((index, position) => (JsonNode)new JsonObject
+        {
+            ["candidate"] = titles[position],
+            ["candidate_fields"] = new JsonObject { ["brand"] = "Mont Blanc", ["fragrance"] = explorerNames[index].ToUpperInvariant() },
+            ["identity"] = index == selectedIndex ? "match" : "conflict", ["reason"] = "Synthetic full fragrance comparison."
+        }).ToArray())
+    };
+    var result = LessonResult();
+    result["candidate"] = chosen;
+    result["identity_evidence"] = identity.DeepClone();
+    result["lesson_evidence"]!["identity_evidence"] = identity;
+    return (result, source, titles, chosen);
+}
+bool ExplorerEligible((JsonObject Result, string Source, string[] Titles, string Chosen) fixture) =>
+    Eligible(fixture.Result, fixture.Source, fixture.Titles, fixture.Chosen, explorerLesson);
+void CopyExplorerIdentity(JsonObject result) => result["identity_evidence"] = result["lesson_evidence"]!["identity_evidence"]!.DeepClone();
+for (var selectedIndex = 0; selectedIndex < 3; selectedIndex++)
+    foreach (var order in new[] { new[] { 0, 1, 2 }, new[] { 2, 0, 1 } })
+        foreach (var upper in new[] { false, true })
+            Check(ExplorerEligible(ExplorerFixture(selectedIndex, order, upper)), "Full Explorer name plus independently excluded flankers: " + selectedIndex);
+
+foreach (var status in new[] { "unknown", "match" })
+{
+    var fixture = ExplorerFixture();
+    fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![0]!["identity"] = status;
+    if (status == "unknown") fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![0]!["candidate_fields"] = null;
+    CopyExplorerIdentity(fixture.Result);
+    Check(!ExplorerEligible(fixture), "A plausible Explorer alternative is not excluded: " + status);
+}
+foreach (var field in new[] { "identity", "volume", "concentration", "tester", "variant" })
+{
+    var fixture = ExplorerFixture();
+    fixture.Result["candidate"] = null;
+    fixture.Result["lesson_evidence"]!["attributes"]![field] = "unknown";
+    Check(!ExplorerEligible(fixture), "Full identity scope cannot promote selected pair uncertainty: " + field);
+}
+void RejectExplorerIdentity(Action<JsonObject> mutate, string name)
+{
+    var fixture = ExplorerFixture();
+    mutate(fixture.Result["lesson_evidence"]!["identity_evidence"]!.AsObject());
+    CopyExplorerIdentity(fixture.Result);
+    Invalid(() => ExplorerEligible(fixture), "Explorer full scope: " + name);
+}
+RejectExplorerIdentity(identity => identity["source"] = "foreign source", "wrong source");
+RejectExplorerIdentity(identity => identity["can_match"] = true, "authority claim");
+RejectExplorerIdentity(identity => identity["candidates"]!.AsArray().RemoveAt(0), "missing alternative");
+RejectExplorerIdentity(identity => identity["candidates"]!.AsArray().Add(identity["candidates"]![0]!.DeepClone()), "extra alternative");
+RejectExplorerIdentity(identity => identity["candidates"]![0] = identity["candidates"]![2]!.DeepClone(), "duplicate alternative");
+RejectExplorerIdentity(identity =>
+{
+    var rows = identity["candidates"]!.AsArray();
+    var first = rows[0]!.DeepClone(); rows[0] = rows[1]!.DeepClone(); rows[1] = first;
+}, "reordered evidence");
+RejectExplorerIdentity(identity => identity["candidates"]![0]!["candidate_fields"]!["fragrance"] = "EXPLORER ULTRA BLUE", "fabricated fragment");
+RejectExplorerIdentity(identity => identity["candidates"]![1]!["identity"] = "conflict", "chosen title is not an identity match");
+var legacyExplorer = ExplorerFixture();
+legacyExplorer.Result["lesson_evidence"]!["identity_evidence"]!["candidates"] = new JsonArray(
+    legacyExplorer.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!.DeepClone());
+CopyExplorerIdentity(legacyExplorer.Result);
+Check(!ExplorerEligible(legacyExplorer), "Old chosen-pair-only report stays manual among three Explorer rows.");
+var duplicateExplorer = ExplorerFixture();
+duplicateExplorer.Titles[0] = duplicateExplorer.Titles[1];
+Invalid(() => ExplorerEligible(duplicateExplorer), "Duplicate observed Explorer titles");
+var staleExplorer = ExplorerFixture();
+(staleExplorer.Titles[0], staleExplorer.Titles[1]) = (staleExplorer.Titles[1], staleExplorer.Titles[0]);
+Invalid(() => ExplorerEligible(staleExplorer), "Observed order changed after identity review");
+
 // These reports were generated by the production Python consult() with a
 // deterministic synthetic provider; they exercise the actual bridge shape.
-var fixturePaths = args.Length > 0 ? args : new[] { "actual-recognition.json", "actual-lesson.json" }
+var fixturePaths = args.Length > 0 ? args : new[] { "actual-recognition.json", "actual-lesson.json", "actual-lesson-multiple.json" }
     .Select(name => Path.Combine(AppContext.BaseDirectory, name)).ToArray();
 foreach (var path in fixturePaths)
 {

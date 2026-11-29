@@ -29,8 +29,15 @@ internal sealed record GingerBatchRequest
     }
 
     internal static bool TryParse(string? message, DateTimeOffset now, out GingerBatchRequest? request)
+        => TryParse(message, now, out request, out _);
+
+    // A recognized but unusable explicit deadline must be answered directly,
+    // never sent to the model as a new authorization request.
+    internal static bool TryParse(string? message, DateTimeOffset now, out GingerBatchRequest? request,
+        out string? rejection)
     {
         request = null;
+        rejection = null;
         if (string.IsNullOrWhiteSpace(message) || message.Length > 512) return false;
         var text = message.Trim();
         // Do not join multiple lines or remove quotes, punctuation or negation.
@@ -56,7 +63,18 @@ internal sealed record GingerBatchRequest
                 // Same local date and the explicit caller offset; no tomorrow
                 // rollover, system-clock lookup or inference from model text.
                 deadline = new DateTimeOffset(now.Year, now.Month, now.Day, hour, minute, 0, now.Offset);
-                if (deadline <= now || deadline - now > MaximumExplicitDuration) return false;
+                if (deadline <= now)
+                {
+                    rejection = "Автоматическое задание не запущено: указанный срок на сегодня уже истёк. " +
+                        "Отправь новую команду с будущим временем в пределах ближайших 4 часов.";
+                    return false;
+                }
+                if (deadline - now > MaximumExplicitDuration)
+                {
+                    rejection = "Автоматическое задание не запущено: указанный срок больше чем через 4 часа. " +
+                        "Отправь новую команду со сроком в пределах ближайших 4 часов.";
+                    return false;
+                }
             }
             else
             {

@@ -40,19 +40,24 @@ public sealed partial class MainWindow
     {
         // Only the current, directly submitted user message can request a batch.
         // History, model interpretations and contextual "continue" stay previews.
-        if (GingerBatchRequest.TryParse(message, DateTimeOffset.Now, out var batchRequest))
+        if (GingerBatchRequest.TryParse(message, DateTimeOffset.Now, out var batchRequest, out var batchRejection))
         {
             await RunGingerFromChatAsync(message, batchRequest: batchRequest);
             return true;
         }
-        if (await TryRouteGingerFollowUpAsync(message)) return true;
-        if (GingerChatIntent.IsStart(message))
+        // A recognized explicit command with an invalid deadline must never be
+        // reinterpreted by the model or downgraded to a fresh preview/continuation.
+        if (batchRejection is null)
         {
-            await RunGingerFromChatAsync(message);
-            return true;
+            if (await TryRouteGingerFollowUpAsync(message)) return true;
+            if (GingerChatIntent.IsStart(message))
+            {
+                await RunGingerFromChatAsync(message);
+                return true;
+            }
+            if (!GingerChatIntent.MayNeedReview(message)) return false;
         }
-        if (!GingerChatIntent.MayNeedReview(message)) return false;
-        if (_gingerRunning || _gingerDialogOpen || _agentsDialogOpen ||
+        if (_busy || _gingerRunning || _gingerDialogOpen || _agentsDialogOpen ||
             ApprovalCard.Visibility == Visibility.Visible)
         {
             ReplyText.Text = "Сначала заверши текущее действие или закрой окно агента.";
@@ -69,16 +74,17 @@ public sealed partial class MainWindow
         var route = GingerChatRoute.Other;
         string? reply = null;
         SetBusy(true, canStop: true);
-        ApplyState(OrbState.Thinking);
-        CoreStatusText.Text = "Core: понимаю задание";
-        ShowGingerChatStep("Понимаю задание. Компьютером пока не управляю…", true);
+        ApplyState(batchRejection is null ? OrbState.Thinking : OrbState.Idle);
+        CoreStatusText.Text = batchRejection is null ? "Core: понимаю задание" : "Core: подключён";
+        ShowGingerChatStep(batchRejection ?? "Понимаю задание. Компьютером пока не управляю…", batchRejection is null);
         try
         {
             chatId = (await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString();
             cancellation.Token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(chatId))
                 throw new InvalidDataException("Не удалось определить текущий чат.");
-            route = await GingerChatIntent.ResolveAsync(message, _bridge.PreviewGingerIntentAsync, cancellation.Token);
+            if (batchRejection is not null) reply = batchRejection;
+            else route = await GingerChatIntent.ResolveAsync(message, _bridge.PreviewGingerIntentAsync, cancellation.Token);
             var currentChat = (await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString();
             cancellation.Token.ThrowIfCancellationRequested();
             if (generation != Volatile.Read(ref _chatGeneration) || selectedChat != _selectedChatId || chatId != currentChat)
@@ -94,7 +100,9 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            reply = "Не удалось разобрать задание. Ginger не запущен. " + ex.Message;
+            // The deadline rejection was established locally; a history/bridge
+            // failure does not make that known reason disappear.
+            reply = batchRejection ?? "Не удалось разобрать задание. Ginger не запущен. " + ex.Message;
             StartupDiagnostics.Log("Ginger chat intent failed", ex);
         }
         finally

@@ -64,6 +64,7 @@ internal static class ScanRoutingTests
         await RevisitSearchDeclineStaysOnItsRow();
         await ExplicitBatchCountsOnlyVerifiedPairs();
         await OrdinaryContinueRemainsPreview();
+        await ExpiredCommandDoesNotFallThrough();
         await BatchFailureKeepsVerifiedFacts();
         await BatchFreshReadRejectsChangedPair();
         await BatchDeadlineExpiresDuringFreshRead();
@@ -771,6 +772,44 @@ internal static class ScanRoutingTests
             fixture.Window.Outcomes.Single().State == GingerChatTaskState.PairReady,
             "Ordinary continuation lost its explicit one-pair confirmation");
         Released(fixture);
+    }
+
+    private static async Task ExpiredCommandDoesNotFallThrough()
+    {
+        foreach (var bridgeFailure in new[] { false, true })
+        {
+            using var fixture = new Fixture(2);
+            fixture.Bridge.FailNavigation = bridgeFailure;
+            // Midnight on the current local date is always expired, including
+            // exactly midnight. Do not rely on a wall-clock test time window.
+            const string command = "Сопоставь 30 позиций текущего прайса автоматически до 00:00";
+            Check(await fixture.Window.RouteAsync(command).WaitAsync(TimeSpan.FromSeconds(10)),
+                "Expired explicit command fell through to general chat");
+            Check(fixture.Bridge.IntentCalls == 0 && fixture.Bridge.Comparisons.Count == 0 &&
+                fixture.Bridge.SearchRequests.Count == 0, "Rejected deadline reached the model");
+            Check(fixture.Scenario.Session is null && fixture.Scenario.StartReads == 0 &&
+                fixture.Scenario.FilterActions == 0 && fixture.Scenario.NextPositions.Count == 0 &&
+                fixture.Scenario.MatchCalls.Count == 0 && !Directory.Exists(BatchRoot(fixture)),
+                "Rejected deadline launched a preview, driver, writer or permit");
+            Check(fixture.Window.Conversation.Count == 2 && fixture.Window.Conversation[0].Text == command,
+                "Rejected deadline was not answered in the current conversation");
+            Check(fixture.Window.Conversation[1].Text.Contains("истёк", StringComparison.Ordinal),
+                "Bridge failure hid the already known deadline rejection");
+            if (!bridgeFailure)
+            {
+                var saved = fixture.Bridge.History.Single();
+                Check(saved.ChatId == "chat-current" && saved.Message == command &&
+                    saved.Reply.Contains("истёк", StringComparison.Ordinal) &&
+                    saved.Reply.Contains("не запущено", StringComparison.Ordinal),
+                    "Expired deadline was hidden, renewed or recorded in another chat");
+            }
+            else Check(fixture.Bridge.History.Count == 0, "Failed chat identity used an unverified history target");
+            Check(fixture.Window.Outcomes.Count == 0 && fixture.Window.Notifications.Count == 0,
+                "Unstarted command replaced the prior real task outcome");
+            Check(!fixture.Window.Busy && !fixture.Window.Running && !fixture.Window.HasCancellation,
+                "Rejected deadline retained active work state");
+            NoCards(fixture);
+        }
     }
 
     private static async Task BatchFailureKeepsVerifiedFacts()

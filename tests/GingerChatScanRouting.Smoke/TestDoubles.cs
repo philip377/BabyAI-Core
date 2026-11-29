@@ -193,9 +193,13 @@ namespace BabyAI.Desktop
         internal readonly List<JsonElement> SearchRequests = [];
         internal Func<JsonElement, JsonElement>? SearchReply;
         internal string CurrentChat = "chat-current";
-        internal Task<JsonElement> NavigationAsync(string command) => command == "chat.current"
-            ? Task.FromResult(JsonSerializer.SerializeToElement(new { active_chat_id = CurrentChat }))
-            : throw new InvalidOperationException("Unexpected navigation: " + command);
+        internal bool FailNavigation;
+        internal int IntentCalls;
+        internal Task<JsonElement> NavigationAsync(string command) => FailNavigation
+            ? throw new IOException("Synthetic chat identity read failed")
+            : command == "chat.current"
+                ? Task.FromResult(JsonSerializer.SerializeToElement(new { active_chat_id = CurrentChat }))
+                : throw new InvalidOperationException("Unexpected navigation: " + command);
         internal Task<JsonElement> PreviewGingerLessonAsync(string supplier, string source, string lesson,
             IEnumerable<string> candidates, CancellationToken token)
         {
@@ -203,8 +207,11 @@ namespace BabyAI.Desktop
             Comparisons.Add((supplier, source, lesson, candidates.ToArray()));
             return Task.FromResult(Replies.Dequeue()());
         }
-        internal Task<JsonElement> PreviewGingerIntentAsync(string message, CancellationToken token) =>
+        internal Task<JsonElement> PreviewGingerIntentAsync(string message, CancellationToken token)
+        {
+            IntentCalls++;
             throw new InvalidOperationException("Intent model is unavailable in this scan test");
+        }
         internal Task<JsonElement> PreviewGingerSearchWordAsync(JsonElement request, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
