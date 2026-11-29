@@ -189,6 +189,14 @@ def serve(
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
             except (json.JSONDecodeError, DesktopCommandError, ValueError) as exc:
+                if command in {"ginger.teach.source.preview", "ginger.teach.preview"}:
+                    from .ginger_source_teacher import SourceLessonError
+                    if isinstance(exc, SourceLessonError):
+                        # Same opt-in journal as citation failures. Include both
+                        # rejected replies and the exact validated lesson, not
+                        # a guessed interpretation of the generic error text.
+                        trace("ginger.lesson.source.failure", request_id=request_id,
+                              command=command, evidence=json.dumps(exc.diagnostic, ensure_ascii=True))
                 if command in {"ginger.search.word.preview", "ginger.teach.preview"}:
                     from .ginger_lesson_citations import LessonCitationError
                     if isinstance(exc, LessonCitationError):
