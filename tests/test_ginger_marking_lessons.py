@@ -65,6 +65,32 @@ def test_empty_rules_are_allowed_when_no_definition_is_extracted(lesson):
     assert result == dict(rules=[], can_match=False)
 
 
+def test_capitalization_lesson_keeps_empty_object_contract_without_repairs_or_retry():
+    # Actual diagnostic failure: Qwen returned [] for this unrelated lesson.
+    # A synthetic reply tests the contract, not whether a model obeys the prompt.
+    lesson = 'У нас полное название аромата написано большими буквами.'
+    malformed = Model('[]')
+    with pytest.raises(ValueError, match='Некорректный список определений из урока'):
+        review_marking_lessons(malformed, lesson)
+    assert len(malformed.calls) == 1
+    assert json.loads(malformed.calls[0].split('\n')[-1]) == dict(lesson=lesson)
+
+    valid = Model('{"rules":[]}')
+    assert review_marking_lessons(valid, lesson) == dict(rules=[], can_match=False)
+    assert len(valid.calls) == 1
+    assert json.loads(valid.calls[0].split('\n')[-1]) == dict(lesson=lesson)
+
+
+def test_capitalization_advice_does_not_drop_grounded_marking_definitions():
+    lesson = ('У нас полное название аромата написано большими буквами. '
+              'Ж/42 означает тестер. silver carton means EDP.')
+    rules = [rule(), rule('silver carton', 'concentration', 'edp', 'silver carton means EDP.')]
+    model = Model(dict(rules=rules))
+    assert review_marking_lessons(model, lesson) == dict(rules=rules, can_match=False)
+    assert len(model.calls) == 1
+    assert json.loads(model.calls[0].split('\n')[-1]) == dict(lesson=lesson)
+
+
 @pytest.mark.parametrize('marking', ['Ω-83', 'a+b', 'Box[7]', 'двойная полоса', 'silver carton', 'Г7'])
 def test_arbitrary_codes_and_multiword_phrases_have_literal_grounding(marking):
     quote = f'{marking} означает тестер.'

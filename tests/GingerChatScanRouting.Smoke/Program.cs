@@ -83,6 +83,14 @@ internal static class ScanRoutingTests
             "Batch deadline or receipt callback leaked after completion/failure");
         Check(fixture.Bridge.History.Count == 1 && fixture.Bridge.History[0].ChatId == "chat-current",
             "Final history was not bound to the originating chat exactly once");
+        Check(fixture.Bridge.LegacyLessonPreviews == 0, "Scan entered manual lesson understanding instead of bounded comparison");
+        foreach (var row in fixture.Scenario.Rows.Where(row => Directory.Exists(row.Directory)))
+        foreach (var path in Directory.GetFiles(row.Directory, "comparison-*.json"))
+        {
+            using var saved = JsonDocument.Parse(File.ReadAllText(path));
+            Check(saved.RootElement.GetProperty("request").GetProperty("identity_first").ValueKind == JsonValueKind.True,
+                "Saved comparison request lost its explicit bounded-review mode");
+        }
     }
     private static void NoCards(Fixture fixture)
     {

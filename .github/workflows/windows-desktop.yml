@@ -38,6 +38,9 @@ jobs:
       - name: Test automatic matching evidence and unsupported lesson choices without UI or model
         shell: pwsh
         run: dotnet run --project tests/GingerAutomaticComparison.Smoke/GingerAutomaticComparison.Smoke.csproj -c Release
+      - name: Test comparison and manual lesson bridge requests without worker or UI
+        shell: powershell
+        run: ./tests/ginger-bridge-comparison-smoke.ps1
       - name: Test real chat scan orchestration and skipped-row context isolation
         shell: pwsh
         run: dotnet run --project tests/GingerChatScanRouting.Smoke/GingerChatScanRouting.Smoke.csproj -c Release

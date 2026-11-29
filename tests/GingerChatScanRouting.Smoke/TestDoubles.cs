@@ -189,6 +189,7 @@ namespace BabyAI.Desktop
     {
         internal readonly Queue<Func<JsonElement>> Replies = [];
         internal readonly List<(string Supplier, string Source, string Lesson, string[] Candidates)> Comparisons = [];
+        internal int LegacyLessonPreviews;
         internal readonly List<(string ChatId, string Message, string Reply)> History = [];
         internal readonly List<JsonElement> SearchRequests = [];
         internal Func<JsonElement, JsonElement>? SearchReply;
@@ -201,6 +202,12 @@ namespace BabyAI.Desktop
                 ? Task.FromResult(JsonSerializer.SerializeToElement(new { active_chat_id = CurrentChat }))
                 : throw new InvalidOperationException("Unexpected navigation: " + command);
         internal Task<JsonElement> PreviewGingerLessonAsync(string supplier, string source, string lesson,
+            IEnumerable<string> candidates, CancellationToken token)
+        {
+            LegacyLessonPreviews++;
+            throw new InvalidOperationException("Scan must use the explicit comparison route, not manual lesson preview");
+        }
+        internal Task<JsonElement> CompareGingerCandidatesAsync(string supplier, string source, string lesson,
             IEnumerable<string> candidates, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();

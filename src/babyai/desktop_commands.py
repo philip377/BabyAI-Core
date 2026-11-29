@@ -329,8 +329,12 @@ class DesktopCommands:
 
         if command in {"ginger.teach.preview", "ginger.recognize.preview"}:
             from .ginger_teacher import consult
+            identity_first = payload.get("identity_first", False)
+            if type(identity_first) is not bool:
+                raise ValueError("Режим проверки названий должен быть логическим значением.")
             return {"ok": True, "command": command,
-                    **consult(self._provider(), payload, recognize=command == "ginger.recognize.preview")}
+                    **consult(self._provider(), payload, recognize=command == "ginger.recognize.preview",
+                              identity_first=identity_first)}
 
         if command == "chat":
             message = str(payload.get("message", "")).strip()
