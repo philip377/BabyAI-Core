@@ -197,7 +197,20 @@ do {
  }
  # A stable but stale panel is not completion. Only repeat observation;
  # never replay Select/Filter or accept candidates belonging to another source.
- if($searchDeadline.Elapsed.TotalSeconds -ge 10){throw 'Search query differs from source after bounded observation; no input retry'}
+ # Keep rejected words separately from the accepted observation filenames. They
+ # explain a stale panel/tokenization failure but can never authorize an action.
+ [pscustomobject]@{status='rejected_source_query';operation=$Operation;process_id=$ownerId;
+  source=$second.SearchWords.Source;words=@($second.SearchWords.Candidates);
+  query_words_match_source=$false;can_match=$false;filter_only=$filterOnly;
+  elapsed_ms=$searchDeadline.ElapsedMilliseconds;time_utc=[DateTime]::UtcNow.ToString('o')} |
+  ConvertTo-Json -Depth 12 -Compress | Add-Content -LiteralPath (Join-Path $OutputDirectory 'search-source-mismatch.jsonl') -Encoding UTF8
+ # The first full observation itself can exceed ten seconds on a real price.
+ # Share the one-extra-read budget with pending overflow, rather than accepting
+ # a stale result or retrying input. The outer process deadline still applies.
+ if($pendingObservationRetried){throw 'Search query differs from source after one additional observation; no input retry'}
+ $pendingObservationRetried=$true
+ Write-ReadStage 'search_pending'
+ Start-Sleep -Milliseconds 200
 } while($true)
 Write-ReadStage 'verified'
 [pscustomobject]@{process_id=$ownerId;rows=$rows} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8

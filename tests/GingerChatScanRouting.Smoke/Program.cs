@@ -66,6 +66,7 @@ internal static class ScanRoutingTests
         await OrdinaryContinueRemainsPreview();
         await BatchFailureKeepsVerifiedFacts();
         await BatchFreshReadRejectsChangedPair();
+        await BatchDeadlineExpiresDuringFreshRead();
         await BatchInvalidEvidenceCannotDispatch();
         Check(TestEnvironment.SyntheticRoot is null && Scenario.Current is null, "Fixture isolation leaked");
         Console.WriteLine($"PASS: {_checks} scan-routing integration checks against linked MainWindow/flow/store/evidence/reviews; fake UI/bridge/session, temp data only; no Ginger or model started");
@@ -77,6 +78,8 @@ internal static class ScanRoutingTests
             "Actual finally retained busy/running/cancellation state");
         Check(!fixture.Window.CaptureMode && fixture.Scenario.Disposals == 1 && fixture.Window.Progress.Finished,
             "Actual finally retained capture/session or failed to finish the turn");
+        Check(fixture.Scenario.Session?.MatchInputDeadlineUtc is null && fixture.Scenario.Session?.MatchVerified is null,
+            "Batch deadline or receipt callback leaked after completion/failure");
         Check(fixture.Bridge.History.Count == 1 && fixture.Bridge.History[0].ChatId == "chat-current",
             "Final history was not bound to the originating chat exactly once");
     }
@@ -725,6 +728,9 @@ internal static class ScanRoutingTests
             Check(fixture.Scenario.MatchCalls.Count == limit && fixture.Scenario.VerifiedCallbacks == limit &&
                 fixture.Scenario.GateReads == limit && fixture.Scenario.PriorAttemptChecks == limit,
                 "Batch bypassed fresh one-use gate or dispatched more than the explicit limit");
+            Check(fixture.Scenario.MatchDeadlines.Count == limit && fixture.Scenario.MatchDeadlines.All(deadline =>
+                deadline == authorization.GetProperty("expires_utc").GetDateTimeOffset()),
+                "Writer deadline was omitted or renewed instead of preserving the exact batch permit expiry");
             Check(fixture.Scenario.NextPositions.SequenceEqual(Enumerable.Range(2, limit - 1)),
                 "Batch skipped/replayed input or advanced after reaching its limit");
             Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == limit &&
@@ -834,6 +840,33 @@ internal static class ScanRoutingTests
                 "Malformed evidence was treated as authorization or ordinary ambiguity");
             NoCards(fixture); Released(fixture);
         }
+    }
+
+    private static async Task BatchDeadlineExpiresDuringFreshRead()
+    {
+        using var fixture = new Fixture(2);
+        PrepareBatch(fixture);
+        // Use the parser's explicit clock input to obtain a short, genuine deadline.
+        // The production route/permit use the real clock. Expire during the fresh
+        // pre-input read, not before entering the batch or after a simulated write.
+        Check(GingerBatchRequest.TryParse("Сопоставь 2 позиции текущего прайса автоматически",
+            DateTimeOffset.UtcNow.Subtract(GingerBatchRequest.DefaultDuration).AddSeconds(2), out var request),
+            "Could not create a bounded synthetic batch request");
+        fixture.Scenario.BeforeMatchRead = before =>
+        {
+            var remaining = request!.DeadlineUtc - DateTimeOffset.UtcNow;
+            if (remaining > TimeSpan.Zero) Thread.Sleep(remaining + TimeSpan.FromMilliseconds(50));
+            return before;
+        };
+        await fixture.Window.RunBatchAsync(request!).WaitAsync(TimeSpan.FromSeconds(10));
+        Check(fixture.Scenario.GateReads == 1 && fixture.Scenario.MatchCalls.Count == 0 &&
+            fixture.Scenario.MatchDeadlines.Count == 0 && fixture.Scenario.NextPositions.Count == 0,
+            "Deadline expiry during the fresh read reached a writer or subsequent navigation");
+        Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == 0 &&
+            fixture.Window.Progress.Summary.Contains("0/2", StringComparison.Ordinal) &&
+            fixture.Window.Outcomes.Single().State == GingerChatTaskState.TimedOut,
+            "Expired batch claimed a match or misreported its deadline");
+        NoCards(fixture); Released(fixture);
     }
 
     private static GingerDesktopObservation Observation(string directory, int position, int count, bool linked, string[] candidates, bool enabled = false)

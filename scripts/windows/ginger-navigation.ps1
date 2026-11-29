@@ -1012,7 +1012,19 @@ public static class GingerMenuAccess {
     // and reconcile the resulting product table; exceptions never authorize a retry.
     public static void InvokeMatchingCandidate(IntPtr root,uint process,GingerProductRow[] expectedRows,
             GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed) {
+        InvokeMatchingCandidate(root,process,expectedRows,expected,position,exactTitle,confirmed,
+            System.Diagnostics.Stopwatch.GetTimestamp()+150L*System.Diagnostics.Stopwatch.Frequency,0);
+    }
+    public static void RequireMatchingInputDeadline(long deadlineTimestamp,long deadlineUtcTicks) {
+        if(deadlineTimestamp<=0 || deadlineUtcTicks<0 ||
+           System.Diagnostics.Stopwatch.GetTimestamp()>=deadlineTimestamp ||
+           (deadlineUtcTicks!=0 && DateTime.UtcNow.Ticks>=deadlineUtcTicks))
+            throw new TimeoutException("Matching input deadline expired before dispatch; no matching input sent");
+    }
+    public static void InvokeMatchingCandidate(IntPtr root,uint process,GingerProductRow[] expectedRows,
+            GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed,long deadlineTimestamp,long deadlineUtcTicks) {
         if(!confirmed)throw new InvalidOperationException("Explicit matching confirmation required");
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks);
         if(expected==null || expected.Candidates==null || position<1 || position>expected.Candidates.Length ||
            String.IsNullOrWhiteSpace(exactTitle))throw new InvalidOperationException("Explicit candidate required");
         GingerProductRow[] rows=ReadProductRows(root,process);
@@ -1042,6 +1054,9 @@ public static class GingerMenuAccess {
         RequireActiveBlueSource(root,process,rows,fresh.Source.ObservedRowPosition);
         Point last=CandidatePoint(root,process,fresh,target);
         if(last.X!=point.X || last.Y!=point.Y)throw new InvalidOperationException("Candidate moved before input");
+        // No callback, logging, sleep or input may separate this authorization
+        // check from dispatch. All fresh source/blue/candidate/hit guards above stay.
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks);
         if(SendInput(4,input,Marshal.SizeOf(typeof(Input)))!=4)
             throw new InvalidOperationException("Incomplete matching double click; outcome unknown, no retry");
     }
