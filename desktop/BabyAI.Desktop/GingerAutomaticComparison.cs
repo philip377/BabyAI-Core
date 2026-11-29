@@ -9,6 +9,11 @@ namespace BabyAI.Desktop;
 internal static class GingerAutomaticComparison
 {
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
+    private static readonly Regex[] PackagingMarkers =
+    [
+        new(@"(?<!\w)travel[\s/\-‐‑‒–—]+spray(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
+        new(@"(?<!\w)(?:vintage|винтаж)(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
+    ];
 
     internal static bool IsEligible(JsonElement result, string source, string[] candidates, string candidate, string lesson = "")
     {
@@ -37,9 +42,12 @@ internal static class GingerAutomaticComparison
         var selected = Property(result, "candidate");
         if (selected.ValueKind != JsonValueKind.Null && Text(selected, 2000) != candidate)
             throw Invalid("Comparison selected a different title.");
-        return withLessons
+        var eligible = withLessons
             ? Lesson(result, source, candidates, candidate, lesson, selected.ValueKind != JsonValueKind.Null)
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
+        // Validate the entire report before applying this independent veto. Equal
+        // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
+        return eligible && !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)

@@ -297,11 +297,11 @@ public sealed partial class MainWindow
                 if (batchRequest is not null && comparisonLearningState != BatchLearningState(item.Supplier))
                     throw new InvalidDataException("Уроки изменились во время подготовки сравнения. Нужно новое чтение.");
                 var candidates = item.Candidates.ToArray();
-                var result = await _bridge.PreviewGingerLessonAsync(item.Supplier, item.Title,
+                var result = await _bridge.CompareGingerCandidatesAsync(item.Supplier, item.Title,
                     lesson, candidates, token);
                 token.ThrowIfCancellationRequested();
                 var report = JsonSerializer.SerializeToElement(new {
-                    request = new { supplier = item.Supplier, source = item.Title, lesson, candidates }, result
+                    request = new { supplier = item.Supplier, source = item.Title, lesson, candidates, identity_first = true }, result
                 });
                 var formatted = FormatGingerChatProposal(result);
                 // Preserve every completed answer before a possible deferral or next-row input.
