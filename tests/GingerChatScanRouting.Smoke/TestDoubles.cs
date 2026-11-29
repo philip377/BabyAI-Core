@@ -53,6 +53,7 @@ namespace BabyAI.Desktop
     internal sealed class FakeControl
     {
         internal string Text { get; set; } = "";
+        internal bool? IsChecked { get; set; }
         internal Microsoft.UI.Xaml.Visibility Visibility { get; set; } = Microsoft.UI.Xaml.Visibility.Collapsed;
     }
     internal enum OrbState { Idle, Thinking, Executing, Error, Done }
@@ -69,6 +70,7 @@ namespace BabyAI.Desktop
         internal readonly List<string> Journal = [];
         internal Action<GingerDesktopObservation>? BeforeNext;
         internal int StartReads, FilterReads, FreshReads, Disposals;
+        internal int MaximumNextReads = 3;
         internal bool UseSearchPlanner;
         internal int FilterActions;
         internal GingerDeferredRow? Revisit;
@@ -123,7 +125,7 @@ namespace BabyAI.Desktop
             if (before is null || position is null)
                 throw new InvalidOperationException("Unexpected fresh/empty read in this nonempty-candidate test");
             _scenario.NextPositions.Add(position.Value);
-            if (_scenario.NextPositions.Count > 3) throw new InvalidOperationException("Unbounded scan");
+            if (_scenario.NextPositions.Count > _scenario.MaximumNextReads) throw new InvalidOperationException("Unbounded scan");
             _scenario.BeforeNext?.Invoke(before);
             var observed = _scenario.Rows.Single(row => row.Position == position);
             _scenario.CurrentObservation = observed;
@@ -193,6 +195,8 @@ namespace BabyAI.Desktop
         internal readonly List<(string ChatId, string Message, string Reply)> History = [];
         internal readonly List<JsonElement> SearchRequests = [];
         internal Func<JsonElement, JsonElement>? SearchReply;
+        internal readonly List<(string Query, string ImageUrl, bool AllowPublicWeb)> ResearchRequests = [];
+        internal Func<string, CancellationToken, Task<JsonElement>>? ResearchReply;
         internal string CurrentChat = "chat-current";
         internal bool FailNavigation;
         internal int IntentCalls;
@@ -231,6 +235,14 @@ namespace BabyAI.Desktop
             History.Add((chatId, message, reply));
             return Task.CompletedTask;
         }
+        internal Task<JsonElement> ResearchGingerProductAsync(string query, string imageUrl,
+            CancellationToken token, bool allowPublicWeb = false)
+        {
+            token.ThrowIfCancellationRequested();
+            ResearchRequests.Add((query, imageUrl, allowPublicWeb));
+            return ResearchReply?.Invoke(query, token)
+                ?? throw new InvalidOperationException("No product-research response configured; real network is unavailable in this smoke test");
+        }
     }
     internal sealed class GingerProgressTurn
     {
@@ -259,6 +271,7 @@ namespace BabyAI.Desktop
         private readonly FakeControl ApprovalCard = new(), MessageBox = new(), ReplyText = new(), CoreStatusText = new();
         private readonly FakeControl GingerChatStageText = new(), GingerChatActivity = new();
         private readonly FakeControl GingerStepDot1 = new(), GingerStepDot2 = new(), GingerStepDot3 = new();
+        private readonly FakeControl GingerProductAutoResearch = new();
         private FakeConfirmation? _gingerChatConfirmation;
         internal GingerChatAnswerReview? ShownReview;
         internal GingerChatLessonReview? ShownLesson;
@@ -277,6 +290,7 @@ namespace BabyAI.Desktop
         internal bool HasCancellation => _chatCancellation is not null || _gingerCancellation is not null;
         internal FakeConfirmation? Confirmation => _gingerChatConfirmation;
         internal void CancelRun() => _gingerCancellation?.Cancel();
+        internal void EnableProductResearch(bool? value = true) => GingerProductAutoResearch.IsChecked = value;
         internal MainWindow(FakeBridge bridge) => _bridge = bridge;
         internal Task RunAsync(GingerDeferredRow? revisit = null) => RunGingerFromChatAsync(
             "Продолжи сопоставление", expectedChatId: "chat-current", revisit: revisit);

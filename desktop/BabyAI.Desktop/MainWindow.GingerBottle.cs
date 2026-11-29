@@ -23,7 +23,7 @@ public sealed partial class MainWindow
         _bottleChatId = chatId;
         GingerBottleQuery.Text = title.Length <= 240 ? title : "";
         GingerBottleUrl.Text = "";
-        GingerBottleStatus.Text = title.Length <= 240 ? "Можно найти фотографии и сведения об упаковке."
+        GingerBottleStatus.Text = title.Length <= 240 ? "Можно изучить товар по источникам или найти фотографии флакона."
             : "Сократи название для интернет-поиска до 240 символов.";
         GingerBottleSources.Children.Clear();
         GingerBottleCard.Visibility = Visibility.Visible;
@@ -32,8 +32,9 @@ public sealed partial class MainWindow
 
     private async Task<bool> TryRunBottleResearchFromChatAsync(string message)
     {
-        if (!GingerBottleResearch.TryReadCommand(message, out var query)) return false;
-        if (_gingerRunning || _agentsDialogOpen || _gingerDialogOpen || ApprovalCard.Visibility == Visibility.Visible)
+        var productStudy = GingerBottleResearch.TryReadProductCommand(message, out var query);
+        if (!productStudy && !GingerBottleResearch.TryReadCommand(message, out query)) return false;
+        if (_busy || _gingerRunning || _agentsDialogOpen || _gingerDialogOpen || ApprovalCard.Visibility == Visibility.Visible)
         {
             ReplyText.Text = "Сначала заверши текущее действие.";
             return true;
@@ -41,7 +42,9 @@ public sealed partial class MainWindow
         if (query.Length == 0 && _bottleChatId is null)
         {
             AppendConversation("Вы", message);
-            AppendConversation("UNIX", "Укажи название: например, «Найди флакон Baldessarini Ambre EDT 90ml». Можно также сначала прочитать текущий товар Ginger.");
+            AppendConversation("UNIX", productStudy
+                ? "Укажи название: например, «Изучи товар Baldessarini Ambre EDT 90ml». Можно также сначала прочитать текущий товар Ginger."
+                : "Укажи название: например, «Найди флакон Baldessarini Ambre EDT 90ml». Можно также сначала прочитать текущий товар Ginger.");
             MessageBox.Text = "";
             return true;
         }
@@ -49,24 +52,31 @@ public sealed partial class MainWindow
         {
             // Named public research needs no Ginger session or selected row.
             InvalidateGingerChatContext();
+            var generation = Volatile.Read(ref _chatGeneration);
+            var selectedChat = _selectedChatId;
             SetBusy(true);
             try
             {
                 var chatId = (await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString();
                 if (string.IsNullOrWhiteSpace(chatId)) throw new InvalidDataException("Текущий чат не определён.");
+                if (generation != Volatile.Read(ref _chatGeneration) || selectedChat != _selectedChatId)
+                    throw new OperationCanceledException("Чат изменился; исследование не запущено.");
                 ShowBottleResearch(chatId, query);
             }
             catch (Exception ex) { ReplyText.Text = "Поиск не запущен: " + ex.Message; return true; }
             finally { SetBusy(false); }
         }
-        await RunBottleResearchAsync(message);
+        await RunBottleResearchAsync(message, productStudy);
         return true;
     }
 
     private async void GingerBottleSearch_Click(object sender, RoutedEventArgs e) =>
         await RunBottleResearchAsync("Найди флакон: " + GingerBottleQuery.Text.Trim());
 
-    private async Task RunBottleResearchAsync(string message)
+    private async void GingerProductResearch_Click(object sender, RoutedEventArgs e) =>
+        await RunBottleResearchAsync("Изучи товар: " + GingerBottleQuery.Text.Trim(), productStudy: true);
+
+    private async Task RunBottleResearchAsync(string message, bool productStudy = false)
     {
         if (_busy || _gingerRunning || _agentsDialogOpen || _gingerDialogOpen || _bottleChatId is not { } chatId
             || ApprovalCard.Visibility == Visibility.Visible) return;
@@ -89,7 +99,7 @@ public sealed partial class MainWindow
         var summary = "";
         SetBusy(true, canStop: true);
         ApplyState(OrbState.Thinking);
-        ShowGingerChatStep("Ищу флакон и читаю страницы-источники…", true);
+        ShowGingerChatStep(productStudy ? "Изучаю товар по страницам-источникам…" : "Ищу флакон и читаю страницы-источники…", true);
         GingerBottleCard.IsExpanded = true;
         GingerBottleSources.Children.Clear();
         AppendConversation("Вы", message);
@@ -98,18 +108,21 @@ public sealed partial class MainWindow
         {
             if ((await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString() != chatId || !IsCurrent())
                 throw new OperationCanceledException();
-            var raw = await _bridge.ResearchGingerBottleAsync(query, url, cancellation.Token);
+            var raw = productStudy
+                ? await _bridge.ResearchGingerProductAsync(query, url, cancellation.Token, allowPublicWeb: true)
+                : await _bridge.ResearchGingerBottleAsync(query, url, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if ((await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString() != chatId || !IsCurrent())
                 throw new OperationCanceledException();
-            var result = GingerBottleResearch.Parse(raw, query);
-            summary = await RenderBottleResearchAsync(result, IsCurrent);
+            var result = GingerBottleResearch.Parse(raw, query,
+                productStudy ? "ginger.product.research" : "ginger.bottle.research");
+            summary = await RenderBottleResearchAsync(result, IsCurrent, productStudy);
             if (!IsCurrent()) throw new OperationCanceledException();
         }
-        catch (OperationCanceledException) { summary = "Поиск флакона остановлен. Поздние результаты не применены."; }
+        catch (OperationCanceledException) { summary = "Интернет-проверка остановлена. Поздние результаты не применены."; }
         catch (Exception ex)
         {
-            summary = "Проверка флакона не завершена: " + ex.Message;
+            summary = "Интернет-проверка не завершена: " + ex.Message;
             StartupDiagnostics.Log("Bottle research failed", ex);
         }
         finally
@@ -123,15 +136,17 @@ public sealed partial class MainWindow
                 catch (Exception ex) { StartupDiagnostics.Log("Bottle research history failed", ex); }
             }
             if (ReferenceEquals(_chatCancellation, cancellation)) _chatCancellation = null;
-            ShowGingerChatStep(cancellation.IsCancellationRequested ? "Поиск флакона остановлен." : "Проверка источников завершена.", false);
+            ShowGingerChatStep(cancellation.IsCancellationRequested ? "Интернет-проверка остановлена." : "Проверка источников завершена.", false);
             ApplyState(OrbState.Idle);
             SetBusy(false);
         }
     }
 
-    private async Task<string> RenderBottleResearchAsync(BottleResearchResult result, Func<bool> isCurrent)
+    private async Task<string> RenderBottleResearchAsync(BottleResearchResult result, Func<bool> isCurrent,
+        bool productStudy = false)
     {
-        var text = new StringBuilder("Интернет-проверка: " + result.Query + "\n");
+        var text = new StringBuilder((productStudy ? "Изучение товара: " : "Интернет-проверка: ") + result.Query + "\n");
+        if (result.Cached) text.AppendLine("Показан сохранённый отчёт исследования.");
         text.AppendLine("Проверено: " + DateTimeOffset.Parse(result.CheckedAt).ToLocalTime().ToString("g"));
         text.AppendLine(result.Status switch { "sources" => "Найдены страницы для проверки.",
             "no_results" => "Поиск не дал результатов; отсутствие версии не доказано.",
@@ -166,15 +181,20 @@ public sealed partial class MainWindow
             }
             foreach (var excerpt in result.Excerpts.Where(e => e.SourceId == source.Id))
             {
-                var field = excerpt.Field switch { "design" => "Дизайн", "volume" => "Объём", "concentration" => "Концентрация", "tester" => "Тестер", _ => "Комплектация" };
-                var line = $"{field} — выдержка для проверки: «{excerpt.Quote}»";
+                var field = excerpt.Field switch { "identity" => "Название и версия", "gender" => "Пол",
+                    "design" => "Дизайн", "volume" => "Объём", "concentration" => "Концентрация",
+                    "tester" => "Тестер", _ => "Комплектация" };
+                var line = productStudy
+                    ? $"{field} — недоверенная справочная цитата из источника: «{excerpt.Quote}»"
+                    : $"{field} — выдержка для проверки: «{excerpt.Quote}»";
                 panel.Children.Add(new TextBlock { Text = line, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
                 text.AppendLine(line);
             }
             GingerBottleSources.Children.Add(panel);
         }
         foreach (var warning in result.Warnings) text.AppendLine(warning);
-        text.AppendLine("Старый/новый дизайн и соответствие товару ещё нужно подтвердить. Фото не разрешает сопоставление. Автоматическое сравнение изображений пока не подключено.");
+        if (productStudy) text.AppendLine("Это сведения из интернет-источников для проверки, а не подтверждённый урок поставщика. Совпадение товара нужно проверить отдельно.");
+        else text.AppendLine("Старый/новый дизайн и соответствие товару ещё нужно подтвердить. Фото не разрешает сопоставление. Автоматическое сравнение изображений пока не подключено.");
         return text.ToString().TrimEnd();
     }
 }
