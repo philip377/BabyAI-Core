@@ -2,7 +2,7 @@
 import re
 
 from .ginger_marking_evidence import _CANONICAL_CONCENTRATION, _negated_at
-from .ginger_volume_evidence import _MEASURE, _read
+from .ginger_volume_evidence import _COMPOSITE, _MEASURE, _read
 
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
@@ -15,6 +15,12 @@ _NEGATED_ATTRIBUTE_PREFIX = re.compile(
     r"(?:объ[её]м|volume|концентрация|concentration)\s*[:=]?\s*[([]?\s*$",
     re.IGNORECASE,
 )
+_NUMBERED = re.compile(r"(?<![\w#])#[^\S\r\n]*(?P<number>[0-9]+)")
+_NUMBERED_BEFORE = re.compile(r"(?:[/\\+*=×−\-–—.,:~≈±]|(?<!\w)[xх]|(?<!\w)[0-9]+\s+)\s*$", re.I)
+_NUMBERED_AFTER = re.compile(
+    r"^\s*(?:[/\\+*=×−\-–—.,:~≈±]|[xх](?!\w)|"
+    r"(?:ml|мл|l|л|oz|g|гр|г|pcs?\.?|шт\.?)(?!\w)|"
+    r"[([]\s*(?:ml|мл|oz|g|гр|г)(?!\w))", re.I)
 
 
 def literal_attribute(word):
@@ -45,6 +51,36 @@ def _only_occurrence(word, source, span):
     # A second literal occurrence may be a model/stock number or another label.
     # Do not guess which meaning the single visible search row represents.
     return [match.span() for match in re.finditer(re.escape(word), source, re.IGNORECASE)] == [span]
+
+
+def numbered_name_spans(word, source):
+    """Admit one explicit #integer for model assessment, not semantic proof.
+
+    Ordinary numbers remain attributes. This narrow spelling exception neither
+    names a fragrance nor interprets search aliases; an unlabelled stock number
+    can still look like #5, so the model must assess the role or abstain.
+    """
+    if not re.fullmatch(r"[1-9][0-9]*", word):
+        return []  # No fractional/negative numbers, leading zeroes, or conversion.
+    marked = list(_NUMBERED.finditer(source))
+    if len(marked) != 1 or marked[0]['number'] != word:
+        return []
+    match = marked[0]
+    span = match.span('number')
+    if (re.match(r"\w", source[span[1]:]) or not _only_occurrence(word, source, span)
+            or _blocked_prefix(source, match.start()) or _blocked_prefix(source, span[0])
+            or _COMPOSITE.search(source) or _NUMBERED_BEFORE.search(source[:match.start()])
+            or _NUMBERED_AFTER.search(source[span[1]:])):
+        return []
+    measures = list(_MEASURE.finditer(source))
+    if any(max(span[0], measure.start()) < min(span[1], measure.end()) for measure in measures):
+        return []
+    following = re.match(r"\s+(?P<number>[0-9]+(?:[.,][0-9]+)?)(?!\w)", source[span[1]:])
+    if following:
+        a, b = (span[1] + offset for offset in following.span('number'))
+        if not any(measure.start() <= a and b <= measure.end() for measure in measures):
+            return []  # #5 6 is not one unambiguous numbered designation.
+    return [span]
 
 
 def attribute_spans(word, source, role):

@@ -9,6 +9,12 @@ namespace BabyAI.Desktop;
 internal static class GingerAutomaticComparison
 {
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
+    private static readonly Regex CatalogTester = new(@"(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex CatalogRegular = new(@"\A(?:regular|ordinary|обычный(?:\s+товар)?)\z",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex NegativeMarkingPrefix = new(@"(?<!\w)(?:не|not|non|no|без|without)(?:\s+|[-–—])(?:(?:a|an)\s+)?[([]?\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex[] PackagingMarkers =
     [
         new(@"(?<!\w)travel[\s/\-‐‑‒–—]+spray(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
@@ -94,7 +100,7 @@ internal static class GingerAutomaticComparison
             return false; // A valid consultation can abstain before proposing a pair.
         }
         Object(evidence);
-        OnlyFields(evidence, "attributes", "can_match", "identity_evidence", "marking_evidence");
+        OnlyFields(evidence, "attributes", "can_match", "identity_evidence", "marking_evidence", "tester_scope_evidence");
         NoAuthority(evidence);
         var attributes = Verdicts(Property(evidence, "attributes"), Attributes);
         string[]? identities = null;
@@ -117,7 +123,8 @@ internal static class GingerAutomaticComparison
         else if (attributes["identity"] == "match" || result.TryGetProperty("identity_evidence", out _))
             throw Invalid("Lesson identity match is missing its independent proof.");
         var allMatch = attributes.Values.All(value => value == "match");
-        if (evidence.TryGetProperty("marking_evidence", out var markings))
+        var hasMarkings = evidence.TryGetProperty("marking_evidence", out var markings);
+        if (hasMarkings)
         {
             var markingVerdicts = Markings(markings, source, candidate, lesson);
             foreach (var name in new[] { "concentration", "tester" })
@@ -126,12 +133,91 @@ internal static class GingerAutomaticComparison
         }
         else if (allMatch)
             throw Invalid("Lesson proposal has no independent marking proof.");
+        var testerDistinguishes = false;
+        if (evidence.TryGetProperty("tester_scope_evidence", out var testerScope))
+        {
+            if (!completeIdentityScope || identities is null || identities.Contains("unknown") ||
+                identities.Count(status => status == "match") < 2)
+                throw Invalid("Tester scope requires complete, known identities with at least two matching names.");
+            testerDistinguishes = TesterScope(testerScope, source, candidates, lesson, identities,
+                selectedIdentityIndex, hasMarkings ? markings : null);
+        }
         if (selected != allMatch) throw Invalid("Lesson selection contradicts its independent checks.");
         // All five selected-pair checks still apply. An alternative is excluded
-        // only by its independently reviewed full identity, never by its omission
-        // or a persuasive explanation. Same-name/unknown alternatives stay manual.
+        // by its independently reviewed full identity, or by a complete tester
+        // comparison of otherwise matching names. Unknown identities stay manual.
         return selected && completeIdentityScope && identities is not null && identities[selectedIdentityIndex] == "match" &&
-            identities.Where((_, index) => index != selectedIdentityIndex).All(status => status == "conflict");
+            (identities.Where((_, index) => index != selectedIdentityIndex).All(status => status == "conflict") || testerDistinguishes);
+    }
+
+    private static bool TesterScope(JsonElement scope, string source, string[] candidates, string lesson,
+        string[] identities, int selectedIndex, JsonElement? selectedMarkings)
+    {
+        Fields(scope, "source", "candidates", "can_match");
+        NoAuthority(scope);
+        if (Text(Property(scope, "source"), 2000) != source)
+            throw Invalid("Tester scope source changed.");
+        var rows = Array(Property(scope, "candidates"), candidates.Length);
+        JsonElement? commonSource = null, commonLessons = null;
+        var testerStatuses = new string?[rows.Length];
+        for (var index = 0; index < rows.Length; index++)
+        {
+            var row = rows[index];
+            Fields(row, "index", "candidate", "marking_evidence");
+            var rowIndex = Property(row, "index");
+            if (rowIndex.ValueKind != JsonValueKind.Number || !rowIndex.TryGetInt32(out var actualIndex) || actualIndex != index ||
+                Text(Property(row, "candidate"), 2000) != candidates[index])
+                throw Invalid("Tester scope is missing, reordered or from another candidate list.");
+            var markings = Property(row, "marking_evidence");
+            if (identities[index] == "conflict")
+            {
+                if (markings.ValueKind != JsonValueKind.Null)
+                    throw Invalid("A conflicting identity must not have tester-selection evidence.");
+                continue;
+            }
+            var verdicts = Markings(markings, source, candidates[index], lesson);
+            RequireCatalogTesterProof(Property(markings, "candidate"), candidates[index]);
+            var sourceFields = Property(markings, "source");
+            var definitions = Property(markings, "lesson_evidence");
+            if (commonSource is { } priorSource && !JsonElement.DeepEquals(priorSource, sourceFields) ||
+                commonLessons is { } priorLessons && !JsonElement.DeepEquals(priorLessons, definitions))
+                throw Invalid("Tester comparisons disagree on the source or supplier lesson definitions.");
+            commonSource ??= sourceFields;
+            commonLessons ??= definitions;
+            if (index == selectedIndex && selectedMarkings is { } pair && !JsonElement.DeepEquals(pair, markings))
+                throw Invalid("Selected-pair markings differ from the complete tester scope.");
+            testerStatuses[index] = verdicts["tester"];
+        }
+        return testerStatuses[selectedIndex] == "match" &&
+            testerStatuses.Where((_, index) => identities[index] == "match" && index != selectedIndex)
+                .All(status => status == "conflict");
+    }
+
+    private static void RequireCatalogTesterProof(JsonElement fields, string title)
+    {
+        // A supplier lesson cannot turn a catalog fragrance/brand quote into a
+        // tester label and thereby eliminate an otherwise plausible candidate.
+        var field = Property(fields, "tester");
+        var value = Text(Property(field, "value"), 20);
+        if (value == "unknown") return;
+        var literalTesters = CatalogTester.Matches(title);
+        var evidence = Property(field, "evidence");
+        if (value == "regular")
+        {
+            if (literalTesters.Count != 0)
+                throw Invalid("Regular catalog status contradicts a literal tester label.");
+            if (evidence.ValueKind == JsonValueKind.Null) return;
+            var text = Text(evidence, 500);
+            var span = Span(title, text);
+            if (!CatalogRegular.IsMatch(text) || NegativeMarkingPrefix.IsMatch(title[..span.Index]))
+                throw Invalid("Catalog regular status requires a non-negated literal label.");
+            return;
+        }
+        var testerText = Text(evidence, 500);
+        var literal = CatalogTester.Match(testerText);
+        if (!literal.Success || literal.Index != 0 || literal.Length != testerText.Length || literalTesters.Count != 1 ||
+            literalTesters[0].Value != testerText || NegativeMarkingPrefix.IsMatch(title[..literalTesters[0].Index]))
+            throw Invalid("Catalog tester status requires one exact non-negated tester label.");
     }
 
     private static string[] Identity(JsonElement evidence, string source, string[] candidates)

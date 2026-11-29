@@ -77,12 +77,34 @@ def _recognize(provider, supplier, source, candidates):
                 volume_evidence=volume_review)
 
 
+def _identity_abstention(scope):
+    rows = scope['candidates']
+    matched = [row for row in rows if row['identity'] == 'match']
+    unknown = [row for row in rows if row['identity'] == 'unknown']
+    details = [
+        'Однозначное соответствие не подтверждено: нужна ручная проверка.',
+        f'По полному названию совпадают: {len(matched)}; не определены: {len(unknown)}; '
+        f'различаются: {len(rows) - len(matched) - len(unknown)}.',
+        'Совпадение названия само по себе не подтверждает все признаки товара.',
+    ]
+    if scope.get('tester_scope_reason'):
+        details.append(scope['tester_scope_reason'])
+    for label, group in (('Название совпадает', matched), ('Название не определено', unknown)):
+        for row in group[:3]:
+            title = row['candidate'][:180]
+            reason = row['reason'][:260]
+            details.append(f'{label}: «{title}». {reason}')
+        if len(group) > 3:
+            details.append(f'Ещё {len(group) - 3} в этой группе — в полном отчёте сравнения.')
+    return '\n'.join(details)[:4000]
+
+
 def _consult_identity_first(provider, supplier, source, lesson, candidates):
     candidate, evidence, scope = review_lesson_candidates(provider, supplier, source, lesson, candidates)
     result = dict(
         understanding="Проверены полные названия кандидатов; однозначная пара пока не подтверждена.",
         candidate=None,
-        explanation="Однозначное соответствие полного названия не подтверждено: нужна ручная проверка.",
+        explanation=_identity_abstention(scope),
         # Audit only: an abstention has no selected pair and cannot use the
         # successful-pair identity_evidence/lesson_evidence envelope.
         lesson_scope_evidence=scope,
@@ -101,8 +123,10 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
             '» не прошла отдельную проверку применения уроков: ' + '; '.join(unresolved) + '.')
     else:
         result['candidate'] = candidate
+        exclusion = ('проверкой полного названия и независимой проверкой статуса тестера.'
+                     if 'tester_scope_evidence' in evidence else 'проверкой полного названия.')
         result['explanation'] = ('По отдельным оценкам модели все пять признаков пары совпадают; '
-                                 'остальные кандидаты исключены проверкой полного названия.')
+                                 'остальные кандидаты исключены ' + exclusion)
     return result
 
 

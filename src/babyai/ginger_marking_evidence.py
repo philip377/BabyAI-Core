@@ -15,7 +15,10 @@ _CANONICAL_CONCENTRATION = re.compile(
     r'(?P<edc>edc|eau\s+de\s+cologne|одеколон)|'
     r'(?P<parfum>parfum|extrait(?:\s+de\s+parfum)?))(?!\w)', re.IGNORECASE)
 _LITERAL_PARFUM = re.compile(r'(?:perfume|духи)', re.IGNORECASE)
-_LITERAL_TESTER = re.compile(r'(?<!\w)(?:tester|тестер)(?!\w)', re.IGNORECASE)
+# This is one literal word, not general transliteration/fuzzy matching. Supplier
+# titles can spell ТЕСТЕР with visually identical Latin letters (TECTEP). Keep
+# the original quoted span; negation, uniqueness and lesson conflicts still veto.
+_LITERAL_TESTER = re.compile(r'(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)', re.IGNORECASE)
 _LITERAL_REGULAR = re.compile(r'(?:regular|ordinary|обычный(?:\s+товар)?)', re.IGNORECASE)
 _NEGATIVE_PREFIX = re.compile(
     r'(?<!\w)(?:не|not|non|no|без|without)(?:\s+|[-–—])(?:(?:a|an)\s+)?[([]?\s*$', re.IGNORECASE)
@@ -29,6 +32,8 @@ _PROMPT = (
     'A code explained by a lesson is valid evidence; cite the original code, not its expansion. '
     'Missing, ambiguous or contradictory concentration gives unknown and null evidence. '
     'tester.value is tester, regular or unknown. A literal or explained tester marking gives tester; '
+    'The literal Russian word ТЕСТЕР may use visually identical Latin letters, as TECTEP; '
+    'cite the exact original spelling, without changing its letters. '
     'cite that exact title marking in tester.evidence. With NO tester designation after interpreting '
     'the lessons, return regular and null evidence. An absent tester label is NOT uncertainty. '
     'Use unknown/null only for an actual unresolved contradiction or ambiguity, not missing tester text. '

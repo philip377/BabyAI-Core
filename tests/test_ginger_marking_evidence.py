@@ -508,3 +508,52 @@ def test_negated_supplier_code_cannot_be_activated_by_its_lesson():
 def test_negation_prefix_must_be_a_separate_word_and_adjacent_to_the_marking():
     result = review_markings(Model(), 'Source notabout EDP not damaged tester', CANDIDATE)
     assert result['attributes'] == dict(concentration='match', tester='match')
+
+
+@pytest.mark.parametrize('marking', ['TECTEP', 'ТЕСТЕР', 'ТECTЕP', 'tectep'])
+def test_literal_visual_tester_spelling_survives_unrelated_gender_lesson(marking):
+    # Real INITIO comparison: after its variant check, the independent tester
+    # check must not reject an exactly cited visual spelling solely because a
+    # lesson about gender is also present. This never invents a model value.
+    source = 'INITIO Oud For Greatness (U) 90ml EDP ' + marking
+    candidate = 'Initio OUD FOR GREATNESS edp 90ml (тестер)'
+    lesson = '(U) означает унисекс. В кандидатах унисекс не указан.'
+    model = Model([fields(concentration_evidence='edp', tester_evidence='тестер'),
+                   fields(tester_evidence=marking)])
+    result = review_markings(model, source, candidate, lesson=lesson)
+    assert result['attributes'] == dict(concentration='match', tester='match')
+    assert result['source']['tester'] == dict(value='tester', evidence=marking)
+    assert result['can_match'] is False and len(model.calls) == 3
+    assert payloads(model)[0] == dict(lesson=lesson)
+
+
+@pytest.mark.parametrize('marking', ['TECTEP', 'ТECTЕP'])
+@pytest.mark.parametrize('status', ['regular', 'unknown'])
+def test_visual_tester_label_never_repairs_regular_or_unknown(status, marking):
+    result = review_markings(Model([fields(), fields(tester=status, tester_evidence=None)]),
+                             'Source EDP ' + marking, CANDIDATE, lesson='No status definitions.')
+    assert result['source']['tester'] == dict(value='unknown', evidence=None)
+    assert result['attributes']['tester'] == 'unknown'
+
+
+@pytest.mark.parametrize('source,evidence', [
+    ('Source EDP не TECTEP', 'TECTEP'),
+    ('Source EDP not (ТECTЕP)', 'ТECTЕP'),
+    ('Source EDP TECTEP TECTEP', 'TECTEP'),
+    ('Source EDP XTECTEP', 'TECTEP'),
+    ('Source EDP TECTEPX', 'TECTEP'),
+    ('Source EDP TECTEP_1', 'TECTEP'),
+    ('Source EDP TECTEP', 'тестер'),
+    ('Source EDP TECTAP', 'TECTAP'),
+])
+def test_visual_tester_preserves_negation_uniqueness_boundaries_and_literal_quote(source, evidence):
+    result = review_markings(Model([fields(), fields(tester_evidence=evidence)]),
+                             source, CANDIDATE, lesson='No status definitions.')
+    assert result['attributes']['tester'] == 'unknown'
+
+
+@pytest.mark.parametrize('value', ['regular', 'unknown'])
+def test_visual_tester_cannot_override_a_conflicting_grounded_lesson(value):
+    result = learned_result('Source EDP TECTEP', fields(tester_evidence='TECTEP'),
+                            [rule('TECTEP', 'tester', value)])
+    assert result['attributes']['tester'] == 'unknown'

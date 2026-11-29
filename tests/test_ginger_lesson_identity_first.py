@@ -18,11 +18,14 @@ FIELDS = ['identity', 'volume', 'concentration', 'tester', 'variant']
 
 
 class ScriptedProvider:
-    def __init__(self, request=None, *, attributes=None, identities=None, replies=None):
+    def __init__(self, request=None, *, attributes=None, identities=None, replies=None,
+                 markings=None, pair_candidate='Mont Blanc EXPLORER edp 30ml'):
         self.request = copy.deepcopy(request or REQUEST)
         self.attributes = attributes or {}
         self.identities = identities or {}
         self.replies = replies or {}
+        self.markings = markings or {}
+        self.pair_candidate = pair_candidate
         self.calls = []
         self.inputs = []
 
@@ -56,7 +59,7 @@ class ScriptedProvider:
             assert data['supplier'] == self.request['supplier']
             assert data['source'] == self.request['source']
             assert data['lesson'] == self.request['lesson']
-            assert data['candidate'] == 'Mont Blanc EXPLORER edp 30ml'
+            assert data['candidate'] == self.pair_candidate
             stage = 'attribute:' + data['attribute']
             reply = dict(status=self.attributes.get(data['attribute'], 'match'))
         elif set(data) == {'supplier', 'source', 'candidate'}:
@@ -76,7 +79,9 @@ class ScriptedProvider:
             else:
                 assert set(data) == {'title'}
             reply = dict(concentration=dict(value='edp', evidence='EDP' if source else 'edp'),
-                         tester=dict(value='regular', evidence=None))
+                         tester=(dict(value='tester', evidence='tester') if 'tester' in data['title']
+                                 else dict(value='regular', evidence=None)))
+            reply = self.markings.get(data['title'], reply)
         else:
             pytest.fail('Unexpected broad proposal or request: ' + str(data))
         self.calls.append(stage)
@@ -94,6 +99,17 @@ def generated_fixture():
                                production_entry='babyai.ginger_teacher.consult(identity_first=True)',
                                review_functions_monkeypatched=False, calls=provider.calls),
                 request=REQUEST, result=result)
+
+
+def generated_tester_fixture():
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append('Mont Blanc EXPLORER edp 30ml tester')
+    provider = ScriptedProvider(request)
+    result = consult(provider, request, identity_first=True)
+    return dict(provenance=dict(kind='synthetic_contract_fixture', live_model_called=False,
+                               production_entry='babyai.ginger_teacher.consult(identity_first=True)',
+                               review_functions_monkeypatched=False, calls=provider.calls),
+                request=request, result=result)
 
 
 @pytest.mark.parametrize('order', [[0, 1, 2], [1, 2, 0], [2, 0, 1]])
@@ -123,7 +139,10 @@ def test_no_unique_identity_abstains_without_fabricated_pair_or_attribute_calls(
     result = consult(provider, REQUEST, identity_first=True)
     assert result['candidate'] is None
     assert set(result) == {'candidate', 'understanding', 'explanation', 'lesson_scope_evidence'}
-    assert provider.calls == ['identity-extract'] * 4 + ['identity-compare'] * 3
+    expected = ['identity-extract'] * 4 + ['identity-compare'] * 3
+    if identities == {'EXPLORER ULTRA BLUE': 'match'}:
+        expected += ['marking-lessons', 'marking-extract', 'marking-extract'] * 2
+    assert provider.calls == expected
     assert len(result['lesson_scope_evidence']['candidates']) == 3
 
 
@@ -135,14 +154,268 @@ def test_unknown_extraction_has_full_audit_without_comparison_or_pair_inference(
     assert all(row['identity'] == 'unknown' for row in result['lesson_scope_evidence']['candidates'])
 
 
-def test_same_fragrance_tester_alternative_stays_manual_before_pair_review():
+def test_same_fragrance_tester_alternative_has_full_scope_then_five_pair_checks():
     request = copy.deepcopy(REQUEST)
     request['candidates'].append('Mont Blanc EXPLORER edp 30ml tester')
     provider = ScriptedProvider(request)
     result = consult(provider, request, identity_first=True)
-    assert result['candidate'] is None
+    assert result['candidate'] == REQUEST['candidates'][1]
     assert sum(row['identity'] == 'match' for row in result['lesson_scope_evidence']['candidates']) == 2
+    scope = result['lesson_evidence']['tester_scope_evidence']
+    assert scope['source'] == request['source'] and scope['can_match'] is False
+    assert [row['index'] for row in scope['candidates']] == [0, 1, 2, 3]
+    assert [row['candidate'] for row in scope['candidates']] == request['candidates']
+    assert scope['candidates'][0]['marking_evidence'] is None
+    assert scope['candidates'][2]['marking_evidence'] is None
+    assert scope['candidates'][1]['marking_evidence'] == result['lesson_evidence']['marking_evidence']
+    assert scope['candidates'][3]['marking_evidence']['attributes']['tester'] == 'conflict'
+    assert provider.calls == ['identity-extract'] * 5 + ['identity-compare'] * 4 + \
+        ['marking-lessons', 'marking-extract', 'marking-extract'] * 2 + \
+        ['attribute:' + field for field in FIELDS]
+
+
+@pytest.mark.parametrize('source_tester', [False, True])
+@pytest.mark.parametrize('order', [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]])
+def test_tester_scope_tracks_complete_original_order_in_both_directions(source_tester, order):
+    request = copy.deepcopy(REQUEST)
+    regular = request['candidates'][1]
+    tester = regular + ' tester'
+    request['candidates'].append(tester)
+    request['candidates'] = [request['candidates'][index] for index in order]
+    if source_tester:
+        request['source'] += ' tester'
+    chosen = tester if source_tester else regular
+    provider = ScriptedProvider(request, pair_candidate=chosen)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == chosen
+    scope = result['lesson_evidence']['tester_scope_evidence']
+    assert [(row['index'], row['candidate']) for row in scope['candidates']] == list(enumerate(request['candidates']))
+    for row, identity in zip(scope['candidates'], result['identity_evidence']['candidates']):
+        if identity['identity'] == 'conflict':
+            assert row['marking_evidence'] is None
+        else:
+            assert row['marking_evidence']['attributes']['tester'] == ('match' if row['candidate'] == chosen else 'conflict')
+    assert provider.calls.count('marking-lessons') == 2
+    assert provider.calls.count('marking-extract') == 4  # Selected proof is reused after all five checks.
+
+
+@pytest.mark.parametrize('field', FIELDS)
+@pytest.mark.parametrize('status', ['unknown', 'conflict'])
+def test_tester_unique_scope_does_not_rescue_a_failed_selected_pair_check(field, status):
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append(request['candidates'][1] + ' tester')
+    provider = ScriptedProvider(request, attributes={field: status})
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
+    assert result['lesson_evidence']['attributes'][field] == status
+    assert 'tester_scope_evidence' in result['lesson_evidence']
+    assert 'marking_evidence' not in result['lesson_evidence']
+
+
+@pytest.mark.parametrize('source_unknown', [False, True])
+def test_unknown_tester_cannot_exclude_an_alternative(source_unknown):
+    request = copy.deepcopy(REQUEST)
+    tester = request['candidates'][1] + ' tester'
+    request['candidates'].append(tester)
+    target = request['source'] if source_unknown else tester
+    markings = {target: dict(concentration=dict(value='edp', evidence='EDP' if source_unknown else 'edp'),
+                             tester=dict(value='unknown', evidence=None))}
+    provider = ScriptedProvider(request, markings=markings)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None and 'lesson_evidence' not in result
     assert not any(stage.startswith('attribute:') for stage in provider.calls)
+    audit = result['lesson_scope_evidence']
+    assert len(audit['tester_scope_evidence']['candidates']) == 4
+    assert 'не определён' in audit['tester_scope_reason']
+    assert audit['tester_scope_reason'] in result['explanation']
+
+
+def test_unknown_identity_prevents_tester_fallback_even_with_two_name_matches():
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append(request['candidates'][1] + ' tester')
+    provider = ScriptedProvider(request, identities={'EXPLORER PLATINUM': 'unknown'})
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
+    assert 'marking-lessons' not in provider.calls
+    assert 'совпадают: 2' in result['explanation'] and 'не определены: 1' in result['explanation']
+    assert 'EXPLORER PLATINUM' in result['explanation']
+
+
+@pytest.mark.parametrize('difference', ['source', 'lesson'])
+def test_inconsistent_source_or_lesson_interpretation_abstains_before_five_pair_checks(difference):
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append(request['candidates'][1] + ' tester')
+    request['lesson'] = 'EDP означает парфюмерную воду.'
+    class InconsistentProvider(ScriptedProvider):
+        def generate(self, prompt):
+            data = json.loads(prompt.rsplit('\n', 1)[1])
+            answer = super().generate(prompt)
+            if difference == 'source' and data.get('title') == request['source'] and self.calls.count('marking-lessons') == 2:
+                changed = json.loads(answer)
+                changed['concentration'] = dict(value='unknown', evidence=None)
+                return json.dumps(changed)
+            if difference == 'lesson' and set(data) == {'lesson'} and self.calls.count('marking-lessons') == 2:
+                return json.dumps(dict(rules=[dict(marking='EDP', attribute='concentration', value='edp', quote=request['lesson'])]))
+            return answer
+    provider = InconsistentProvider(request)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None and 'lesson_evidence' not in result
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+    audit = result['lesson_scope_evidence']
+    assert len(audit['tester_scope_evidence']['candidates']) == 4
+    assert 'по-разному' in audit['tester_scope_reason']
+    assert audit['tester_scope_reason'] in result['explanation']
+
+
+@pytest.mark.parametrize('change', ['authority', 'missing', 'invalid', 'contradictory', 'unbound', 'lesson'])
+def test_malformed_locally_produced_tester_scope_proof_is_rejected_before_pair_calls(monkeypatch, change):
+    fixture = generated_tester_fixture()
+    request = fixture['request']
+    source_evidence = fixture['result']['lesson_evidence']['tester_scope_evidence']['candidates'][1]['marking_evidence']
+    broken = copy.deepcopy(source_evidence)
+    if change == 'authority':
+        broken['can_match'] = True
+    elif change == 'missing':
+        del broken['attributes']['tester']
+    elif change == 'invalid':
+        broken['source']['tester']['value'] = []
+    elif change == 'contradictory':
+        broken['attributes']['tester'] = 'conflict'
+    elif change == 'unbound':
+        broken['candidate']['tester'] = dict(value='tester', evidence='tester')
+        broken['attributes']['tester'] = 'conflict'
+    else:
+        broken['lesson_evidence']['can_match'] = True
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_markings', lambda *args, **kwargs: broken)
+    provider = ScriptedProvider(request)
+    with pytest.raises(ValueError):
+        consult(provider, request, identity_first=True)
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+def test_tester_fallback_keeps_ten_candidate_budget_and_reuses_selected_proof():
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append(request['candidates'][1] + ' tester')
+    request['candidates'].extend(f'Mont Blanc EXPLORER VERSION{index} edp 30ml' for index in range(6))
+    provider = ScriptedProvider(request)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == REQUEST['candidates'][1]
+    assert len(result['lesson_evidence']['tester_scope_evidence']['candidates']) == 10
+    assert len(provider.calls) == 32
+
+
+def test_tester_scope_does_not_exclude_equal_testers_using_other_attributes():
+    request = copy.deepcopy(REQUEST)
+    alternate = 'Mont Blanc EXPLORER edp 50ml'
+    request['candidates'].append(alternate)
+    provider = ScriptedProvider(request, markings={alternate: dict(
+        concentration=dict(value='unknown', evidence=None), tester=dict(value='regular', evidence=None))})
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
+    assert 'lesson_evidence' not in result
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+@pytest.mark.parametrize('false_quote', ['Mont Blanc', 'EXPLORER', 'edp', '30ml'])
+def test_catalogue_name_brand_concentration_or_volume_cannot_prove_tester_exclusion(false_quote):
+    request = copy.deepcopy(REQUEST)
+    ordinary_alternative = 'Mont Blanc EXPLORER edp 30ml regular'
+    request['candidates'].append(ordinary_alternative)
+    provider = ScriptedProvider(request, markings={ordinary_alternative: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence=false_quote))})
+    # These are exact, unique title quotes. The former literal-span-only check
+    # accepted them and wrongly excluded this ordinary alternative as a tester.
+    with pytest.raises(ValueError, match='метка тестера'):
+        consult(provider, request, identity_first=True)
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+@pytest.mark.parametrize('marker', ['tester', 'TESTER', 'тестер', 'ТЕСТЕР', 'TECTEP', 'тEcТeР'])
+@pytest.mark.parametrize('wrapping', ['', '()'])
+def test_catalogue_tester_proof_accepts_only_the_bare_literal_inside_title(marker, wrapping):
+    request = copy.deepcopy(REQUEST)
+    literal_title = '(' + marker + ')' if wrapping else marker
+    alternate = 'Mont Blanc EXPLORER edp 30ml ' + literal_title
+    request['candidates'].append(alternate)
+    provider = ScriptedProvider(request, markings={alternate: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence=marker))})
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == REQUEST['candidates'][1]
+    assert result['lesson_evidence']['tester_scope_evidence']['candidates'][-1]['marking_evidence']['candidate']['tester']['evidence'] == marker
+
+
+def test_parenthesized_tester_quote_is_not_the_admitted_bare_literal():
+    request = copy.deepcopy(REQUEST)
+    alternate = 'Mont Blanc EXPLORER edp 30ml (tester)'
+    request['candidates'].append(alternate)
+    provider = ScriptedProvider(request, markings={alternate: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence='(tester)'))})
+    with pytest.raises(ValueError, match='метка тестера'):
+        consult(provider, request, identity_first=True)
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+@pytest.mark.parametrize('suffix', ['not tester', 'без тестер', 'tester tester', 'tester ТЕСТЕР'])
+def test_negated_or_repeated_catalogue_tester_stays_unknown(suffix):
+    request = copy.deepcopy(REQUEST)
+    alternate = 'Mont Blanc EXPLORER edp 30ml ' + suffix
+    request['candidates'].append(alternate)
+    literal = 'тестер' if 'тестер' in suffix else 'tester'
+    provider = ScriptedProvider(request, markings={alternate: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence=literal))})
+    if suffix == 'tester ТЕСТЕР':
+        # The selected English span is unique, but the title contains two tester tokens.
+        with pytest.raises(ValueError, match='метка тестера'):
+            consult(provider, request, identity_first=True)
+    else:
+        result = consult(provider, request, identity_first=True)
+        assert result['candidate'] is None
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+@pytest.mark.parametrize('regular_label', ['regular', 'ordinary', 'обычный', 'обычный товар'])
+def test_explicit_regular_literal_is_valid_but_cannot_exclude_another_regular(regular_label):
+    request = copy.deepcopy(REQUEST)
+    alternate = 'Mont Blanc EXPLORER edp 30ml ' + regular_label
+    request['candidates'].append(alternate)
+    provider = ScriptedProvider(request, markings={alternate: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='regular', evidence=regular_label))})
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
+    assert 'несколько альтернатив' in result['lesson_scope_evidence']['tester_scope_reason']
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+@pytest.mark.parametrize('false_quote', ['Mont Blanc', 'EXPLORER', 'edp', '30ml'])
+def test_arbitrary_catalogue_quote_cannot_prove_regular_even_when_source_is_tester(false_quote):
+    request = copy.deepcopy(REQUEST)
+    request['source'] += ' tester'
+    alternate = 'Mont Blanc EXPLORER edp 30ml tester'
+    request['candidates'].append(alternate)
+    provider = ScriptedProvider(request, pair_candidate=alternate, markings={request['candidates'][1]: dict(
+        concentration=dict(value='edp', evidence='edp'), tester=dict(value='regular', evidence=false_quote))})
+    with pytest.raises(ValueError, match='неотрицательной метки'):
+        consult(provider, request, identity_first=True)
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+def test_tester_scope_reuses_native_proof_with_fixed_per_call_budgets(tmp_path, monkeypatch):
+    from babyai.resident_native_brain import ResidentNativeBrainProvider, ResidentNativeStreamResult
+    request = copy.deepcopy(REQUEST)
+    request['candidates'].append(request['candidates'][1] + ' tester')
+    scripted = ScriptedProvider(request)
+    budgets = []
+    def generate(self, prompt, callback, *, max_tokens=None):
+        assert callback is None
+        budgets.append(max_tokens)
+        raw = scripted.generate(prompt)
+        return ResidentNativeStreamResult(text=raw, generated_tokens=1, output_bytes=len(raw.encode()), stop_reason='eog')
+    monkeypatch.setattr(ResidentNativeBrainProvider, 'generate_stream', generate)
+    provider = ResidentNativeBrainProvider(model_path=tmp_path / 'absent.gguf', runtime_path=tmp_path / 'absent.dll')
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == request['candidates'][1]
+    assert budgets == [256] * 9 + [768, 256, 256] * 2 + [96] * 5
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_ten_candidates_have_linear_bounded_calls_and_complete_scope():
