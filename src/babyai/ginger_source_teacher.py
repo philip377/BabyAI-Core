@@ -5,6 +5,7 @@ import re
 
 _REQUEST_FIELDS = {"supplier": 500, "source": 2000, "lesson": 4000}
 _RESPONSE_FIELDS = {"understanding", "explanation"}
+_MAX_RESPONSE = 16000
 _FOCUS_INSTRUCTION = (
     "Сейчас проверяется НОВОЕ объяснение focus_lesson. В understanding перескажи именно его, "
     "включая названные в нём обозначения и условия; не заменяй его пересказом старых правил lesson. "
@@ -14,6 +15,7 @@ _FOCUS_INSTRUCTION = (
     "Не описывай кандидатов, каталог, результаты поиска и состояние звёздочек: этих наблюдений нет. "
     "Не утверждай, что в каталоге отсутствует пол или другое свойство. "
     "Оставляй существенные названия и обозначения нового правила в understanding дословно. "
+    "Не выводи служебную подпись focus_lesson: вместо объяснения смысла правила. "
     "Поля understanding и explanation могут содержать до 800 символов каждое. "
 )
 _INSTRUCTION = (
@@ -34,6 +36,23 @@ _INSTRUCTION = (
     "Ответ краткий: understanding до 250 символов, explanation до 350 символов. "
     "Верни только JSON с ровно двумя строковыми полями understanding и explanation."
 )
+
+
+class SourceLessonError(ValueError):
+    """Bounded failed-output evidence for the local journal, never chat prose."""
+
+    def __init__(self, message, request, attempts):
+        self.diagnostic = dict(version=1, kind="source_lesson", request=dict(request),
+                               attempts=list(attempts), can_match=False)
+        super().__init__(message)
+
+
+def _failed_attempt(raw, stage, reason):
+    # Do not stringify arbitrary provider objects or retain unlimited output.
+    return dict(stage=stage, response=raw[:_MAX_RESPONSE] if isinstance(raw, str) else None,
+                response_type=type(raw).__name__[:100],
+                response_truncated=isinstance(raw, str) and len(raw) > _MAX_RESPONSE,
+                reason=reason[:600])
 
 
 def _unique_object(pairs):
@@ -89,6 +108,9 @@ def _focus_anchors(text):
 
 
 def _focus_problem(result, focus):
+    if any(re.match(r"\s*focus_lesson\s*:", result[field], re.IGNORECASE)
+           for field in _RESPONSE_FIELDS):
+        return "Вместо разбора нового объяснения возвращена служебная подпись focus_lesson."
     summary = result["understanding"].casefold()
     if any(anchor.casefold() not in summary for anchor in _focus_anchors(focus)):
         return "Краткое понимание пропустило обозначение из нового объяснения."
@@ -116,23 +138,35 @@ def consult_source(provider, payload):
         return (provider.generate_stream(text, None, max_tokens=768 if focus else 512).text
                 if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(text))
 
+    attempts = []
+
+    def parse(raw, stage):
+        try:
+            return _parse_result(raw)
+        except ValueError as error:
+            attempts.append(_failed_attempt(raw, stage, str(error)))
+            raise SourceLessonError(str(error), request, attempts) from error
+
     raw = generate(prompt)
-    result = _parse_result(raw)
+    result = parse(raw, "initial")
     if focus and (problem := _focus_problem(result, focus)):
+        attempts.append(_failed_attempt(raw, "initial", problem))
         # One bounded correction, with the same original evidence and no action.
         raw = generate(prompt + "\nОтвет не прошёл проверку: " + problem +
                        " Исправь только понимание нового объяснения и его применение к source. "
                        "Не описывай каталог или действия. Верни тот же JSON-формат.")
-        result = _parse_result(raw)
+        result = parse(raw, "correction")
         if problem := _focus_problem(result, focus):
-            raise ValueError("Новое объяснение пока не разобрано: " + problem)
+            attempts.append(_failed_attempt(raw, "correction", problem))
+            raise SourceLessonError("Новое объяснение пока не разобрано: " + problem,
+                                    request, attempts)
     # Mode and the absence of a candidate are owned by code, never by the model.
     return dict(mode="source_only", candidate=None,
                 understanding=result["understanding"], explanation=result["explanation"])
 
 
 def _parse_result(raw):
-    if not isinstance(raw, str) or len(raw) > 16000:
+    if not isinstance(raw, str) or len(raw) > _MAX_RESPONSE:
         raise ValueError("Некорректный размер ответа проверки урока.")
     result = load_source_json(raw)
     if not isinstance(result, dict) or set(result) != _RESPONSE_FIELDS:
