@@ -296,6 +296,225 @@ var staleExplorer = ExplorerFixture();
 (staleExplorer.Titles[0], staleExplorer.Titles[1]) = (staleExplorer.Titles[1], staleExplorer.Titles[0]);
 Invalid(() => ExplorerEligible(staleExplorer), "Observed order changed after identity review");
 
+// The tester fallback keeps the full identity scope; it never resolves a year,
+// edition or other unknown identity by looking only at regular/tester status.
+const string TesterLesson = "EDP означает edp. Регистр не меняет название аромата.";
+(JsonObject Result, string Source, string[] Titles, string Chosen) TesterFixture(bool chooseTester = false, bool reversed = false)
+{
+    var source = Source + (chooseTester ? " tester" : "");
+    string[] titles = reversed ? [Alternative, testerCandidate, Candidate] : [Candidate, testerCandidate, Alternative];
+    var chosen = chooseTester ? testerCandidate : Candidate;
+    var result = LessonResult();
+    result["candidate"] = chosen;
+    result["identity_evidence"] = Identity(source, titles);
+    result["lesson_evidence"]!["identity_evidence"] = Identity(source, titles);
+    var rows = new JsonArray();
+    foreach (var (title, index) in titles.Select((title, index) => (title, index)))
+    {
+        JsonObject? proof = null;
+        if (title != Alternative)
+        {
+            proof = result["lesson_evidence"]!["marking_evidence"]!.DeepClone().AsObject();
+            if (chooseTester) proof["source"]!["tester"] = new JsonObject { ["value"] = "tester", ["evidence"] = "tester" };
+            if (title == testerCandidate) proof["candidate"]!["tester"] = new JsonObject { ["value"] = "tester", ["evidence"] = "tester" };
+            proof["attributes"]!["tester"] = (title == chosen) ? "match" : "conflict";
+        }
+        rows.Add(new JsonObject { ["index"] = index, ["candidate"] = title, ["marking_evidence"] = proof });
+    }
+    result["lesson_evidence"]!["marking_evidence"] = rows[System.Array.IndexOf(titles, chosen)]!["marking_evidence"]!.DeepClone();
+    result["lesson_evidence"]!["tester_scope_evidence"] = new JsonObject
+    {
+        ["source"] = source, ["candidates"] = rows, ["can_match"] = false
+    };
+    return (result, source, titles, chosen);
+}
+bool TesterEligible((JsonObject Result, string Source, string[] Titles, string Chosen) fixture) =>
+    Eligible(fixture.Result, fixture.Source, fixture.Titles, fixture.Chosen, TesterLesson);
+JsonObject Scope(JsonObject result) => result["lesson_evidence"]!["tester_scope_evidence"]!.AsObject();
+JsonNode ScopeMarkings(JsonObject result, int index) => Scope(result)["candidates"]![index]!["marking_evidence"]!;
+void RejectTester(Action<JsonObject> mutate, string name)
+{
+    var fixture = TesterFixture();
+    mutate(fixture.Result);
+    Invalid(() => TesterEligible(fixture), "Tester scope: " + name);
+}
+foreach (var tester in new[] { false, true })
+    foreach (var reverse in new[] { false, true })
+        Check(TesterEligible(TesterFixture(tester, reverse)), "Only one regular/tester pair in full observed order.");
+var noTesterScope = TesterFixture();
+noTesterScope.Result["lesson_evidence"]!.AsObject().Remove("tester_scope_evidence");
+Check(!TesterEligible(noTesterScope), "Same-name candidates cannot be excluded without tester scope.");
+RejectTester(result => Scope(result)["source"] = "Other source", "stale source");
+RejectTester(result => Scope(result)["can_match"] = true, "scope permission");
+RejectTester(result => Scope(result)["action"] = "match", "extra scope field");
+RejectTester(result => Scope(result).Remove("source"), "missing source");
+RejectTester(result => Scope(result)["candidates"] = new JsonObject(), "nonarray candidates");
+RejectTester(result => Scope(result)["candidates"]!.AsArray().RemoveAt(1), "missing row");
+RejectTester(result => Scope(result)["candidates"]!.AsArray().Add(Scope(result)["candidates"]![0]!.DeepClone()), "extra row");
+RejectTester(result => Scope(result)["candidates"]![1] = Scope(result)["candidates"]![0]!.DeepClone(), "duplicated row");
+RejectTester(result =>
+{
+    var rows = Scope(result)["candidates"]!.AsArray();
+    var first = rows[0]!.DeepClone(); rows[0] = rows[1]!.DeepClone(); rows[1] = first;
+}, "reordered rows");
+RejectTester(result => Scope(result)["candidates"]![0]!["index"] = "0", "string index");
+RejectTester(result => Scope(result)["candidates"]![1]!["index"] = 0, "duplicate index");
+RejectTester(result => Scope(result)["candidates"]![0]!["candidate"] = testerCandidate, "stale title");
+RejectTester(result => Scope(result)["candidates"]![0]!["extra"] = true, "extra row field");
+RejectTester(result => Scope(result)["candidates"]![0]!.AsObject().Remove("marking_evidence"), "missing marking field");
+RejectTester(result => Scope(result)["candidates"]![0]!["marking_evidence"] = null, "identity match lacks markings");
+RejectTester(result => Scope(result)["candidates"]![2]!["marking_evidence"] = ScopeMarkings(result, 0).DeepClone(), "conflicting name has markings");
+RejectTester(result => ScopeMarkings(result, 1)["can_match"] = true, "marking permission");
+RejectTester(result => ScopeMarkings(result, 1)["candidate"]!["tester"]!["evidence"] = "тестер", "nonliteral candidate marking");
+RejectTester(result => ScopeMarkings(result, 1)["attributes"]!["tester"] = "match", "dishonest enum comparison");
+RejectTester(result =>
+{
+    ScopeMarkings(result, 1)["source"]!["concentration"] = new JsonObject { ["value"] = "unknown", ["evidence"] = null };
+    ScopeMarkings(result, 1)["attributes"]!["concentration"] = "unknown";
+}, "individually valid but different source extraction");
+JsonObject GroundedEdpRule() => new()
+{
+    ["marking"] = "EDP", ["attribute"] = "concentration", ["value"] = "edp", ["quote"] = "EDP означает edp."
+};
+RejectTester(result => ScopeMarkings(result, 1)["lesson_evidence"]!["rules"]!.AsArray().Add(GroundedEdpRule()), "different grounded lesson definitions");
+RejectTester(result => ScopeMarkings(result, 1)["lesson_evidence"]!["rules"]!.AsArray().Add(new JsonObject
+{
+    ["marking"] = "K7", ["attribute"] = "tester", ["value"] = "tester", ["quote"] = codeLesson
+}), "definitions copied from other lesson");
+RejectTester(result => result["lesson_evidence"]!["marking_evidence"]!["lesson_evidence"]!["rules"]!.AsArray().Add(GroundedEdpRule()), "selected pair differs from scope");
+foreach (var row in new[] { 0, 1, 2 })
+{
+    RejectTester(result =>
+    {
+        result["lesson_evidence"]!["identity_evidence"]!["candidates"]![row]!["identity"] = "unknown";
+        if (row == 0) result["lesson_evidence"]!["attributes"]!["identity"] = "unknown";
+        result["candidate"] = null;
+        CopyExplorerIdentity(result);
+    }, "unknown identity cannot enter tester fallback: " + row);
+}
+RejectTester(result =>
+{
+    result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!["identity"] = "conflict";
+    Scope(result)["candidates"]![1]!["marking_evidence"] = null;
+    CopyExplorerIdentity(result);
+}, "fallback with fewer than two matching identities");
+foreach (var field in new[] { "identity", "volume", "concentration", "tester", "variant" })
+    foreach (var status in new[] { "unknown", "conflict" })
+    {
+        var fixture = TesterFixture();
+        fixture.Result["candidate"] = null;
+        fixture.Result["lesson_evidence"]!["attributes"]![field] = status;
+        fixture.Result["lesson_evidence"]!.AsObject().Remove("marking_evidence");
+        Check(!TesterEligible(fixture), "Tester scope never promotes failed five-attribute check: " + field + "/" + status);
+    }
+foreach (var status in new[] { "unknown", "match" })
+{
+    var fixture = TesterFixture();
+    var other = ScopeMarkings(fixture.Result, 1);
+    other["candidate"]!["tester"] = new JsonObject { ["value"] = status == "unknown" ? "unknown" : "regular", ["evidence"] = null };
+    other["attributes"]!["tester"] = status;
+    if (status == "match")
+    {
+        fixture.Titles[1] = "Acme BLOOM edp 50ml ordinary";
+        fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!["candidate"] = fixture.Titles[1];
+        Scope(fixture.Result)["candidates"]![1]!["candidate"] = fixture.Titles[1];
+        CopyExplorerIdentity(fixture.Result);
+    }
+    Check(!TesterEligible(fixture), "Unexcluded same-name tester alternative: " + status);
+}
+foreach (var inventedTesterEvidence in new[] { "Acme", "BLOOM", "edp" })
+{
+    var fixture = TesterFixture();
+    fixture.Titles[1] = "Acme BLOOM edp 50ml ordinary";
+    fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    Scope(fixture.Result)["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    ScopeMarkings(fixture.Result, 1)["candidate"]!["tester"]!["evidence"] = inventedTesterEvidence;
+    CopyExplorerIdentity(fixture.Result);
+    Invalid(() => TesterEligible(fixture), "A name/brand/concentration quote must not turn an ordinary alternative into tester: " + inventedTesterEvidence);
+}
+RejectTester(result =>
+{
+    ScopeMarkings(result, 1)["candidate"]!["tester"] = new JsonObject { ["value"] = "regular", ["evidence"] = null };
+    ScopeMarkings(result, 1)["attributes"]!["tester"] = "match";
+}, "regular by absence while literal tester is present");
+foreach (var allegedRegularEvidence in new[] { "Acme", "BLOOM", "edp" })
+{
+    var fixture = TesterFixture(chooseTester: true);
+    ScopeMarkings(fixture.Result, 0)["candidate"]!["tester"]!["evidence"] = allegedRegularEvidence;
+    Invalid(() => TesterEligible(fixture), "An unrelated exact quote cannot prove regular status: " + allegedRegularEvidence);
+}
+foreach (var label in new[] { "tester", "TESTER", "тестер", "TECTEP", "ТECТЕР" })
+{
+    var fixture = TesterFixture();
+    fixture.Titles[1] = "Acme BLOOM edp 50ml (" + label + ")";
+    fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    Scope(fixture.Result)["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    ScopeMarkings(fixture.Result, 1)["candidate"]!["tester"]!["evidence"] = label;
+    CopyExplorerIdentity(fixture.Result);
+    Check(TesterEligible(fixture), "Exact literal catalog tester proof: " + label);
+}
+foreach (var (tail, quote) in new[]
+{
+    ("не tester", "tester"), ("not a tester", "tester"), ("not (TECTEP)", "TECTEP"),
+    ("без тестер", "тестер"), ("tester tester", "tester"), ("tester TESTER", "tester"),
+    ("testerbrand", "tester"), ("XTECTEP", "TECTEP"), ("tester", "TESTER"), ("(tester)", "(tester)")
+})
+{
+    var fixture = TesterFixture();
+    fixture.Titles[1] = "Acme BLOOM edp 50ml " + tail;
+    fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    Scope(fixture.Result)["candidates"]![1]!["candidate"] = fixture.Titles[1];
+    ScopeMarkings(fixture.Result, 1)["candidate"]!["tester"]!["evidence"] = quote;
+    CopyExplorerIdentity(fixture.Result);
+    Invalid(() => TesterEligible(fixture), "Catalog tester quote must be literal, unique and nonnegated: " + tail);
+}
+foreach (var label in new[] { "regular", "ordinary", "обычный", "обычный товар" })
+    foreach (var prefix in new[] { "", "not ", "не " })
+    {
+        var fixture = TesterFixture(chooseTester: true);
+        fixture.Titles[0] = "Acme BLOOM edp 50ml " + prefix + label;
+        fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]![0]!["candidate"] = fixture.Titles[0];
+        Scope(fixture.Result)["candidates"]![0]!["candidate"] = fixture.Titles[0];
+        ScopeMarkings(fixture.Result, 0)["candidate"]!["tester"]!["evidence"] = label;
+        CopyExplorerIdentity(fixture.Result);
+        if (prefix.Length == 0) Check(TesterEligible(fixture), "Literal regular catalog proof: " + label);
+        else Invalid(() => TesterEligible(fixture), "Negated regular catalog proof: " + prefix + label);
+    }
+foreach (var count in new[] { 10, 11 })
+{
+    var fixture = TesterFixture();
+    var titles = fixture.Titles.ToList();
+    var identityRows = fixture.Result["lesson_evidence"]!["identity_evidence"]!["candidates"]!.AsArray();
+    var testerRows = Scope(fixture.Result)["candidates"]!.AsArray();
+    for (var index = titles.Count; index < count; index++)
+    {
+        var fragrance = "BLOOM NIGHT " + index;
+        var title = "Acme " + fragrance + " edp 50ml";
+        titles.Add(title);
+        identityRows.Add(new JsonObject
+        {
+            ["candidate"] = title, ["candidate_fields"] = new JsonObject { ["brand"] = "Acme", ["fragrance"] = fragrance },
+            ["identity"] = "conflict", ["reason"] = "Independent different full name."
+        });
+        testerRows.Add(new JsonObject { ["index"] = index, ["candidate"] = title, ["marking_evidence"] = null });
+    }
+    CopyExplorerIdentity(fixture.Result);
+    fixture.Titles = titles.ToArray();
+    if (count == 10) Check(TesterEligible(fixture), "Complete ten-row tester fallback is bounded and eligible.");
+    else Invalid(() => TesterEligible(fixture), "Eleven-row tester fallback is not accepted.");
+}
+RejectTester(result =>
+{
+    var chosenIdentity = result["lesson_evidence"]!["identity_evidence"]!["candidates"]![0]!.DeepClone();
+    result["lesson_evidence"]!["identity_evidence"]!["candidates"] = new JsonArray(chosenIdentity);
+    CopyExplorerIdentity(result);
+}, "legacy selected-only identity cannot justify full tester scope");
+var duplicateTesterJson = TesterFixture();
+var testerJson = duplicateTesterJson.Result.ToJsonString().Replace("\"index\":0", "\"index\":0,\"index\":0", StringComparison.Ordinal);
+using (var parsed = JsonDocument.Parse(testerJson))
+    Invalid(() => GingerAutomaticComparison.IsEligible(parsed.RootElement, duplicateTesterJson.Source, duplicateTesterJson.Titles,
+        duplicateTesterJson.Chosen, TesterLesson), "Duplicate scope field");
+
 // Model-shaped positive reports deliberately overclaim variant equivalence.
 // The host must independently withhold approval for known unilateral labels.
 JsonObject PackagingReport(bool lessons, string source, string chosen)
