@@ -90,13 +90,20 @@ internal static class GingerAutomaticComparison
         NoAuthority(evidence);
         var attributes = Verdicts(Property(evidence, "attributes"), Attributes);
         string[]? identities = null;
+        var completeIdentityScope = false;
+        var selectedIdentityIndex = 0;
         if (evidence.TryGetProperty("identity_evidence", out var identity))
         {
-            identities = Identity(identity, source, [candidate]);
+            var identityRows = Array(Property(identity, "candidates"));
+            completeIdentityScope = candidates.Length <= 10 && identityRows.Length == candidates.Length;
+            // Older/larger legacy consultations can contain only the proposed
+            // pair. Validate them as before, but never infer excluded alternatives.
+            identities = Identity(identity, source, completeIdentityScope ? candidates : [candidate]);
+            selectedIdentityIndex = completeIdentityScope ? System.Array.IndexOf(candidates, candidate) : 0;
             if (!result.TryGetProperty("identity_evidence", out var copy) ||
                 !JsonElement.DeepEquals(identity, copy))
                 throw Invalid("Lesson identity evidence differs from the comparison report.");
-            if (identities[0] != "match" && attributes["identity"] != identities[0])
+            if (identities[selectedIdentityIndex] != "match" && attributes["identity"] != identities[selectedIdentityIndex])
                 throw Invalid("Lesson identity conflict or uncertainty was ignored.");
         }
         else if (attributes["identity"] == "match" || result.TryGetProperty("identity_evidence", out _))
@@ -112,9 +119,11 @@ internal static class GingerAutomaticComparison
         else if (allMatch)
             throw Invalid("Lesson proposal has no independent marking proof.");
         if (selected != allMatch) throw Invalid("Lesson selection contradicts its independent checks.");
-        // The lesson consultation checks only its chosen pair, not alternatives.
-        // It cannot establish uniqueness among several different catalogue rows.
-        return selected && candidates.Length == 1 && identities?[0] == "match";
+        // All five selected-pair checks still apply. An alternative is excluded
+        // only by its independently reviewed full identity, never by its omission
+        // or a persuasive explanation. Same-name/unknown alternatives stay manual.
+        return selected && completeIdentityScope && identities is not null && identities[selectedIdentityIndex] == "match" &&
+            identities.Where((_, index) => index != selectedIdentityIndex).All(status => status == "conflict");
     }
 
     private static string[] Identity(JsonElement evidence, string source, string[] candidates)

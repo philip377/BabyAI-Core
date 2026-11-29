@@ -13,7 +13,7 @@ def isolate_identity_review(monkeypatch):
         dict(source=source, candidates=[dict(candidate=c, volume='match') for c in candidates], can_match=False))
     # Pair evidence has its own parser/semantic input tests. These tests cover
     # consultation aggregation and rejection without another candidate search.
-    monkeypatch.setattr('babyai.ginger_teacher.review_lesson_candidate', lambda *args:
+    monkeypatch.setattr('babyai.ginger_teacher.review_lesson_candidate', lambda *args, **kwargs:
         dict(attributes=dict.fromkeys(['identity', 'volume', 'concentration', 'tester', 'variant'], 'match'), can_match=False))
 
 
@@ -52,8 +52,8 @@ def test_separate_explanations_reach_model_together_without_rewriting():
 @pytest.mark.parametrize('verdict', ['conflict', 'unknown'])
 def test_lesson_pair_check_can_only_reject_the_existing_proposal(monkeypatch, field, verdict):
     checked = []
-    def check(provider, supplier, source, lesson, candidate):
-        checked.append((supplier, source, lesson, candidate))
+    def check(provider, supplier, source, lesson, candidate, *, candidates):
+        checked.append((supplier, source, lesson, candidate, candidates))
         attributes = dict.fromkeys(['identity', 'volume', 'concentration', 'tester', 'variant'], 'match')
         attributes[field] = verdict
         return dict(attributes=attributes, can_match=False)
@@ -61,7 +61,7 @@ def test_lesson_pair_check_can_only_reject_the_existing_proposal(monkeypatch, fi
     result = consult(Model('A'), payload())
     assert result['candidate'] is None
     assert result['lesson_evidence']['attributes'][field] == verdict
-    assert checked == [('supplier', 'source', 'user explanation', 'A')]
+    assert checked == [('supplier', 'source', 'user explanation', 'A', ['A', 'B'])]
     assert 'ручная проверка' in result['explanation']
 
 
@@ -72,7 +72,7 @@ def test_absent_lesson_candidate_does_not_start_pair_verification(monkeypatch):
 
 
 def test_invalid_lesson_pair_verification_cannot_release_original_proposal(monkeypatch):
-    def malformed(*args):
+    def malformed(*args, **kwargs):
         raise ValueError('Malformed verification')
     monkeypatch.setattr('babyai.ginger_teacher.review_lesson_candidate', malformed)
     with pytest.raises(ValueError, match='Malformed'):
@@ -245,3 +245,19 @@ def test_explicit_volume_guards_model_proposals(monkeypatch, source, candidates,
 def test_lesson_proposal_uses_its_own_pair_review_not_unlearned_attribute_pass(monkeypatch):
     monkeypatch.setattr('babyai.ginger_teacher.review_volume', lambda *_: pytest.fail('Use the lesson-aware pair review'))
     assert consult(Model(), payload())['candidate'] == 'A'
+
+
+@pytest.mark.parametrize('count', [1, 2, 10, 11, 100])
+def test_lesson_consult_forwards_exact_bounded_scope_without_truncation(monkeypatch, count):
+    candidates = ['A'] + [f'Alternative {index}' for index in range(count - 1)]
+    received = []
+
+    def check(provider, supplier, source, lesson, candidate, *, candidates):
+        received.append(candidates)
+        return dict(attributes=dict.fromkeys(['identity', 'volume', 'concentration', 'tester', 'variant'], 'match'), can_match=False)
+
+    monkeypatch.setattr('babyai.ginger_teacher.review_lesson_candidate', check)
+    request = payload() | dict(candidates=candidates)
+    assert consult(Model(), request)['candidate'] == 'A'
+    assert received == [candidates if count <= 10 else None]
+    assert request['candidates'] == candidates

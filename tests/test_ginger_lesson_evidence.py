@@ -259,3 +259,111 @@ def test_native_grounded_fragrance_check_has_bounded_extra_calls_and_blocks_flan
     assert all(callback is None for _, callback, _ in observed)
     assert provider.max_tokens == 128 and result["can_match"] is False
     assert list(tmp_path.iterdir()) == []
+
+
+EXPLORER_NAMES = ['Explorer', 'Explorer Platinum', 'Explorer Ultra Blue']
+EXPLORER_CANDIDATES = [f'Mont Blanc {name.upper()} edp 30ml' for name in EXPLORER_NAMES]
+EXPLORER_LESSON = 'Explorer, Explorer Platinum и Explorer Ultra Blue — разные полные названия ароматов.'
+
+
+class ExplorerModel(Model):
+    """Scripted semantic answers, never a claim about live model quality."""
+    def __init__(self, source, source_name, attributes=None, alternative_status=None):
+        super().__init__(attributes)
+        self.source = source
+        self.source_name = source_name
+        self.alternative_status = alternative_status
+
+    def generate(self, prompt):
+        data = json.loads(prompt.split('\n')[-1])
+        if 'attribute' in data:
+            return super().generate(prompt)
+        self.calls.append(prompt)
+        if 'title' in data:
+            name = (self.source_name if data['title'] == self.source else
+                    EXPLORER_NAMES[EXPLORER_CANDIDATES.index(data['title'])].upper())
+            return json.dumps(dict(brand='Mont Blanc', fragrance=name))
+        same = data['source']['fragrance'].casefold() == data['candidate']['fragrance'].casefold()
+        status = 'match' if same else self.alternative_status or 'conflict'
+        return json.dumps(dict(identity=status, reason='Synthetic full fragrance comparison.'))
+
+
+@pytest.mark.parametrize('selected_index', range(3))
+@pytest.mark.parametrize('order', [(0, 1, 2), (2, 0, 1)])
+def test_full_lesson_identity_keeps_explorer_flankers_and_exact_observed_order(monkeypatch, selected_index, order):
+    from babyai.ginger_identity_evidence import review_identity
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_identity', review_identity)
+    source_name = EXPLORER_NAMES[selected_index]
+    source = f'Mont Blanc {source_name} (M) 30ml EDP'
+    candidates = [EXPLORER_CANDIDATES[index] for index in order]
+    model = ExplorerModel(source, source_name)
+    result = review(model, source=source, candidate=EXPLORER_CANDIDATES[selected_index],
+                    lesson=EXPLORER_LESSON, candidates=candidates)
+    evidence = result['identity_evidence']
+    assert result['attributes'] == values()
+    assert evidence['source_fields'] == dict(brand='Mont Blanc', fragrance=source_name)
+    assert [row['candidate'] for row in evidence['candidates']] == candidates
+    assert [row['candidate_fields']['fragrance'] for row in evidence['candidates']] == [EXPLORER_NAMES[index].upper() for index in order]
+    assert [row['identity'] for row in evidence['candidates']] == ['match' if index == selected_index else 'conflict' for index in order]
+    inputs = [json.loads(prompt.split('\n')[-1]) for prompt in model.calls]
+    assert len(inputs) == 5 + 4 + 3  # Five attributes; four independent extracts; three comparisons.
+    assert all(item['candidate'] == EXPLORER_CANDIDATES[selected_index] for item in inputs if 'attribute' in item)
+    assert [item['supplier_lesson'] for item in inputs if 'supplier_lesson' in item] == [EXPLORER_LESSON]
+    assert all('supplier_lesson' not in item for item in inputs if item.get('title') in candidates)
+    assert result['can_match'] is False and evidence['can_match'] is False
+
+
+@pytest.mark.parametrize('alternative_status', ['unknown', 'match'])
+def test_plausible_alternative_is_retained_not_silently_excluded(monkeypatch, alternative_status):
+    from babyai.ginger_identity_evidence import review_identity
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_identity', review_identity)
+    source = 'Mont Blanc Explorer (M) 30ml EDP'
+    result = review(ExplorerModel(source, 'Explorer', alternative_status=alternative_status),
+                    source=source, candidate=EXPLORER_CANDIDATES[0], lesson=EXPLORER_LESSON,
+                    candidates=EXPLORER_CANDIDATES)
+    assert [row['identity'] for row in result['identity_evidence']['candidates']] == ['match', alternative_status, alternative_status]
+    assert result['attributes'] == values()  # Pair evidence cannot itself authorize uniqueness.
+    assert result['can_match'] is False
+
+
+@pytest.mark.parametrize('bad', [[], 'not-list', [CANDIDATE] * 2, ['other'], [CANDIDATE, ''],
+                                [CANDIDATE, None], [CANDIDATE, 'x' * 2001],
+                                [CANDIDATE] + [str(index) for index in range(10)]])
+def test_invalid_identity_scope_stops_before_any_model_call(bad):
+    model = Model()
+    with pytest.raises(ValueError, match='список'):
+        review(model, candidates=bad)
+    assert model.calls == []
+
+
+def test_selected_verdict_uses_exact_index_not_first_alternative(monkeypatch):
+    evidence = dict(candidates=[dict(candidate='Other', identity='match'),
+                                dict(candidate=CANDIDATE, identity='conflict')], can_match=False)
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_identity', lambda *args, **kwargs: evidence)
+    result = review(Model(), candidates=['Other', CANDIDATE])
+    assert result['attributes']['identity'] == 'conflict'
+    assert 'marking_evidence' not in result
+
+
+@pytest.mark.parametrize('measure,expected', [('60ml', 'conflict'), ('', 'unknown'), ('2x15ml', 'unknown')])
+def test_full_identity_scope_does_not_rescue_selected_volume(monkeypatch, measure, expected):
+    from babyai.ginger_identity_evidence import review_identity
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_identity', review_identity)
+    source = f'Mont Blanc Explorer (M) {measure} EDP'
+    result = review(ExplorerModel(source, 'Explorer'), source=source, candidate=EXPLORER_CANDIDATES[0],
+                    lesson=EXPLORER_LESSON, candidates=EXPLORER_CANDIDATES)
+    assert result['attributes'] == values(volume=expected)
+    assert 'marking_evidence' not in result
+
+
+@pytest.mark.parametrize('field,status', [('concentration', 'conflict'), ('tester', 'unknown')])
+def test_full_identity_scope_does_not_rescue_independent_marking_veto(monkeypatch, field, status):
+    from babyai.ginger_identity_evidence import review_identity
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_identity', review_identity)
+    monkeypatch.setattr('babyai.ginger_lesson_evidence.review_markings',
+                        lambda *args, **kwargs: marking_result(**{field: status}))
+    source = 'Mont Blanc Explorer Platinum (M) 30ml EDP'
+    result = review(ExplorerModel(source, 'Explorer Platinum'), source=source,
+                    candidate=EXPLORER_CANDIDATES[1], lesson=EXPLORER_LESSON, candidates=EXPLORER_CANDIDATES)
+    assert result['attributes'] == values(**{field: status})
+    assert result['can_match'] is False

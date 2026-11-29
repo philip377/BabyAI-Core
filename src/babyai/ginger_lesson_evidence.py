@@ -84,12 +84,22 @@ def _parse(raw):
     return result["status"]
 
 
-def review_lesson_candidate(provider, supplier, source, lesson, candidate):
+def review_lesson_candidate(provider, supplier, source, lesson, candidate, *, candidates=None):
     """Bounded field checks and grounded names; all matches remain evidence only."""
     for name, value, limit in (("supplier", supplier, 500), ("source", source, 2000),
                                ("lesson", lesson, 4000), ("candidate", candidate, 2000)):
         if not isinstance(value, str) or not value.strip() or len(value) > limit:
             raise ValueError(f"Некорректное поле независимой проверки: {name}")
+    identity_candidates = [candidate] if candidates is None else candidates
+    if (not isinstance(identity_candidates, list) or not 1 <= len(identity_candidates) <= 10
+            or any(not isinstance(title, str) or not title.strip() or len(title) > 2000
+                   for title in identity_candidates)
+            or len(set(identity_candidates)) != len(identity_candidates)
+            or identity_candidates.count(candidate) != 1):
+        raise ValueError("Для проверки названий нужен полный уникальный список до 10 кандидатов.")
+    # Freeze the observed scope; field checks still concern only the proposed pair.
+    identity_candidates = list(identity_candidates)
+    selected_index = identity_candidates.index(candidate)
 
     from .resident_native_brain import ResidentNativeBrainProvider
 
@@ -107,8 +117,8 @@ def review_lesson_candidate(provider, supplier, source, lesson, candidate):
         # The broad field verdict can still overlook a flanker. Reuse extraction
         # of literal brand/full-fragrance spans rather than asking the same pair
         # question again. This check may only withdraw the initial identity match.
-        identity_evidence = review_identity(provider, source, [candidate], lesson=lesson)
-        identity = identity_evidence["candidates"][0]["identity"]
+        identity_evidence = review_identity(provider, source, identity_candidates, lesson=lesson)
+        identity = identity_evidence["candidates"][selected_index]["identity"]
         if identity in ("unknown", "conflict"):
             attributes["identity"] = identity
 
