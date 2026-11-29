@@ -179,6 +179,9 @@ public sealed partial class MainWindow
         string? comparisonLearningState = null;
         string? verifiedReceipt = null;
         var notificationKind = GingerNotificationKind.Failed;
+        var productResearch = new GingerProductResearchRun(GingerProductAutoResearch.IsChecked == true);
+        var productResearchChat = _selectedChatId;
+        var productResearchGeneration = Volatile.Read(ref _chatGeneration);
         static GingerChatItem Item(GingerDesktopObservation value) => new(
             value.Supplier, value.Document, value.Position, value.Title, value.Linked, value.Candidates);
         void Report(GingerChatStage stage, string text)
@@ -207,6 +210,50 @@ public sealed partial class MainWindow
                 GingerChatStage.Comparing => OrbState.Thinking,
                 _ => OrbState.Executing
             });
+        }
+        async Task ResearchProduct(GingerDesktopObservation row, CancellationToken token)
+        {
+            if (row.Linked || !productResearch.TryReserve(row.Title, out var query)) return;
+            async Task RequireCurrent()
+            {
+                token.ThrowIfCancellationRequested();
+                if (chatId is null || productResearchChat != _selectedChatId ||
+                    productResearchGeneration != Volatile.Read(ref _chatGeneration) ||
+                    !ReferenceEquals(_gingerCancellation, cancellation) || observation?.Directory != row.Directory ||
+                    (await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString() != chatId)
+                    throw new OperationCanceledException("Контекст интернет-проверки изменился.");
+                token.ThrowIfCancellationRequested();
+            }
+            try
+            {
+                await RequireCurrent();
+                SetGingerCaptureMode(false);
+                Report(GingerChatStage.Comparing, $"Изучаю спорный товар в интернете: {query}. Собираю источники для разбора.");
+                var raw = await _bridge.ResearchGingerProductAsync(query, "", token, allowPublicWeb: true);
+                await RequireCurrent();
+                var reference = GingerBottleResearch.Parse(raw, query, "ginger.product.research");
+                // Local evidence is bound to this observed row, never merged into
+                // lessons/comparisons/permits. Remote text stays out of task history.
+                var path = Path.Combine(row.Directory, "product-research-" + Guid.NewGuid().ToString("N") + ".json");
+                await File.WriteAllTextAsync(path, JsonSerializer.Serialize(new {
+                    chat_id = chatId, run_id = taskRunId, source = row.Title,
+                    document = row.Document, position = row.Position, result = raw
+                }), token);
+                await RequireCurrent();
+                var available = reference.Status == "sources" && reference.Excerpts.Count > 0;
+                Report(GingerChatStage.Review, available
+                    ? $"Справка о товаре сохранена: {reference.Sources.Count} источников, {reference.Excerpts.Count} выдержек. " +
+                      $"Для просмотра отправь «Изучи товар {query}». Позиция остаётся для разбора; интернет-справка не подтверждает пару."
+                    : "Интернет-проверка не дала подтверждённых выдержек. Позиция остаётся для разбора; проход продолжается по прежним условиям.");
+                session?.Record("Справочные интернет-источники строки: " + path);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                token.ThrowIfCancellationRequested();
+                Report(GingerChatStage.Review, "Интернет-проверка недоступна. Товар оставлен для разбора; результат сопоставления не изменён.");
+                StartupDiagnostics.Log("Ginger product research failed", ex);
+            }
         }
         try
         {
@@ -310,6 +357,7 @@ public sealed partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 session.Record("Полный отчёт сравнения сохранён: " + reportPath);
                 proposedCandidate = result.GetProperty("candidate").GetString();
+                if (proposedCandidate is null) await ResearchProduct(compared, token);
                 if (batchRequest is not null && proposedCandidate is not null)
                 {
                     var latestPair = new GingerLearning().Read().LastOrDefault(pair =>
@@ -421,6 +469,9 @@ public sealed partial class MainWindow
                     async (before, token) =>
                     {
                         await RequireSearchRun(token);
+                        if (observation?.Directory != before.ObservationDirectory)
+                            throw new InvalidDataException("Строка изменилась до сохранения справки.");
+                        await ResearchProduct(observation, token);
                         var saved = await Task.Run(() => before.SearchReview is { } searchReview
                             ? new GingerDeferredRows().AddSearchReview(before.Item, chatId!, searchReview.EvidenceDirectory,
                                 searchReview.Reason, searchReview.CandidateCount)
@@ -440,7 +491,10 @@ public sealed partial class MainWindow
                     : $"{scan.Row.Item.Supplier} · документ {scan.Row.Item.Document} · строка {scan.Row.Item.Position}\n{scan.Row.Item.Title}\n{scan.Proposal}";
             }
             if (observation is not null && chatId is not null)
+            {
+                if (revisit is not null && proposedCandidate is null) await ResearchProduct(observation, cancellation.Token);
                 ShowBottleResearch(chatId, observation.Title);
+            }
             transcript.AppendLine().AppendLine(proposal);
             if (review is not null)
             {
@@ -491,8 +545,19 @@ public sealed partial class MainWindow
             taskState = GingerChatTaskState.Review;
             notificationKind = GingerNotificationKind.ManualReview;
             summary = $"Строка {observation.Position}: поиск требует объяснения. {ex.Reason}";
+            // Still inside the original run/row context, before invalidation.
+            // Cancellation here must not escape finally or attach a late report.
+            try { await ResearchProduct(observation, cancellation.Token); }
+            catch (OperationCanceledException)
+            {
+                taskState = GingerChatTaskState.Cancelled;
+                notificationKind = GingerNotificationKind.Cancelled;
+                summary = "Интернет-проверка остановлена. Поздние результаты не применены; сопоставление не выполнялось.";
+                failureStatus = "остановлено";
+            }
             InvalidateGingerChatContext();
-            Report(GingerChatStage.Review, summary + " Переход к следующей строке не выполнялся.");
+            Report(taskState == GingerChatTaskState.Cancelled ? GingerChatStage.Cancelled : GingerChatStage.Review,
+                summary + " Переход к следующей строке не выполнялся.");
         }
         catch (TimeoutException ex)
         {

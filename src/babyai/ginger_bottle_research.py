@@ -191,6 +191,10 @@ def _unique(pairs):
 
 def supports_field(field, quote):
     """Marketing 'designed as a jewel' is not evidence of a changed bottle."""
+    if field == 'identity':
+        # A literal name/edition quotation is reference data, not proof that the
+        # page describes the supplier's exact product. Do not infer an alias.
+        return True
     if field == 'design':
         return bool(re.search(r'\b(?:bottle\w*|flacon\w*|packaging|флакон\w*|упаковк\w*)\b', quote, re.I)
                     and re.search(r'\b(?:new|old|previous\w*|redesign\w*|chang\w*|updat\w*|vintage|'
@@ -200,14 +204,19 @@ def supports_field(field, quote):
         'concentration': r'\b(?:edp|edt|edc|extrait|parfum|eau\s+de\s+\w+|парфюм\w*|туалетн\w*|одеколон)\b',
         'tester': r'\b(?:tester\w*|testeur\w*|тестер\w*)\b',
         'packaging': r'\b(?:packag\w*|box\w*|set|coffret\w*|cap|travel|refill\w*|упаковк\w*|коробк\w*|набор\w*|крышк\w*)\b',
+        'gender': r'\b(?:women|woman|men|man|female|male|unisex|femmes?|hommes?|женщин\w*|женск\w*|мужчин\w*|мужск\w*|унисекс)\b',
     }
     return bool(re.search(patterns[field], quote, re.I))
 
 
-def extract_evidence(provider, query, pages):
+def extract_evidence(provider, query, pages, *, product=False):
     """Only short verbatim excerpts from fetched text; no model-created URLs."""
     from .resident_native_brain import ResidentNativeBrainProvider
     facts = ('design', 'volume', 'concentration', 'tester', 'packaging')
+    if type(product) is not bool:
+        raise ValueError('Режим исследования товара должен быть логическим значением.')
+    if product:
+        facts += ('identity', 'gender')
     texts = {p['id']: p['text'][:4000] for p in pages if p.get('text')}
     if not texts:
         return []
@@ -218,7 +227,12 @@ def extract_evidence(provider, query, pages):
         'Слова designed as a jewel про аромат — не сведения о старом/новом флаконе. '
         'Отсутствие утверждения не означает отсутствие версии. Изображения тебе не переданы; ты их не видел. '
         'Верни JSON {"excerpts":[{"page_id":"s1","field":"design","quote":"..."}]}. '
-        'Не более 5 выдержек. field: design, volume, concentration, tester, packaging. '
+        'Не более 5 выдержек. field: ' + ', '.join(facts) + '. ' +
+        ('identity — явно написанные имя аромата и версия; gender — явно указанная аудитория '
+         '(женщины, мужчины, унисекс). Не выводи аудиторию по имени, цвету или фотографии. '
+         'Сохраняй отрицания и оговорки. Не объединяй версии и не устанавливай соответствие '
+         'названию поставщика. Цитата не становится подтверждённым фактом или уроком. '
+         if product else '') +
         'quote — дословная выдержка 10–220 символов из соответствующего text. '
         'Не считай старый и новый дизайн доказанными только из-за двух фотографий. '
         'Если подтверждающей выдержки нет, верни пустой excerpts.\n' +
@@ -255,7 +269,10 @@ def check_search(settings, *, fetch=read_public):
         return dict(result, message=str(exc) if isinstance(exc, WebReadError) else 'Поисковик вернул некорректный ответ.')
 
 
-def research(query, *, source_url='', provider=None, provider_factory=None, settings=None, fetch=read_public):
+def research(query, *, source_url='', provider=None, provider_factory=None, settings=None, fetch=read_public,
+             product=False):
+    if type(product) is not bool:
+        raise ValueError('Режим исследования товара должен быть логическим значением.')
     query = validate_query(query)
     if not isinstance(source_url, str):
         raise ValueError('Ссылка источника должна быть текстом.')
@@ -265,10 +282,11 @@ def research(query, *, source_url='', provider=None, provider_factory=None, sett
     result = dict(query=query, checked_at=datetime.now(timezone.utc).isoformat(),
                   status='unavailable', sources=[], excerpts=[], warnings=[],
                   can_match=False, visual_comparison=False,
-                  conclusion='Версия флакона и соответствие товару требуют проверки по источникам.')
+                  conclusion=('Цитаты из интернета требуют проверки применимости к точному товару; это не подтверждённые уроки.'
+                              if product else 'Версия флакона и соответствие товару требуют проверки по источникам.'))
     try:
         links = ([dict(url=source_url, title='Страница пользователя')] if source_url else
-                 search_pages(query + ' perfume bottle packaging', fetch, deadline,
+                 search_pages(query + (' perfume' if product else ' perfume bottle packaging'), fetch, deadline,
                               settings.access() if settings is not None else None))
     except (WebReadError, ValueError, TypeError) as exc:
         result['warnings'].append(str(exc) if isinstance(exc, WebReadError) else 'Поиск вернул некорректный ответ.')
@@ -288,6 +306,8 @@ def research(query, *, source_url='', provider=None, provider_factory=None, sett
             source.update(url=page.url, title=parser.metadata.get('og:title') or
                           compact(' '.join(parser.title))[:240] or link['title'],
                           text=parser.evidence(), status='read')
+            if product:
+                continue  # Product dossiers contain text citations, not pictures.
             images = parser.image_links(query)
             if images:
                 image_url = public_url(urljoin(page.url, images[0]))
@@ -311,7 +331,7 @@ def research(query, *, source_url='', provider=None, provider_factory=None, sett
         try:
             if provider is None:
                 provider = provider_factory()
-            result['excerpts'] = extract_evidence(provider, query, result['sources'])
+            result['excerpts'] = extract_evidence(provider, query, result['sources'], product=product)
         except (ValueError, TypeError, RuntimeError):
             result['warnings'].append('Модель не дала проверяемых выдержек. Источники доступны для ручной проверки.')
     # Raw pages never enter chat history or the general agent/tool prompt.

@@ -489,6 +489,8 @@ public sealed partial class MainWindow : Window
         UpdateGingerChatReviewControls();
         UpdateGingerChatLessonControls();
         GingerBottleSearchButton.IsEnabled = !busy;
+        GingerProductResearchButton.IsEnabled = !busy;
+        GingerProductAutoResearch.IsEnabled = !busy;
         GingerBottleQuery.IsEnabled = !busy;
         GingerBottleUrl.IsEnabled = !busy;
         SendButton.IsEnabled = !busy;

@@ -486,8 +486,11 @@
                                                 Click="GingerChatReject_Click" />
                                     </StackPanel>
                                 </Border>
+                                <CheckBox x:Name="GingerProductAutoResearch" IsChecked="False"
+                                          Content="Изучать спорные товары в интернете"
+                                          ToolTipService.ToolTip="Для исследования отправляется только название товара, без цен, прайса и уроков поставщика." />
                                 <Expander x:Name="GingerBottleCard" Visibility="Collapsed"
-                                          Header="Флакон и упаковка — интернет-проверка" HorizontalAlignment="Stretch"
+                                          Header="Товар и флакон — интернет-проверка" HorizontalAlignment="Stretch"
                                           HorizontalContentAlignment="Stretch">
                                     <StackPanel Spacing="10">
                                         <TextBox x:Name="GingerBottleQuery" Header="Название для поиска" MaxLength="240" />
@@ -495,6 +498,7 @@
                                         <TextBlock Text="В интернет уйдёт только указанное название. Фотографии и описания не подтверждают автоматически соответствие товару."
                                                    FontSize="12" TextWrapping="Wrap" />
                                         <Button x:Name="GingerBottleSearchButton" Content="Найти флакон в интернете" Click="GingerBottleSearch_Click" />
+                                        <Button x:Name="GingerProductResearchButton" Content="Изучить товар в интернете" Click="GingerProductResearch_Click" />
                                         <TextBlock x:Name="GingerBottleStatus" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite" />
                                         <StackPanel x:Name="GingerBottleSources" Spacing="18" />
                                     </StackPanel>

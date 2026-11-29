@@ -22,6 +22,8 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerLearning.cs" Link="GingerLearning.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatIntent.cs" Link="GingerChatIntent.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerTaskNotification.cs" Link="GingerTaskNotification.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBottleResearch.cs" Link="GingerBottleResearch.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerProductResearchRun.cs" Link="GingerProductResearchRun.cs" />
   </ItemGroup>
   <ItemGroup>
     <Content Include="../GingerAutomaticComparison.Smoke/actual-recognition.json" Link="actual-recognition.json" CopyToOutputDirectory="PreserveNewest" />

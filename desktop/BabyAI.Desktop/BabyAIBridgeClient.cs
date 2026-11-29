@@ -119,6 +119,16 @@ public sealed class BabyAIBridgeClient : IDisposable
         return document.RootElement.Clone();
     }
 
+    public async Task<JsonElement> ResearchGingerProductAsync(string query, string sourceUrl,
+        CancellationToken cancellationToken, bool allowPublicWeb = false)
+    {
+        var json = await ExecuteAsync("ginger.product.research", JsonSerializer.Serialize(new {
+            query, source_url = sourceUrl, allow_public_web = allowPublicWeb
+        }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     public async Task<JsonElement> SearchSettingsAsync(string command, string? mode = null,
         string? apiKey = null, bool clearKey = false, CancellationToken cancellationToken = default)
     {

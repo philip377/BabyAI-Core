@@ -298,7 +298,7 @@ class DesktopCommands:
                     result = check_search(settings)
             return {"ok": True, "command": command, **result}
 
-        if command == "ginger.bottle.research":
+        if command in {"ginger.bottle.research", "ginger.product.research"}:
             from .ginger_bottle_research import research, validate_query
             from .public_search_settings import PublicSearchSettings
             from .permissions import Capability
@@ -310,9 +310,14 @@ class DesktopCommands:
                 permissions.require(Capability.PUBLIC_WEB_READ)
             with permissions.temporary_grant(Capability.PUBLIC_WEB_READ):
                 permissions.require(Capability.PUBLIC_WEB_READ)
-                result = research(query, source_url=payload.get("source_url", ""),
-                                  provider_factory=self._provider,
-                                  settings=PublicSearchSettings(self.config.data_dir))
+                options = dict(source_url=payload.get("source_url", ""),
+                               provider_factory=self._provider,
+                               settings=PublicSearchSettings(self.config.data_dir))
+                if command == "ginger.product.research":
+                    from .ginger_product_research import study
+                    result = study(query, directory=self.config.data_dir / "ginger-product-research", **options)
+                else:
+                    result = research(query, **options)
             return {"ok": True, "command": command, **result}
 
         if command == "ginger.search.word.preview":
