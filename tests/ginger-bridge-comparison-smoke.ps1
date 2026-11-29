@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $sourcePath = Join-Path $PSScriptRoot '../desktop/BabyAI.Desktop/BabyAIBridgeClient.cs'
 $source = [IO.File]::ReadAllText($sourcePath)
 $methods = @()
-foreach ($name in @('PreviewGingerLessonAsync', 'CompareGingerCandidatesAsync')) {
+foreach ($name in @('PreviewGingerLessonAsync', 'CompareGingerCandidatesAsync', 'PreviewFocusedGingerLessonAsync', 'PreviewFocusedGingerSourceLessonAsync')) {
     # Only the complete, ordinary method at class indentation is copied. A
     # changed signature/shape fails extraction or compilation instead of using
     # a handwritten replacement that could conceal a production regression.
@@ -91,6 +91,31 @@ internal static class Program
 
     private static async Task Main()
     {
+        foreach (var sourceOnly in new[] { false, true })
+        {
+            const string focus = "POUR FEMME = (L), optional supplier wording.";
+            var fixture = new BridgeFixture { Reply = _ => Task.FromResult(Response) };
+            using var cancellation = new CancellationTokenSource();
+            var result = sourceOnly
+                ? await fixture.PreviewFocusedGingerSourceLessonAsync(Supplier, Source, Lesson + focus, focus, [], cancellation.Token)
+                : await fixture.PreviewFocusedGingerLessonAsync(Supplier, Source, Lesson + focus, focus, ["A", "B"], cancellation.Token);
+            var call = fixture.Calls.Single();
+            Check(call.Command == (sourceOnly ? "ginger.teach.source.preview" : "ginger.teach.preview"), "Wrong focused route");
+            Check(call.Token == cancellation.Token, "Focused preview lost cancellation");
+            using var json = JsonDocument.Parse(call.Payload);
+            Check(json.RootElement.GetProperty("focus_lesson").GetString() == focus, "Focused explanation was dropped/rewritten");
+            Check(json.RootElement.GetProperty("lesson").GetString() == Lesson + focus, "Old lesson context was dropped");
+            Check(!json.RootElement.TryGetProperty("identity_first", out _), "Teaching gained automatic comparison authority");
+            Check(json.RootElement.TryGetProperty("candidates", out var candidates) != sourceOnly, "Candidate scope leaked into source-only mode");
+            if (!sourceOnly) Check(candidates.GetArrayLength() == 2, "Frozen candidates changed");
+            Check(result.GetProperty("candidate").ValueKind == JsonValueKind.Null, "Focused response was rewritten");
+        }
+        {
+            var fixture = new BridgeFixture();
+            await Fails<InvalidDataException>(() => fixture.PreviewFocusedGingerSourceLessonAsync(Supplier, Source,
+                Lesson, Lesson, ["forbidden"], default));
+            Check(fixture.Calls.Count == 0, "Invalid source-only candidates reached transport");
+        }
         foreach (var compare in new[] { false, true })
         {
             foreach (var lesson in new[] { "", " \r\n\t", Lesson })

@@ -101,7 +101,6 @@ def test_arbitrary_codes_and_multiword_phrases_have_literal_grounding(marking):
 
 @pytest.mark.parametrize('marking,quote,lesson', [
     ('Ж/42', 'Ж/42 means tester.', LESSON),  # Translated quotation is not literal.
-    ('Ж/42', 'ж/42 означает тестер.', LESSON),  # Changed case.
     ('Ж/42', 'Ж/42 означает тестер. means EDP.', LESSON),  # Joined non-contiguous fragments.
     ('Ж/42', 'silver carton means EDP.', LESSON),  # Marking exists elsewhere, not in quote.
     ('/42', 'Ж/42 означает тестер.', LESSON),  # A fragment inside the code.

@@ -215,7 +215,7 @@ def test_existing_command_dispatch_still_rejects_empty_candidates(tmp_path, monk
     assert not model.calls
 
 
-@pytest.mark.parametrize("raw", ["", " " * 10, "x" * 40001, b"{}", None],
+@pytest.mark.parametrize("raw", ["", " " * 10, "x" * 66001, b"{}", None],
                          ids=["empty", "whitespace", "oversize", "bytes", "null"])
 def test_strict_command_decoder_has_a_bound(raw):
     with pytest.raises(ValueError):
@@ -226,6 +226,13 @@ def test_json_bound_covers_escaped_maximum_input_and_worker_envelope():
     payload = dict(supplier="Я" * 500, source="Я" * 2000, lesson="Я" * 4000)
     request = dict(id=1, command=COMMAND, payload=payload)
     assert load_source_json(json.dumps(request)) == request
+
+
+def test_json_bound_covers_escaped_maximum_focused_input():
+    payload = dict(supplier="Я" * 500, source="Я" * 2000,
+                   lesson="Я" * 4000, focus_lesson="Я" * 4000)
+    envelope = dict(id=1, command=COMMAND, payload=payload)
+    assert load_source_json(json.dumps(envelope)) == envelope
 
 
 @pytest.mark.parametrize("transport", ["cli", "worker"])

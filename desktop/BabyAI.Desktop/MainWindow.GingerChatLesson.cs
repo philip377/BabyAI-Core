@@ -119,10 +119,11 @@ public sealed partial class MainWindow
             var chatId = (await _bridge.NavigationAsync("chat.current")).GetProperty("active_chat_id").GetString() ?? "";
             var report = await lesson.PreviewAsync(chatId, text,
                 lesson.SourceOnly ? _bridge.PreviewGingerSourceLessonAsync : _bridge.PreviewGingerLessonAsync,
-                cancellation.Token);
+                cancellation.Token,
+                lesson.SourceOnly ? _bridge.PreviewFocusedGingerSourceLessonAsync : _bridge.PreviewFocusedGingerLessonAsync);
             if (!IsCurrentGingerChatLesson(lesson)) throw new OperationCanceledException();
-            result = "Понимание готово к проверке.\nПоставщик: " + lesson.Supplier +
-                "\nТвоё объяснение: " + text + "\nПонял так: " + lesson.Draft!.Understanding + "\nПример: " + lesson.Source + "\n" +
+            result = "Разбор нового объяснения готов. Проверь его перед сохранением.\nПоставщик: " + lesson.Supplier +
+                "\nТвоё объяснение: " + text + "\nНовое объяснение понял так: " + lesson.Draft!.Understanding + "\nПример: " + lesson.Source + "\n" +
                 (lesson.SourceOnly
                     ? "Разбор сохранённого названия: " + report.GetProperty("result").GetProperty("explanation").GetString() +
                       "\nКандидаты не проверялись. Пара для сопоставления не выбрана."

@@ -226,14 +226,19 @@ internal static class GingerDesktopFilterFlow
     }
 
     internal static void RequireDisabledWord(GingerDesktopObservation observed, string word)
+        => RequireWordState(observed, word, enabled: false);
+
+    internal static void RequireWordState(GingerDesktopObservation observed, string word, bool enabled)
     {
         var matches = observed.Words.EnumerateArray().Where(row => row.GetProperty("Title").GetString() == word).ToArray();
-        if (matches.Length != 1 || matches[0].GetProperty("Checked").ValueKind == JsonValueKind.True)
-            throw GingerDesktopObservation.Invalid("фильтр не является уникальным невключённым словом текущей строки");
+        if (matches.Length != 1 || (matches[0].GetProperty("Checked").ValueKind == JsonValueKind.True) != enabled)
+            throw GingerDesktopObservation.Invalid("фильтр не является уникальным словом текущей строки в ожидаемом состоянии");
     }
 
-    internal static void RequireFilterTransition(GingerDesktopObservation before, GingerDesktopObservation after, string word)
+    internal static void RequireFilterTransition(GingerDesktopObservation before, GingerDesktopObservation after, string word, bool enabled = true)
     {
+        RequireWordState(before, word, !enabled);
+        RequireWordState(after, word, enabled);
         if (before.Words.GetArrayLength() != after.Words.GetArrayLength()) throw GingerDesktopObservation.Invalid("слова поиска изменились");
         for (int i = 0; i < before.Words.GetArrayLength(); i++)
         {
@@ -245,8 +250,8 @@ internal static class GingerDesktopFilterFlow
                 throw GingerDesktopObservation.Invalid("слова поиска изменились");
             if (title == word)
             {
-                if (right.GetProperty("Checked").ValueKind != JsonValueKind.True)
-                    throw GingerDesktopObservation.Invalid("включение звёздочки не подтверждено; повтор запрещён");
+                if ((right.GetProperty("Checked").ValueKind == JsonValueKind.True) != enabled)
+                    throw GingerDesktopObservation.Invalid("изменение звёздочки не подтверждено; повтор запрещён");
             }
             else if (left.GetProperty("Checked").ValueKind != right.GetProperty("Checked").ValueKind ||
                 left.GetProperty("StateImage").GetInt32() != right.GetProperty("StateImage").GetInt32())

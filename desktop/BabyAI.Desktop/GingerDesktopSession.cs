@@ -62,8 +62,11 @@ internal sealed class GingerDesktopSession : IDisposable
     private Task<GingerDesktopObservation> ReadFilterOnceAsync(GingerDesktopObservation previous, string word, CancellationToken token)
         => ReadOnceAsync(token, previous, word: word);
 
+    private Task<GingerDesktopObservation> ReadReasonedFilterOnceAsync(GingerDesktopObservation previous, string word, bool enabled, CancellationToken token)
+        => ReadOnceAsync(token, previous, word: word, enabled: enabled);
+
     private async Task<GingerDesktopObservation> ReadOnceAsync(CancellationToken token,
-        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false)
+        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false, bool enabled = true)
     {
         token.ThrowIfCancellationRequested();
         if ((position.HasValue || word is not null) && previous is null || position.HasValue && word is not null)
@@ -85,7 +88,8 @@ internal sealed class GingerDesktopSession : IDisposable
             if (position.HasValue) args.AddRange(["-Operation", "Select", "-Position", position.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
             else if (word is not null)
             {
-                args.AddRange(["-Operation", "Filter", "-Word", word, "-Enabled"]);
+                args.AddRange(["-Operation", "Filter", "-Word", word]);
+                if (enabled) args.Add("-Enabled");
                 if (ChooseSearchWord is not null) args.Add("-RequireFreshFilterContext");
             }
         }
@@ -104,7 +108,7 @@ internal sealed class GingerDesktopSession : IDisposable
     public Task<GingerDesktopObservation> PrepareFiltersAsync(GingerDesktopObservation observed, CancellationToken token)
         => ChooseSearchWord is { } choose
             ? _reasonedFilters.PrepareAsync(observed, choose,
-                (before, refreshToken) => ReadOnceAsync(refreshToken, before), ReadFilterOnceAsync, token, ReportFilter)
+                (before, refreshToken) => ReadOnceAsync(refreshToken, before), ReadReasonedFilterOnceAsync, token, ReportFilter)
             : GingerDesktopFilterFlow.PrepareFiltersAsync(observed, PlanFiltersAsync, ReadFilterOnceAsync, token, ReportFilter, FilterCandidateTarget);
 
     private void ReportFilter(string message)

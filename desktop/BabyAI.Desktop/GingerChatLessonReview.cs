@@ -93,7 +93,8 @@ internal sealed class GingerChatLessonReview
 
     public async Task<JsonElement> PreviewAsync(string chatId, string text,
         Func<string, string, string, IEnumerable<string>, CancellationToken, Task<JsonElement>> preview,
-        CancellationToken token)
+        CancellationToken token,
+        Func<string, string, string, string, IEnumerable<string>, CancellationToken, Task<JsonElement>>? focusedPreview = null)
     {
         Enter();
         try
@@ -111,7 +112,9 @@ internal sealed class GingerChatLessonReview
             var draft = new GingerLearning.LanguageLesson(Supplier, text, "Проверка понимания", true, DateTimeOffset.UtcNow, lessonId);
             var combined = GingerLearning.ComposeLanguageLessons(WithLesson(draft));
             token.ThrowIfCancellationRequested();
-            var result = (await preview(Supplier, Source, combined, _candidates.ToArray(), token)).Clone();
+            var result = (focusedPreview is null
+                ? await preview(Supplier, Source, combined, _candidates.ToArray(), token)
+                : await focusedPreview(Supplier, Source, combined, text, _candidates.ToArray(), token)).Clone();
             token.ThrowIfCancellationRequested();
             RequireContext(chatId);
             if (revision != _revision)
@@ -131,14 +134,12 @@ internal sealed class GingerChatLessonReview
                 || (candidate is not null && _candidates.Count(c => c == candidate) != 1))
                 throw new InvalidDataException("Модель вернула непроверяемое понимание урока или кандидата.");
             Draft = draft with { Understanding = understanding };
-            if (SourceOnly)
-                return JsonSerializer.SerializeToElement(new {
-                    request = new { mode = "source_only", supplier = Supplier, source = Source,
-                        lesson = combined, candidates = _candidates }, result
-                });
-            return JsonSerializer.SerializeToElement(new {
-                request = new { supplier = Supplier, source = Source, lesson = combined, candidates = _candidates }, result
-            });
+            var request = new Dictionary<string, object> {
+                ["supplier"] = Supplier, ["source"] = Source, ["lesson"] = combined, ["candidates"] = _candidates
+            };
+            if (SourceOnly) request["mode"] = "source_only";
+            if (focusedPreview is not null) request["focus_lesson"] = text;
+            return JsonSerializer.SerializeToElement(new { request, result });
         }
         finally { Volatile.Write(ref _working, 0); }
     }

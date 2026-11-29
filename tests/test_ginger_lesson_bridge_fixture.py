@@ -50,9 +50,14 @@ class ScriptedExplorerProvider:
                 assert 'supplier_lesson' not in data
             stage = 'identity-extract'
             reply = dict(brand='Mont Blanc', fragrance=names[data['title']])
-        elif set(data) == {'source', 'candidate'}:
+        elif set(data) == {'source', 'candidate', 'source_title', 'candidate_title'}:
+            assert data['source_title'] == REQUEST['source']
+            assert data['candidate_title'] in REQUEST['candidates']
             assert data['source'] == dict(brand='Mont Blanc', fragrance='Explorer')
-            assert data['candidate']['brand'] == 'Mont Blanc'
+            expected_names = dict(zip(REQUEST['candidates'],
+                                      ['EXPLORER PLATINUM', 'EXPLORER', 'EXPLORER ULTRA BLUE']))
+            assert data['candidate'] == dict(brand='Mont Blanc',
+                                             fragrance=expected_names[data['candidate_title']])
             stage = 'identity-compare'
             reply = dict(identity='match' if data['candidate']['fragrance'] == 'EXPLORER' else 'conflict',
                          reason='Scripted full-name verdict for a contract test, not live model evidence.')

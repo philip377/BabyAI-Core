@@ -2,9 +2,9 @@ using System.Text.Json;
 
 namespace BabyAI.Desktop;
 
-internal sealed record GingerSearchFilterEffect(string Word, long BeforeCount, long AfterCount);
+internal sealed record GingerSearchFilterEffect(string Word, long BeforeCount, long AfterCount, bool Enabled = true);
 internal sealed record GingerSearchWordDecision(string? Word, string Reason,
-    Func<CancellationToken, Task>? RequireCurrent = null);
+    Func<CancellationToken, Task>? RequireCurrent = null, bool Enabled = true);
 
 // A validated semantic refusal, not a driver/model failure or proof of an empty
 // catalogue. Only the chat orchestration may persist it and authorize navigation.
@@ -16,7 +16,7 @@ internal sealed class GingerSearchReviewRequiredException(
     internal string EvidenceDirectory { get; } = evidenceDirectory;
 }
 
-// One model decision per additive action. The instance belongs to a session so
+// One grounded decision per action. The instance belongs to a session so
 // returning to a row cannot reset its action budget or replay an uncertain input.
 internal sealed class GingerReasonedFilterFlow
 {
@@ -25,11 +25,29 @@ internal sealed class GingerReasonedFilterFlow
     private readonly Dictionary<SourceKey, RowState> _rows = [];
     private int _working;
 
-    internal async Task<GingerDesktopObservation> PrepareAsync(GingerDesktopObservation observed,
+    // Compatibility for callers that can only add a star: they cannot dispatch a
+    // removal. Session uses the explicit-state overload below.
+    internal Task<GingerDesktopObservation> PrepareAsync(GingerDesktopObservation observed,
         Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>> choose,
         Func<GingerDesktopObservation, CancellationToken, Task<GingerDesktopObservation>> refresh,
         Func<GingerDesktopObservation, string, CancellationToken, Task<GingerDesktopObservation>> apply,
         CancellationToken token, Action<string>? report = null)
+        => PrepareCoreAsync(observed, choose, refresh,
+            (before, word, enabled, currentToken) => enabled ? apply(before, word, currentToken)
+                : throw new InvalidDataException("Этот вызывающий код не разрешает снятие фильтра."), token, report, false);
+
+    internal Task<GingerDesktopObservation> PrepareAsync(GingerDesktopObservation observed,
+        Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>> choose,
+        Func<GingerDesktopObservation, CancellationToken, Task<GingerDesktopObservation>> refresh,
+        Func<GingerDesktopObservation, string, bool, CancellationToken, Task<GingerDesktopObservation>> apply,
+        CancellationToken token, Action<string>? report = null)
+        => PrepareCoreAsync(observed, choose, refresh, apply, token, report, true);
+
+    private async Task<GingerDesktopObservation> PrepareCoreAsync(GingerDesktopObservation observed,
+        Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>> choose,
+        Func<GingerDesktopObservation, CancellationToken, Task<GingerDesktopObservation>> refresh,
+        Func<GingerDesktopObservation, string, bool, CancellationToken, Task<GingerDesktopObservation>> apply,
+        CancellationToken token, Action<string>? report, bool allowRemoval)
     {
         token.ThrowIfCancellationRequested();
         if (Interlocked.CompareExchange(ref _working, 1, 0) != 0)
@@ -45,7 +63,7 @@ internal sealed class GingerReasonedFilterFlow
             while (true)
             {
                 token.ThrowIfCancellationRequested();
-                if (state.TerminalEmpty)
+                if (state.TerminalEmpty && !allowRemoval)
                 {
                     if (observed.NeedsFilters || observed.CandidateCount != 0)
                         throw Manual("Наблюдение изменилось после подтверждённого пустого результата. Нужно новое задание.");
@@ -54,7 +72,7 @@ internal sealed class GingerReasonedFilterFlow
                 if (!observed.NeedsFilters && observed.CandidateCount is >= 1 and <= MaxCandidates)
                     return observed;
                 if (state.Attempts >= MaxActions)
-                    throw Manual($"Использованы все {MaxActions} попытки добавления фильтров; осталось {observed.CandidateCount} кандидатов.");
+                    throw Manual($"Использованы все {MaxActions} попытки изменения фильтров; осталось {observed.CandidateCount} кандидатов.");
 
                 // A frozen copy prevents a model callback from rewriting evidence
                 // or seeing later effects through a previously retained reference.
@@ -76,15 +94,17 @@ internal sealed class GingerReasonedFilterFlow
                 }
                 var word = decision.Word;
                 if (state.AttemptedWords.Contains(word))
-                    throw Manual("Повторное включение слова «" + word + "» запрещено.");
+                    throw Manual("Повторное изменение слова «" + word + "» запрещено.");
+                if (!decision.Enabled && (!allowRemoval || observed.NeedsFilters || observed.CandidateCount != 0 || decision.RequireCurrent is null))
+                    throw Manual("Снятие фильтра требует пустого полного списка и действующего подтверждения урока.");
                 // Ginger's unchecked words may use Checked:null / StateImage:0.
-                GingerDesktopFilterFlow.RequireDisabledWord(observed, word);
+                GingerDesktopFilterFlow.RequireWordState(observed, word, !decision.Enabled);
 
                 var fresh = await refresh(observed, token);
                 token.ThrowIfCancellationRequested();
                 RequireUnchangedSnapshot(observed, fresh);
-                GingerDesktopFilterFlow.RequireDisabledWord(fresh, word);
-                report?.Invoke("Qwen выбрала «" + word + "»: " + decision.Reason);
+                GingerDesktopFilterFlow.RequireWordState(fresh, word, !decision.Enabled);
+                report?.Invoke((decision.Enabled ? "Qwen выбрала «" : "По уроку снимаю фильтр «") + word + "»: " + decision.Reason);
                 token.ThrowIfCancellationRequested();
                 // The model's chat/lesson authorization may expire during a slow
                 // fresh read or a UI callback. Validate it immediately before input.
@@ -93,14 +113,14 @@ internal sealed class GingerReasonedFilterFlow
 
                 state.Attempts++;
                 state.AttemptedWords.Add(word);
-                var after = await apply(fresh, word, token);
+                var after = await apply(fresh, word, decision.Enabled, token);
                 token.ThrowIfCancellationRequested();
                 ArgumentNullException.ThrowIfNull(after);
                 fresh.RequireSameSource(after);
-                GingerDesktopFilterFlow.RequireFilterTransition(fresh, after, word);
-                state.Effects.Add(new(word, fresh.CandidateCount, after.CandidateCount));
+                GingerDesktopFilterFlow.RequireFilterTransition(fresh, after, word, decision.Enabled);
+                state.Effects.Add(new(word, fresh.CandidateCount, after.CandidateCount, decision.Enabled));
                 observed = after;
-                if (!after.NeedsFilters && after.CandidateCount == 0)
+                if (!allowRemoval && !after.NeedsFilters && after.CandidateCount == 0)
                 {
                     state.TerminalEmpty = true;
                     return after;
@@ -113,6 +133,7 @@ internal sealed class GingerReasonedFilterFlow
     private static void RequireDecision(GingerSearchWordDecision? decision)
     {
         if (decision is null || string.IsNullOrWhiteSpace(decision.Reason) || decision.Reason.Length > 600 ||
+            (decision.Word is null && !decision.Enabled) ||
             (decision.Word is not null && (string.IsNullOrWhiteSpace(decision.Word) || decision.Word.Length > 512)))
             throw new InvalidDataException("Qwen вернула непроверяемое решение о фильтре. Действие не отправлено.");
     }
@@ -128,7 +149,7 @@ internal sealed class GingerReasonedFilterFlow
     }
 
     private static InvalidDataException Manual(string reason) => new(reason +
-        " Сузьте поиск вручную и повторите разбор этой строки. Строка не отложена, переход к следующей не выполнен.");
+        " Проверьте фильтры вручную и повторите разбор этой строки. Строка не отложена, переход к следующей не выполнен.");
 
     private sealed class RowState
     {

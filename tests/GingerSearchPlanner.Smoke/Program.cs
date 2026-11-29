@@ -495,6 +495,7 @@ internal static class Program
                     }, (before, word, token) => { inputs++; return Task.FromResult(Observation(root, 10, true)); }, CancellationToken.None);
             }, "lesson changed during UI refresh");
             Check(inputs == 1, "Revoked lesson dispatched UI input");
+            await RemovalTests.RunAsync(root);
             Console.WriteLine($"PASS: {_checks} search planner binding/evidence checks");
         }
         finally

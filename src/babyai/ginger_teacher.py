@@ -122,6 +122,15 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
     if (not isinstance(candidates, list) or not 1 <= len(candidates) <= 100
             or any(not isinstance(c, str) or not c.strip() or len(c) > 2000 for c in candidates)):
         raise ValueError("Нужен ограниченный список кандидатов Ginger.")
+    focused = None
+    if "focus_lesson" in payload:
+        from .ginger_source_teacher import validate_source_payload, consult_source
+
+        if recognize or identity_first:
+            raise ValueError("Новое объяснение проверяется отдельно от автоматического выбора пары.")
+        focus_request = validate_source_payload(dict(supplier=supplier, source=source,
+            lesson=lesson, focus_lesson=payload["focus_lesson"]))
+        focused = consult_source(provider, focus_request)
     if recognize:
         return _recognize(provider, supplier, source, candidates)
     if identity_first:
@@ -191,4 +200,8 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
             result['candidate'] = None
             result['explanation'] = ('Нужна ручная проверка. Предложение «' + candidate +
                 '» не прошло отдельную проверку применения уроков: ' + '; '.join(unresolved) + '.')
+    if focused is not None:
+        # A comparison of all prior lessons must not replace the user's new
+        # explanation with an old summary. Candidate gates remain unchanged.
+        result['understanding'] = focused['understanding']
     return result

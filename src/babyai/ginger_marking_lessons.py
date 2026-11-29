@@ -1,6 +1,6 @@
 """Read grounded marking definitions from lessons alone; never approve a product."""
 import json
-import re
+from .ginger_lesson_citations import extract_grounded_rules
 
 
 _VALUES = {
@@ -41,7 +41,7 @@ def _invalid_constant(_value):
     raise ValueError('Модель вернула недопустимое значение определения из урока.')
 
 
-def _parse(raw, lesson):
+def _parse_rules(raw):
     if not isinstance(raw, str) or len(raw) > 16000:
         raise ValueError('Некорректный ответ извлечения определений из урока.')
     try:
@@ -63,18 +63,7 @@ def _parse(raw, lesson):
         if (not isinstance(marking, str) or not marking.strip() or len(marking) > 200
                 or not isinstance(quote, str) or not quote.strip() or len(quote) > 1000):
             raise ValueError('Некорректная метка или цитата определения из урока.')
-        marking_pattern = re.compile(r'(?<!\w)' + re.escape(marking) + r'(?!\w)')
-        if not marking_pattern.search(quote):
-            raise ValueError('Цитата не содержит точную метку на границах слова.')
-        # Check boundaries in the original lesson too: a clipped quote must not
-        # turn a fragment of a longer code into a separate marking.
-        marking_spans = [match.span() for match in marking_pattern.finditer(lesson)]
-        if not any(start >= match.start() and end <= match.end()
-                   for match in re.finditer(re.escape(quote), lesson)
-                   for start, end in marking_spans):
-            raise ValueError('Определение не подтверждено дословной цитатой из урока.')
-
-    return dict(rules=result['rules'], can_match=False)
+    return result['rules']
 
 
 def review_marking_lessons(provider, lesson):
@@ -88,6 +77,10 @@ def review_marking_lessons(provider, lesson):
     from .resident_native_brain import ResidentNativeBrainProvider
 
     prompt = _PROMPT + '\n' + json.dumps(dict(lesson=lesson), ensure_ascii=False)
-    raw = (provider.generate_stream(prompt, None, max_tokens=768).text
-           if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
-    return _parse(raw, lesson)
+    def generate(text):
+        return (provider.generate_stream(text, None, max_tokens=768).text
+                if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(text))
+    raw = generate(prompt)
+    rules = extract_grounded_rules(raw, lesson, parse_rules=_parse_rules,
+                                  generate_correction=generate, term_field='marking')
+    return dict(rules=rules, can_match=False)
