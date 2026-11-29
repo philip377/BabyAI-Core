@@ -3,6 +3,7 @@ import json
 import re
 
 from .ginger_search_attributes import attribute_spans, literal_attribute, volume_amount_spans
+from .ginger_lesson_citations import extract_grounded_rules
 
 
 _REQUEST_FIELDS = {"request_id", "supplier", "source", "lesson", "words", "candidate_count", "history"}
@@ -109,7 +110,10 @@ def validate_search_payload(payload):
     if not isinstance(history, list) or len(history) > 4:
         raise ValueError("История поиска должна содержать не более четырёх шагов.")
     for row in history:
-        _fields(row, _HISTORY_FIELDS)
+        if not isinstance(row, dict) or set(row) not in (_HISTORY_FIELDS, _HISTORY_FIELDS | {"enabled"}):
+            raise ValueError("Неполные или лишние поля истории поиска.")
+        if "enabled" in row and type(row["enabled"]) is not bool:
+            raise ValueError("Некорректное направление шага поиска.")
         _text(row["word"], 512)
         _count(row["before_count"])
         _count(row["after_count"])
@@ -148,12 +152,7 @@ def _label(value):
     return value if len(value) <= 100 else value[:100] + "…"
 
 
-def _lesson_definitions(provider, lesson):
-    # No inference can manufacture a lesson where none was supplied.
-    if not lesson.strip():
-        return []
-    raw = _generate(provider, _LESSON_INSTRUCTION + "\n" +
-                    json.dumps(dict(lesson=lesson), ensure_ascii=False), 768)
+def _parse_lesson_rules(raw):
     if not isinstance(raw, str) or len(raw) > 16_000:
         raise ValueError("Некорректный размер ответа об определениях слов.")
     result = load_search_json(raw)
@@ -166,9 +165,18 @@ def _lesson_definitions(provider, lesson):
         _text(rule["term"], 200)
         _text(rule["quote"], 1000)
         _role(rule["role"])
-        if not _quoted_term(rule["term"], rule["quote"], lesson):
-            raise ValueError("Определение слова не подтверждено дословной цитатой урока.")
     return rules
+
+
+def _lesson_definitions(provider, lesson):
+    # No inference can manufacture a lesson where none was supplied.
+    if not lesson.strip():
+        return []
+    raw = _generate(provider, _LESSON_INSTRUCTION + "\n" +
+                    json.dumps(dict(lesson=lesson), ensure_ascii=False), 768)
+    return extract_grounded_rules(raw, lesson, parse_rules=_parse_lesson_rules,
+                                  generate_correction=lambda prompt: _generate(provider, prompt, 768),
+                                  term_field="term")
 
 
 def _lesson_conflict(definitions, source):
@@ -235,24 +243,68 @@ def _word_veto(proposal, definitions, source):
     return _fragment_veto(word, definitions, source) if role in _IDENTITY_ROLES else None
 
 
+def _removal_role(word, definitions, source, lesson):
+    """Only a cited gender/service definition covering every source occurrence.
+
+    This broadens an empty search; it does not waive any product comparison.
+    Never infer an optional label from its spelling or from an uncited role.
+    """
+    spans = _source_spans(word, source)
+    if not spans or _literal_attribute(word):
+        return None
+    applicable = []
+    for rule in definitions:
+        term_spans = _source_spans(rule["term"], source)
+        if any(max(a, c) < min(b, d) for a, b in spans for c, d in term_spans):
+            if (rule["role"] not in {"gender", "service"}
+                    or not _quoted_term(rule["term"], rule["quote"], lesson)):
+                return None
+            applicable.append((rule, term_spans))
+    roles = {rule["role"] for rule, _ in applicable}
+    if len(roles) != 1 or any(not any(c <= a and b <= d for _, terms in applicable for c, d in terms)
+                              for a, b in spans):
+        return None
+    return next(iter(roles))
+
+
 def consult_search_word(provider, payload):
     """Interpret words with cited lessons, then veto unsafe proposals.
 
     Citation checks prove text provenance, not semantic truth or exhaustive
-    extraction. There is no fallback word, model retry, matching or UI authority.
+    extraction. There is no fallback word, word-choice retry, matching or UI authority.
     """
     request = validate_search_payload(payload)
     definitions = _lesson_definitions(provider, request["lesson"])
     evidence = dict(version=2, definitions=definitions, proposal=None, source_evidence=None, blocked_reason=None)
 
-    def response(word, reason):
-        return dict(mode="search_word", request_id=request["request_id"], word=word,
-                    reason=reason, can_match=False, search_evidence=evidence)
+    def response(word, reason, *, enabled=True):
+        result = dict(mode="search_word", request_id=request["request_id"], word=word,
+                      reason=reason, can_match=False, search_evidence=evidence)
+        if not enabled:
+            result["enabled"] = False
+        return result
 
     conflict = _lesson_conflict(definitions, request["source"])
     if conflict:
         evidence["blocked_reason"] = conflict
         return response(None, conflict)
+    if request["candidate_count"] == 0:
+        for row in request["words"]:
+            word = row["word"]
+            if (row["checked"] is not True
+                    or sum(item["word"] == word for item in request["words"]) != 1
+                    or any(item["word"] == word for item in request["history"])):
+                continue
+            role = _removal_role(word, definitions, request["source"], request["lesson"])
+            if role is None:
+                continue
+            start, end = _source_spans(word, request["source"])[0]
+            reason = ("Расширяю пустой поиск: предлагаю снять фильтр «" + _label(word) +
+                      "». Его роль по цитате урока: " + _ROLE_LABELS[role] +
+                      ". Результат ещё не проверен; свойства товара будут сравниваться отдельно.")
+            evidence["proposal"] = dict(request_id=request["request_id"], word=word, role=role, reason=reason)
+            evidence["source_evidence"] = dict(origin="observed_source", derived_by="host", quote=request["source"][start:end])
+            return response(word, reason, enabled=False)
     eligible, attribute_roles, fragment_reason = [], {}, None
     for row in request["words"]:
         word = row["word"]

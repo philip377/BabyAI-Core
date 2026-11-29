@@ -189,6 +189,14 @@ def serve(
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
             except (json.JSONDecodeError, DesktopCommandError, ValueError) as exc:
+                if command in {"ginger.search.word.preview", "ginger.teach.preview"}:
+                    from .ginger_lesson_citations import LessonCitationError
+                    if isinstance(exc, LessonCitationError):
+                        # Opt-in local diagnostics only. Preserve the bounded
+                        # failed definitions so a later investigation need not
+                        # guess which quote failed; never put them in chat.
+                        trace("ginger.lesson.citation.failure", request_id=request_id,
+                              command=command, evidence=json.dumps(exc.diagnostic, ensure_ascii=True))
                 trace(
                     "worker.command.error",
                     request_id=request_id,

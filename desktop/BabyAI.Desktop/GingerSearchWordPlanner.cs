@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace BabyAI.Desktop;
 
@@ -31,7 +32,7 @@ internal sealed class GingerSearchWordPlanner(
             lesson = GingerLearning.ComposeLanguageLessons(lessons), words,
             candidate_count = observed.CandidateCount,
             history = history.Select(effect => new {
-                word = effect.Word, before_count = effect.BeforeCount, after_count = effect.AfterCount
+                word = effect.Word, before_count = effect.BeforeCount, after_count = effect.AfterCount, enabled = effect.Enabled
             }).ToArray()
         });
         // The worker independently checks the complete input size before inference.
@@ -46,7 +47,7 @@ internal sealed class GingerSearchWordPlanner(
                 throw new InvalidDataException("Уроки поставщика изменились во время выбора звёздочки. Ответ Qwen не применяется.");
         }
         await RequireCurrent(token);
-        var decision = ReadDecision(result, requestId, observed, history);
+        var decision = ReadDecision(result, requestId, observed, history, request.GetProperty("lesson").GetString()!);
         SaveEvidence(observed.Directory, JsonSerializer.SerializeToElement(new {
             chat_id = chatId, run_id = runId, observation_directory = observed.Directory,
             recorded_at = DateTimeOffset.UtcNow, lessons, request, result
@@ -56,7 +57,7 @@ internal sealed class GingerSearchWordPlanner(
     }
 
     private static GingerSearchWordDecision ReadDecision(JsonElement result, string requestId,
-        GingerDesktopObservation observed, IReadOnlyList<GingerSearchFilterEffect> history)
+        GingerDesktopObservation observed, IReadOnlyList<GingerSearchFilterEffect> history, string lesson)
     {
         GingerDesktopObservation.Object(result);
         var required = new HashSet<string>(StringComparer.Ordinal) {
@@ -68,6 +69,10 @@ internal sealed class GingerSearchWordPlanner(
             {
                 if (!field.Value.TryGetInt64(out var id) || id < 0) throw Invalid();
             }
+            else if (field.Name == "enabled")
+            {
+                if (field.Value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw Invalid();
+            }
             else if (!required.Remove(field.Name)) throw Invalid();
         }
         if (required.Count != 0 || result.GetProperty("ok").ValueKind != JsonValueKind.True ||
@@ -77,16 +82,18 @@ internal sealed class GingerSearchWordPlanner(
             GingerDesktopObservation.Text(result, "request_id", 32) != requestId) throw Invalid();
         var reason = GingerDesktopObservation.Text(result, "reason", 600);
         var word = NullableText(result, "word", 512);
-        RequireEvidence(result.GetProperty("search_evidence"), requestId, word, reason, observed.Title);
+        var enabled = !result.TryGetProperty("enabled", out var direction) || direction.GetBoolean();
+        if (!enabled && (word is null || observed.NeedsFilters || observed.CandidateCount != 0)) throw Invalid();
+        RequireEvidence(result.GetProperty("search_evidence"), requestId, word, reason, observed.Title, enabled, lesson);
         if (word is null) return new(null, reason);
-        GingerDesktopFilterFlow.RequireDisabledWord(observed, word);
+        GingerDesktopFilterFlow.RequireWordState(observed, word, !enabled);
         if (history.Any(effect => effect.Word == word)) throw Invalid();
-        return new(word, reason);
+        return new(word, reason, Enabled: enabled);
     }
 
     // The host's literal citation is separate from the model's role estimate and
     // raw explanation. Neither a citation nor a veto grants action authority.
-    private static void RequireEvidence(JsonElement evidence, string requestId, string? word, string reason, string source)
+    private static void RequireEvidence(JsonElement evidence, string requestId, string? word, string reason, string source, bool enabled, string lesson)
     {
         RequireFields(evidence, "version", "definitions", "proposal", "source_evidence", "blocked_reason");
         var version = GingerDesktopObservation.Field(evidence, "version", JsonValueKind.Number);
@@ -138,8 +145,42 @@ internal sealed class GingerSearchWordPlanner(
         // The Python host validates the full single-bottle volume and canonical
         // concentration. This boundary confirms the interpretation's cited source
         // and host provenance; it does not repeat the parser or authorize matching.
-        if (word is null || word != proposedWord ||
-            proposedRole is not ("brand" or "name" or "variant" or "volume" or "concentration")) throw Invalid();
+        if (word is null || word != proposedWord) throw Invalid();
+        if (enabled)
+        {
+            if (proposedRole is not ("brand" or "name" or "variant" or "volume" or "concentration")) throw Invalid();
+        }
+        else RequireRemovalDefinitions(definitions, word, proposedRole, source, lesson, sourceEvidence.GetProperty("quote").GetString()!);
+    }
+
+    // Removing a star only broadens a fully read empty search. Every occurrence
+    // must be covered by literal lesson evidence for the same gender/service role;
+    // a label inside a fragrance/version phrase cannot inherit another occurrence's role.
+    private static void RequireRemovalDefinitions(JsonElement definitions, string word, string role, string source, string lesson, string sourceQuote)
+    {
+        if (role is not ("gender" or "service")) throw Invalid();
+        static Match[] Spans(string term, string text, bool ignoreCase = true) => Regex.Matches(text,
+            @"(?<!\w)" + Regex.Escape(term) + @"(?!\w)", RegexOptions.CultureInvariant |
+            (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None)).Cast<Match>().ToArray();
+        var occurrences = Spans(word, source);
+        if (occurrences.Length == 0 || !occurrences.Any(span => span.Value == sourceQuote)) throw Invalid();
+        var covered = new bool[occurrences.Length];
+        foreach (var definition in definitions.EnumerateArray())
+        {
+            var term = definition.GetProperty("term").GetString()!;
+            var terms = Spans(term, source);
+            if (!terms.Any(termSpan => occurrences.Any(span =>
+                Math.Max(termSpan.Index, span.Index) < Math.Min(termSpan.Index + termSpan.Length, span.Index + span.Length)))) continue;
+            var quote = definition.GetProperty("quote").GetString()!;
+            if (definition.GetProperty("role").GetString() != role ||
+                !Regex.Matches(lesson, Regex.Escape(quote), RegexOptions.CultureInvariant).Cast<Match>().Any(citation =>
+                    Spans(term, lesson, false).Any(span => span.Index >= citation.Index &&
+                        span.Index + span.Length <= citation.Index + citation.Length))) throw Invalid();
+            for (var index = 0; index < occurrences.Length; index++)
+                covered[index] |= terms.Any(termSpan => termSpan.Index <= occurrences[index].Index &&
+                    occurrences[index].Index + occurrences[index].Length <= termSpan.Index + termSpan.Length);
+        }
+        if (covered.Any(value => !value)) throw Invalid();
     }
 
     private static void RequireFields(JsonElement value, params string[] names)

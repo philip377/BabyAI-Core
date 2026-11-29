@@ -42,7 +42,12 @@ class ScriptedProvider:
                 fragrance = title.split('Mont Blanc ', 1)[1].split(' edp ', 1)[0]
             stage = 'identity-extract'
             reply = dict(brand='Mont Blanc', fragrance=fragrance)
-        elif set(data) == {'source', 'candidate'}:
+        elif set(data) == {'source', 'candidate', 'source_title', 'candidate_title'}:
+            assert data['source_title'] == self.request['source']
+            assert data['candidate_title'] in self.request['candidates']
+            assert data['source'] == dict(brand='Mont Blanc', fragrance='Explorer')
+            assert data['candidate'] == dict(brand='Mont Blanc', fragrance=(
+                data['candidate_title'].split('Mont Blanc ', 1)[1].split(' edp ', 1)[0]))
             stage = 'identity-compare'
             fragrance = data['candidate']['fragrance']
             reply = dict(identity=self.identities.get(fragrance, 'match' if fragrance == 'EXPLORER' else 'conflict'),

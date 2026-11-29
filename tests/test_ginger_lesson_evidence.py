@@ -245,7 +245,8 @@ def test_native_grounded_fragrance_check_has_bounded_extra_calls_and_blocks_flan
             reply = dict(brand="Acme", fragrance="BLOOM NIGHT" if data["title"] == candidate else "Bloom")
         else:
             assert data == dict(source=dict(brand="Acme", fragrance="Bloom"),
-                                candidate=dict(brand="Acme", fragrance="BLOOM NIGHT"))
+                                candidate=dict(brand="Acme", fragrance="BLOOM NIGHT"),
+                                source_title=SOURCE, candidate_title=candidate)
             reply = dict(identity="conflict", reason="Дополнительное слово обозначает другой аромат.")
         return ResidentNativeStreamResult(text=json.dumps(reply), generated_tokens=20,
                                           output_bytes=100, stop_reason="eog")

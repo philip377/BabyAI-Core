@@ -132,11 +132,13 @@ def test_empty_lesson_does_not_extract_and_model_refusal_is_not_reported_as_veri
     [dict(term="Quiet", role="name", quote="Quiet — название.", action="click")],
     [dict(term="Quiet", role="name", quote="Quiet — название.")] * 25])
 def test_bad_lesson_evidence_never_reaches_choice(raw_rules):
-    model = Script(dict(rules=raw_rules))
+    model = Script(dict(rules=raw_rules), dict(rules=raw_rules))
     # The clipped 'Quiet' quote inside Quietly must not create a whole-word term.
     with pytest.raises(ValueError):
         consult_search_word(model, REQUEST | dict(lesson="Quietly. River — название."))
-    assert len(model.calls) == 1
+    assert 1 <= len(model.calls) <= 2
+    assert all(set(call) == {"lesson"} or set(call) == {"lesson", "rules", "failures"}
+               for call in model.calls)  # A citation correction never becomes word choice.
 
 
 @pytest.mark.parametrize("change", [dict(source_quote="made up"), dict(source_quote="River"),

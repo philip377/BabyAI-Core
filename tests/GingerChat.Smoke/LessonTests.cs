@@ -53,9 +53,43 @@ internal static class LessonTests
             await TestSourceOnlyPublication(Path.Combine(directory, "source-publication"));
             await TestSourceOnlyResponses(Path.Combine(directory, "source-responses"));
             await TestSourceOnlyInterruptions(Path.Combine(directory, "source-interruptions"));
+            await TestFocusedPreview(Path.Combine(directory, "focused"));
         }
         finally { Directory.Delete(directory, true); }
         Console.WriteLine("Ginger chat lessons: independent lessons, source-only frozen examples/strict results, scoped publication/revocation, stale bundles, cancellation and atomic publication passed.");
+    }
+
+    private static async Task TestFocusedPreview(string directory)
+    {
+        var learning = new GingerLearning(directory);
+        await Add(learning, "Earlier lesson about gender and concentration");
+        const string text = "POUR FEMME means the same as (L), and may be omitted.";
+        var review = Review(learning);
+        var calls = 0;
+        Task<JsonElement> Focused(string supplier, string source, string combined, string focus,
+            IEnumerable<string> candidates, CancellationToken token)
+        {
+            calls++;
+            Check(combined.Contains("Earlier lesson") && combined.Contains(text), "Focus lost earlier lesson context");
+            Check(focus == text && candidates.SequenceEqual(Item.Candidates), "New text was not isolated from earlier lessons");
+            return Task.FromResult(Result());
+        }
+        var report = await review.PreviewAsync("chat-1", text,
+            (_, _, _, _, _) => throw new Exception("Legacy preview must not replace focused preview"), default, Focused);
+        Check(calls == 1 && report.GetProperty("request").GetProperty("focus_lesson").GetString() == text,
+            "Focused request evidence omitted new explanation");
+        Check(review.CanSave && learning.ReadLanguageLessons("Supplier").Count == 1, "Preview published a lesson");
+        var sourceReview = SourceReview(learning);
+        await sourceReview.PreviewAsync("chat-1", text,
+            (_, _, _, _, _) => throw new Exception("Source review must use focused transport"), default,
+            (supplier, source, combined, focus, candidates, token) => {
+                Check(focus == text && combined.Contains("Earlier lesson") && !candidates.Any(),
+                    "Focused source review lost context or invented candidates");
+                return Task.FromResult(SourceResult());
+            });
+        Check(sourceReview.CanSave, "Source-only focused draft was not reviewable");
+        review.Save("chat-1", text);
+        Check(learning.ReadLanguageLessons("Supplier").Count == 2, "Focused lesson did not persist independently");
     }
 
     private static async Task TestReviewAndPublication(string directory)

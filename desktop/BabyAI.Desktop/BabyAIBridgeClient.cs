@@ -170,6 +170,27 @@ public sealed class BabyAIBridgeClient : IDisposable
         return document.RootElement.Clone();
     }
 
+    public async Task<JsonElement> PreviewFocusedGingerSourceLessonAsync(string supplier, string source,
+        string lesson, string focusLesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        if (candidates.Any())
+            throw new InvalidDataException("Разбор сохранённого названия не принимает кандидатов.");
+        var json = await ExecuteAsync("ginger.teach.source.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, focus_lesson = focusLesson }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> PreviewFocusedGingerLessonAsync(string supplier, string source,
+        string lesson, string focusLesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync("ginger.teach.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, focus_lesson = focusLesson, candidates }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     public Task ApproveLessonAsync() => ExecuteAsync("lesson.approve", "{}");
 
     public async Task<string> RateGingerAnswerAsync(JsonElement report, int points, string feedback) =>
