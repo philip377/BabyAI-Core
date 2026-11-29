@@ -6,6 +6,7 @@ on:
     paths:
       - ".github/workflows/windows-release.yml"
       - "scripts/windows/*release*.ps1"
+      - "scripts/windows/ginger-*.ps1"
       - "scripts/windows/build-single-exe-installer.ps1"
       - "installer/**"
       - "desktop/**"
@@ -20,6 +21,7 @@ on:
     paths:
       - ".github/workflows/windows-release.yml"
       - "scripts/windows/*release*.ps1"
+      - "scripts/windows/ginger-*.ps1"
       - "scripts/windows/build-single-exe-installer.ps1"
       - "installer/**"
       - "desktop/**"

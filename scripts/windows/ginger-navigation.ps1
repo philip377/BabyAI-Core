@@ -1078,17 +1078,37 @@ public static class GingerMenuAccess {
         var expected=System.Text.RegularExpressions.Regex.Matches(source.ToLowerInvariant(),pattern);
         var actual=System.Text.RegularExpressions.Regex.Matches(String.Join(" ",words).ToLowerInvariant(),pattern);
         List<string> collapsed=new List<string>();
+        List<string> collapsedPeriods=new List<string>();
         HashSet<string> seenLetters=new HashSet<string>();
-        foreach(System.Text.RegularExpressions.Match token in expected) {
-            bool letters=System.Text.RegularExpressions.Regex.IsMatch(token.Value,@"^\p{L}+$");
-            if(!letters || seenLetters.Add(token.Value))collapsed.Add(token.Value);
+        bool seenNonNumericPeriod=false;
+        for(int i=0;i<expected.Count;i++) {
+            string token=expected[i].Value;
+            bool letters=System.Text.RegularExpressions.Regex.IsMatch(token,@"^\p{L}+$");
+            if(letters && !seenLetters.Add(token))continue;
+            collapsed.Add(token);
+            // Ginger's word panel can list a repeated abbreviation period once:
+            // Giv.Songe ... (L) ... L.E. -> Giv . Songe ... ( L ) ... E.
+            // Keep the first period and its position. A period beside any numeric
+            // token (including .5, 5. and No.5) is never removed. Other punctuation,
+            // quantities and the original full source remain unchanged.
+            bool nonNumericPeriod=token=="." &&
+                (i==0 || !System.Text.RegularExpressions.Regex.IsMatch(expected[i-1].Value,@"^\p{N}+$")) &&
+                (i+1==expected.Count || !System.Text.RegularExpressions.Regex.IsMatch(expected[i+1].Value,@"^\p{N}+$"));
+            if(!nonNumericPeriod || !seenNonNumericPeriod)collapsedPeriods.Add(token);
+            if(nonNumericPeriod)seenNonNumericPeriod=true;
         }
         bool exact=expected.Count==actual.Count;
         if(exact)for(int i=0;i<expected.Count;i++)if(expected[i].Value!=actual[i].Value){exact=false;break;}
         if(exact)return true;
-        if(collapsed.Count!=actual.Count)return false;
-        for(int i=0;i<actual.Count;i++)if(collapsed[i]!=actual[i].Value)return false;
-        return true;
+        // Preserve both existing exact and letters-only forms. This is lexical
+        // panel/source evidence, not product identity or permission to match.
+        foreach(List<string> form in new[] {collapsed,collapsedPeriods}) {
+            if(form.Count!=actual.Count)continue;
+            bool same=true;
+            for(int i=0;i<actual.Count;i++)if(form[i]!=actual[i].Value){same=false;break;}
+            if(same)return true;
+        }
+        return false;
     }
     private static bool SearchWordState(GingerCatalogueCandidate row,bool enabled) {
         if(enabled)return row.StateImage==2 && row.Checked==true;
