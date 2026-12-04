@@ -103,6 +103,9 @@ if($fragmentText -match 'Get-Process|Add-Type|ActivateForRead|Start-Process|Invo
  throw 'Production test fragment unexpectedly includes process or desktop setup'
 }
 $fragment=[scriptblock]::Create($fragmentText)
+$ast=[Management.Automation.Language.Parser]::ParseInput($source,[ref]$null,[ref]$null)
+$preparation=$ast.Find({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-PreparationDocument'},$true)
+. ([scriptblock]::Create($preparation.Extent.Text))
 $temporaryRoot=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
 $fixtureRoot=Join-Path $temporaryRoot ('babyai-ginger-prepare-'+[Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
@@ -117,6 +120,9 @@ function Invoke-PrepareFixture {
   [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='',
   [string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false)
  [GingerMenuAccess]::Reset()
+ $openingSelectedPrice=$false
+ $AllowSelectedPrice=$false
+ $RecentDocumentFile=$null
  [GingerMenuAccess]::ConflictRead=$ConflictRead
  [GingerMenuAccess]::SelectionConflictRead=$SelectionConflictRead
  [GingerMenuAccess]::ChangeDocument=$ChangeDocument

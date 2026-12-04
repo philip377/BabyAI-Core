@@ -79,7 +79,7 @@ internal sealed class GingerDesktopSession : IDisposable
         {
             if (previous is not null || position.HasValue || word is not null)
                 throw new InvalidOperationException("Подготовка экрана не совмещается с изменением строки или фильтра.");
-            args.AddRange(["-Operation", "Prepare", "-ConfirmNavigation"]);
+            args.AddRange(["-Operation", "Prepare", "-ConfirmNavigation", "-AllowSelectedPrice"]);
             Record("Проверяю открытый прайс, выбираю вкладку «Сопоставление — новые», затем подготавливаю панель кандидатов.");
         }
         if (previous is not null)

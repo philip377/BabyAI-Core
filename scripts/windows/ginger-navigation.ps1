@@ -1310,6 +1310,27 @@ public static class GingerMenuAccess {
 }
 '@
 
+function Open-GingerPriceList($window,$processId,$actions) {
+    if ([GingerMenuAccess]::PricesVisible($window,$processId)) { return }
+
+    [GingerMenuAccess]::Invoke($window, $processId, 'журналы')
+    $actions.Add('Журналы')
+    # Re-resolve the leaf from a fresh tree. Never reuse a cached element index.
+    [GingerMenuAccess]::Invoke($window, $processId, 'журналы/текущие прайс-листы')
+    $actions.Add('Текущие прайс-листы')
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $visible=$false
+        try { $visible=[GingerMenuAccess]::PricesVisible($window, $processId) }
+        catch {
+            if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
+            # Only observe the loading window; never repeat the menu action.
+        }
+        if($visible){break}
+        if ($deadline.Elapsed.TotalSeconds -ge 30) { throw 'Price table not verified after navigation; do not retry automatically' }
+        Start-Sleep -Milliseconds 200
+    } while($true)
+}
 $processes = @(Get-Process -Name Ginger4 -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
 if ($processes.Count -ne 1) { throw 'Exactly one visible Ginger4 process is required' }
 $target = $processes[0]
@@ -1372,25 +1393,7 @@ if ($Mode -eq 'OpenMatching') {
     $matchingStatus = $matchingView.Status
 }
 if ($Mode -eq 'OpenPrices' -and -not $ConfirmNavigation) { throw 'Navigation confirmation required' }
-if ($Mode -eq 'OpenPrices' -and -not [GingerMenuAccess]::PricesVisible($window, $processId)) {
-    [GingerMenuAccess]::Invoke($window, $processId, 'журналы')
-    $actions.Add('Журналы')
-    # Re-resolve the leaf from a fresh tree. Never reuse a cached element index.
-    [GingerMenuAccess]::Invoke($window, $processId, 'журналы/текущие прайс-листы')
-    $actions.Add('Текущие прайс-листы')
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $visible=$false
-        try { $visible=[GingerMenuAccess]::PricesVisible($window, $processId) }
-        catch {
-            if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
-            # Only observe the loading window; never repeat the menu action.
-        }
-        if($visible){break}
-        if ($deadline.Elapsed.TotalSeconds -ge 30) { throw 'Price table not verified after navigation; do not retry automatically' }
-        Start-Sleep -Milliseconds 200
-    } while($true)
-}
+if ($Mode -eq 'OpenPrices') { Open-GingerPriceList $window $processId $actions }
 if ($Mode -eq 'OpenSelectedPrice') {
     if (-not $ConfirmNavigation) { throw 'Navigation confirmation required' }
     [GingerMenuAccess]::ActivateForRead($window, $processId)

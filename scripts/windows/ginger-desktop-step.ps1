@@ -7,6 +7,8 @@ param(
  [int]$Position=0,
  [string]$Word,
  [switch]$Enabled,
+ [string]$RecentDocumentFile,
+ [switch]$AllowSelectedPrice,
  [switch]$ConfirmNavigation,
  [switch]$RequireFreshFilterContext
 )
@@ -15,7 +17,7 @@ $ErrorActionPreference='Stop'
 if($RequireFreshFilterContext -and $Operation -ne 'Filter'){throw 'Fresh filter context is only valid for Filter'}
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-navigation.ps1'))
-& ([scriptblock]::Create($source.Substring(0,$source.IndexOf('$processes = @('))))
+$openPriceList = & ([scriptblock]::Create($source.Substring(0,$source.IndexOf('$processes = @(')) + "`n" + '${function:Open-GingerPriceList}'))
 $p=@(Get-Process Ginger4 -ErrorAction Stop | Where-Object MainWindowHandle -ne 0)
 if($p.Count -ne 1 -or [IO.Path]::GetFileName($p[0].Path) -ine 'Ginger4.exe'){throw 'Exactly one Ginger process required'}
 $window=$p[0].MainWindowHandle
@@ -46,14 +48,74 @@ function Invoke-NewMatchingTab($Document) {
  }
  $tab | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'matching-tab-result.json') -Encoding UTF8
 }
+function Get-PreparationDocument($window,$ownerId,[bool]$AllowSelectedPrice,[ref]$opening,$recent=$null) {
+  try { $document=[GingerMenuAccess]::ReadDocumentIdentity($window,$ownerId) }
+  catch {
+   if(-not $AllowSelectedPrice -or $_.Exception.GetBaseException().Message -cne 'Document identity unavailable'){throw}
+   $restoringFromMenu = -not [GingerMenuAccess]::PricesVisible($window,$ownerId)
+   if($restoringFromMenu){
+    if($null -ne $recent -and ($recent.Process -ne $ownerId -or
+       [string]::IsNullOrWhiteSpace($recent.Document) -or [string]::IsNullOrWhiteSpace($recent.Supplier))){
+     throw 'Select the intended price in the current Ginger process'
+    }
+    $opening.Value=$true
+    & $openPriceList $window $ownerId ([Collections.Generic.List[string]]::new())
+   }
+   $prices=[GingerMenuAccess]::ReadPrices($window,$ownerId)
+   $selected=@($prices.Rows | Where-Object Selected)
+   # No previous document: follow the user's included-price queue in visible order.
+   # A single explicitly focused supplier remains the preferred target.
+   if($null -eq $recent -and ($selected.Count -eq 0 -or
+      ($selected.Count -eq 1 -and -not $selected[0].SupplierFocused))){
+    $included=@($prices.Rows | Where-Object Included)
+    if($included.Count -eq 0){throw 'No included supplier price available'}
+    $target=$included[0]
+    if([string]::IsNullOrWhiteSpace($target.Number) -or [string]::IsNullOrWhiteSpace($target.Supplier) -or
+       @($prices.Rows | Where-Object Number -ceq $target.Number).Count -ne 1){throw 'Included price identity is ambiguous'}
+    $opening.Value=$true
+    $prices=[GingerMenuAccess]::SelectPrice($window,$ownerId,$prices,$target.Number,$true)
+    $selected=@($prices.Rows | Where-Object Selected)
+    if($selected.Count -ne 1 -or $selected[0].Number -cne $target.Number -or
+       $selected[0].Supplier -cne $target.Supplier){throw 'Included price selection not verified'}
+   }
+   if($null -ne $recent -and ($restoringFromMenu -or $selected.Count -eq 0 -or ($selected.Count -eq 1 -and -not $selected[0].SupplierFocused))){
+    if($recent.Process -ne $ownerId){throw 'Select the intended price in the current Ginger process'}
+    $targets=@($prices.Rows | Where-Object Number -ceq $recent.Document)
+    if($targets.Count -ne 1 -or -not $targets[0].Included -or $targets[0].Supplier -cne $recent.Supplier){throw 'Remembered price is ambiguous or missing'}
+    $opening.Value=$true
+    $prices=[GingerMenuAccess]::SelectPrice($window,$ownerId,$prices,$recent.Document,$true)
+    $selected=@($prices.Rows | Where-Object Selected)
+    if($selected.Count -ne 1 -or $selected[0].Number -cne $recent.Document -or $selected[0].Supplier -cne $recent.Supplier){throw 'Remembered selection not verified'}
+   }
+   if($selected.Count -ne 1 -or -not $selected[0].Included -or -not $selected[0].SupplierFocused -or
+      [string]::IsNullOrWhiteSpace($selected[0].Number) -or [string]::IsNullOrWhiteSpace($selected[0].Supplier) -or
+      @($prices.Rows | Where-Object Number -ceq $selected[0].Number).Count -ne 1){throw 'Select one unambiguous supplier price'}
+   $opening.Value=$true
+   [GingerMenuAccess]::OpenSelectedPrice($window,$ownerId,$prices,$selected[0].Number,$true)
+   $document=$null
+   $wait=[Diagnostics.Stopwatch]::StartNew()
+   do {
+    try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)} catch { }
+    if($null -ne $document){break}
+    Start-Sleep -Milliseconds 200
+   } while($wait.Elapsed.TotalSeconds -lt 10)
+   if($null -eq $document -or $document.Number -cne $selected[0].Number -or $document.Supplier -cne $selected[0].Supplier){
+    throw 'Opened document could not be verified; do not retry'
+   }
+  }
+  return $document
+}
 Write-ReadStage 'activate'
 [GingerMenuAccess]::ActivateForRead($window,$ownerId)
 Write-ReadStage $(if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'})
+$openingSelectedPrice=$false
 # Keep the original read failure before PowerShell formats or wraps stderr.
 if($Operation -eq 'Prepare' -and -not $ConfirmNavigation){throw 'Navigation confirmation required'}
 try {
  if($Operation -eq 'Prepare') {
-  $document=[GingerMenuAccess]::ReadDocumentIdentity($window,$ownerId)
+  $recent=$null
+  if($AllowSelectedPrice -and $RecentDocumentFile){$recent=Get-Content -Raw -Encoding UTF8 -LiteralPath $RecentDocumentFile | ConvertFrom-Json}
+  $document=Get-PreparationDocument $window $ownerId $AllowSelectedPrice ([ref]$openingSelectedPrice) $recent
  } else {
   $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
  }
@@ -62,7 +124,7 @@ try {
  $failureMessage=$initialFailure.Message
  if($failureMessage.Length -gt 8000){$failureMessage=$failureMessage.Substring(0,8000)}
  [pscustomobject]@{stage=$(if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'});operation=$Operation;error_type=$initialFailure.GetType().FullName;
-  message=$failureMessage;navigation_started=$false;time_utc=[DateTime]::UtcNow.ToString('o')} |
+  message=$failureMessage;navigation_started=$openingSelectedPrice;time_utc=[DateTime]::UtcNow.ToString('o')} |
   ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'initial-table-failure.json') -Encoding UTF8
  throw
 }
