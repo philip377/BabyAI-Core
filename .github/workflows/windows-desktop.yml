@@ -72,6 +72,9 @@ jobs:
       - name: Test Ginger driver import preserves explicit confirmation
         shell: powershell
         run: ./tests/ginger-driver-import-smoke.ps1
+      - name: Test shared Ginger price opening without live desktop access
+        shell: powershell
+        run: ./tests/ginger-chat-resume-smoke.ps1
       - name: Test Ginger semantic navigation on an isolated fixture
         shell: powershell
         run: ./tests/ginger-navigation-smoke.ps1
