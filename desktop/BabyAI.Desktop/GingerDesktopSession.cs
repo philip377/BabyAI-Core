@@ -1,0 +1,157 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+namespace BabyAI.Desktop;
+
+internal sealed class GingerDesktopSession : IDisposable
+{
+    private readonly FileStream _lock;
+    public string DirectoryPath { get; }
+    public Action<string>? FilterProgress { get; set; }
+    // Called only after the writer's exact durable result is verified, before the
+    // extra observation. A later read failure must not erase an already written pair.
+    public Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
+    // Limits authorization to send matching input, not the later read-only proof.
+    public DateTimeOffset? MatchInputDeadlineUtc { get; set; }
+    public int? FilterCandidateTarget { get; init; }
+    public Func<GingerDesktopObservation, IReadOnlyList<GingerSearchFilterEffect>, CancellationToken, Task<GingerSearchWordDecision>>? ChooseSearchWord { get; set; }
+    private readonly GingerReasonedFilterFlow _reasonedFilters = new();
+    public GingerDesktopSession()
+    {
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BabyAI");
+        Directory.CreateDirectory(root);
+        _lock = new FileStream(Path.Combine(root, "ginger-desktop.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        DirectoryPath = Path.Combine(root, "ginger-sessions", DateTime.UtcNow.ToString("yyyyMMdd-HHmmss") + "-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(DirectoryPath);
+    }
+    public void Dispose() => _lock.Dispose();
+    public bool HasPriorAttempt(GingerDesktopObservation observation) => GingerClaims.HasReservation(
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BabyAI", "ginger-matching-claims"),
+        observation.Data.GetProperty("process_id").GetInt64(), observation.Source.GetProperty("TableHandle").GetInt64(),
+        observation.Document, observation.Supplier, observation.Position, observation.Title);
+    public void Record(string message) => File.AppendAllText(Path.Combine(DirectoryPath, "journal-ru.txt"), $"[{DateTimeOffset.Now:O}] {message}\n", Encoding.UTF8);
+    private static ProcessStartInfo Command(string script, params string[] args)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Ginger", script);
+        if (!File.Exists(path)) throw new FileNotFoundException("В сборке отсутствует драйвер Ginger.", path);
+        var info = new ProcessStartInfo {
+            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        foreach (var value in new[] { "-NoProfile", "-NonInteractive", "-STA", "-File", path }.Concat(args)) info.ArgumentList.Add(value);
+        return info;
+    }
+    public async Task<GingerDesktopObservation> ObserveAsync(CancellationToken token,
+        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false,
+        bool prepareFiltersOnOverflow = false)
+    {
+        if (ChooseSearchWord is not null)
+        {
+            var observed = await ReadOnceAsync(token, previous, position, word, prepare);
+            token.ThrowIfCancellationRequested();
+            if (!prepareFiltersOnOverflow) observed.RequireComplete();
+            return observed.NeedsFilters ? await PrepareFiltersAsync(observed, token) : observed;
+        }
+        return await GingerDesktopFilterFlow.ObserveAsync(
+            readToken => ReadOnceAsync(readToken, previous, position, word, prepare),
+            PlanFiltersAsync, ReadFilterOnceAsync, token, prepareFiltersOnOverflow, ReportFilter, FilterCandidateTarget);
+    }
+
+    // This is deliberately raw: a filter may still yield an overflow and must not
+    // recursively plan, replay the original Select/Prepare, or repeat that filter.
+    private Task<GingerDesktopObservation> ReadFilterOnceAsync(GingerDesktopObservation previous, string word, CancellationToken token)
+        => ReadOnceAsync(token, previous, word: word);
+
+    private Task<GingerDesktopObservation> ReadReasonedFilterOnceAsync(GingerDesktopObservation previous, string word, bool enabled, CancellationToken token)
+        => ReadOnceAsync(token, previous, word: word, enabled: enabled);
+
+    private async Task<GingerDesktopObservation> ReadOnceAsync(CancellationToken token,
+        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false, bool enabled = true)
+    {
+        token.ThrowIfCancellationRequested();
+        if ((position.HasValue || word is not null) && previous is null || position.HasValue && word is not null)
+            throw new InvalidOperationException("Выбор строки и фильтр требуют отдельного свежего наблюдения.");
+        if (position.HasValue && (position.Value < 1 || position.Value > previous!.Count))
+            throw new InvalidDataException("Неверная позиция строки Ginger.");
+        var folder = Path.Combine(DirectoryPath, Guid.NewGuid().ToString("N"));
+        var args = new List<string> { "-OutputDirectory", folder };
+        if (prepare)
+        {
+            if (previous is not null || position.HasValue || word is not null)
+                throw new InvalidOperationException("Подготовка экрана не совмещается с изменением строки или фильтра.");
+            args.AddRange(["-Operation", "Prepare", "-ConfirmNavigation", "-AllowSelectedPrice"]);
+            Record("Проверяю открытый прайс, выбираю вкладку «Сопоставление — новые», затем подготавливаю панель кандидатов.");
+        }
+        if (previous is not null)
+        {
+            args.AddRange(["-ExpectedDirectory", previous.Directory, "-ConfirmNavigation"]);
+            if (position.HasValue) args.AddRange(["-Operation", "Select", "-Position", position.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)]);
+            else if (word is not null)
+            {
+                args.AddRange(["-Operation", "Filter", "-Word", word]);
+                if (enabled) args.Add("-Enabled");
+                if (ChooseSearchWord is not null) args.Add("-RequireFreshFilterContext");
+            }
+        }
+        // Preparation and the two complete candidate contexts can exceed a minute
+        // on the user's price list. Keep a finite budget and immediate user Stop;
+        // a deadline is a failure, never an instruction to retry navigation.
+        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), TimeSpan.FromSeconds(120), token, DirectoryPath);
+        token.ThrowIfCancellationRequested();
+        using var document = JsonDocument.Parse(json);
+        var observed = new GingerDesktopObservation(folder, document.RootElement);
+        previous?.RequireSameSource(observed, position);
+        Record($"Прочитана строка {observed.Position}/{observed.Count}: {observed.Title}. Кандидатов: {observed.CandidateCount}" +
+            (observed.NeedsFilters ? "; требуется сужение, содержимое кандидатов не прочитано." : "."));
+        return observed;
+    }
+    public Task<GingerDesktopObservation> PrepareFiltersAsync(GingerDesktopObservation observed, CancellationToken token)
+        => ChooseSearchWord is { } choose
+            ? _reasonedFilters.PrepareAsync(observed, choose,
+                (before, refreshToken) => ReadOnceAsync(refreshToken, before), ReadReasonedFilterOnceAsync, token, ReportFilter)
+            : GingerDesktopFilterFlow.PrepareFiltersAsync(observed, PlanFiltersAsync, ReadFilterOnceAsync, token, ReportFilter, FilterCandidateTarget);
+
+    private void ReportFilter(string message)
+    {
+        if (FilterProgress is not null) FilterProgress(message);
+        else Record(message);
+    }
+
+    private async Task<string> PlanFiltersAsync(GingerDesktopObservation observed, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var python = Environment.GetEnvironmentVariable("BABYAI_PYTHON");
+        if (string.IsNullOrWhiteSpace(python)) python = "python";
+        var info = new ProcessStartInfo { FileName = python, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
+        foreach (var arg in new[] { "-X", "utf8", Path.Combine(AppContext.BaseDirectory, "Ginger", "ginger-desktop-plan.py"),
+            Path.Combine(observed.Directory, observed.NeedsFilters ? "filter-context.json" : "search-context.json") }) info.ArgumentList.Add(arg);
+        if (observed.NeedsFilters) info.ArgumentList.Add("--filter-only");
+        return await GingerDiagnostics.RunAsync(info, TimeSpan.FromSeconds(20), token, DirectoryPath);
+    }
+    public async Task<GingerDesktopObservation> MatchAsync(GingerDesktopObservation before, string candidate, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        before.RequireComplete();
+        if (before.Linked || before.Candidates.Count(c => c == candidate) != 1) throw new InvalidDataException("Пара не уникальна или строка уже сопоставлена.");
+        var inputDeadline = MatchInputDeadlineUtc;
+        if (inputDeadline is { } expired && expired <= DateTimeOffset.UtcNow)
+            throw new TimeoutException("Срок разрешения на сопоставление истёк до запуска ввода.");
+        var receipt = Path.Combine(DirectoryPath, "match-" + Guid.NewGuid().ToString("N"));
+        Record($"Подтверждено сопоставление строки {before.Position}: {candidate}. Проверяю синее выделение.");
+        var args = new List<string> { "-ObservationDirectory", before.Directory, "-ReceiptDirectory", receipt,
+            "-CandidateTitle", candidate, "-ConfirmMatch", "-PreInputTimeoutSeconds", "150", "-ReconciliationTimeoutSeconds", "90" };
+        if (inputDeadline is { } deadline)
+            args.AddRange(["-MatchingDeadlineUtc", deadline.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)]);
+        // Expensive fresh guards have their own input deadline. After input, Stop or
+        // batch expiry must not erase a verified result; reconciliation is read-only.
+        // The outer cap also bounds a native read that never returns.
+        var json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", args.ToArray()),
+            TimeSpan.FromSeconds(240), CancellationToken.None, DirectoryPath);
+        using var result = JsonDocument.Parse(json);
+        GingerBatchPermit.RequireWriterReceipt(receipt, result.RootElement, before.Position, candidate);
+        MatchVerified?.Invoke(before, candidate, receipt);
+        Record("Сопоставление подтверждено повторным чтением всей таблицы. Документ не закрывался.");
+        return await ObserveAsync(CancellationToken.None);
+    }
+}
