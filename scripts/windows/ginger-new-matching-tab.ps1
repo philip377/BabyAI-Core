@@ -1,4 +1,4 @@
-﻿# Experimental local visual navigation. No product matching or catalogue writes.
+# Experimental local visual navigation. No product matching or catalogue writes.
 [CmdletBinding()]
 param(
     [switch]$ConfirmNavigation,
@@ -150,7 +150,16 @@ $candidates=@([GingerMenuAccess]::TabCandidates($window,$processId))
 if($candidates.Count -ne 3){throw 'One three-tab group required'}
 $readings=@()
 for($i=0;$i -lt $candidates.Count;$i++) {
-    $frame=Read-TabFrame $candidates[$i] ('before-'+$i)
+    try {
+        $frame=Read-TabFrame $candidates[$i] ('before-'+$i)
+    } catch {
+        if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
+        # A transient timeout during observation precedes any navigation input.
+        Start-Sleep -Milliseconds 400
+        Require-PriceDocument
+        Require-TabGeometry $candidates
+        $frame=Read-TabFrame $candidates[$i] ('before-'+$i)
+    }
     $lines=Invoke-TabOcr $frame.ocr_path
     $texts=@(foreach($line in $lines){if($null -ne $line){$line.text}})
     $label=([GingerMenuAccess]::Normalize(($texts -join ' ')) -replace '\s+',' ').Replace('—','-').Replace('–','-')
