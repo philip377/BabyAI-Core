@@ -1097,6 +1097,20 @@ public static class GingerMenuAccess {
             if(!nonNumericPeriod || !seenNonNumericPeriod)collapsedPeriods.Add(token);
             if(nonNumericPeriod)seenNonNumericPeriod=true;
         }
+        // A trailing parenthesized word may reuse the delimiters of an earlier
+        // parenthesized word. Keep both words, their order and every other token.
+        if(expected.Count>=6 && expected[expected.Count-3].Value=="(" &&
+           expected[expected.Count-1].Value==")" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[expected.Count-2].Value,@"^\p{L}+$") &&
+           actual.Count==expected.Count-2) {
+            bool earlier=false, same=true;
+            for(int i=0;i<expected.Count-3;i++) {
+                if(expected[i].Value!=actual[i].Value)same=false;
+                if(i+2<expected.Count-3 && expected[i].Value=="(" && expected[i+2].Value==")" &&
+                   System.Text.RegularExpressions.Regex.IsMatch(expected[i+1].Value,@"^\p{L}+$"))earlier=true;
+            }
+            if(earlier && same && actual[actual.Count-1].Value==expected[expected.Count-2].Value)return true;
+        }
         bool exact=expected.Count==actual.Count;
         if(exact)for(int i=0;i<expected.Count;i++)if(expected[i].Value!=actual[i].Value){exact=false;break;}
         if(exact)return true;

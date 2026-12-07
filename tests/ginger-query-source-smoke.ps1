@@ -36,6 +36,9 @@ public static class GingerQuerySourceSmoke {
     public static int Run() {
         // All expectations below are literal fixtures, not a duplicate tokenization
         // or normalization implementation. Word boundaries may join punctuation.
+        Yes("Alpha (L) 30 ml EDP (sample)", new[]{"Alpha","(","L",")","30","ml","EDP","sample"}, "repeated delimiters around trailing word");
+        No("Alpha (L) 30 ml EDP (sample)", new[]{"Alpha","(","L",")","30","ml","EDP","tester"}, "different trailing word");
+        No("Alpha 30 ml EDP (sample)", new[]{"Alpha","30","ml","EDP","sample"}, "first delimiters cannot disappear");
         const string source = "Giv.Songe Precieux (L) 50ml edt L.E.";
         Yes(source, new[]{"Giv.Songe", "Precieux", "(L)", "50ml", "edt", "L.E."}, "real exact grouped tokens");
         Yes(source, new[]{"Giv", ".", "Songe", "Precieux", "(", "L", ")", "50", "ml", "edt", "L", ".", "E", "."}, "real exact split tokens");
