@@ -1,4 +1,4 @@
-# Experimental local visual navigation. No product matching or catalogue writes.
+﻿# Experimental local visual navigation. No product matching or catalogue writes.
 [CmdletBinding()]
 param(
     [switch]$ConfirmNavigation,
