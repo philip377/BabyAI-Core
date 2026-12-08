@@ -677,7 +677,10 @@ public sealed partial class MainWindow
         if (result.TryGetProperty("comparisons", out var comparisons))
             foreach (var comparison in comparisons.EnumerateArray())
             {
-                text.AppendLine(comparison.GetProperty("candidate").GetString());
+                var title = comparison.GetProperty("candidate").GetString();
+                if (comparison.TryGetProperty("index", out var index) && index.TryGetInt32(out var position) && position >= 0)
+                    title = $"№{position + 1} {title}";
+                text.AppendLine(title);
                 foreach (var attribute in comparison.GetProperty("attributes").EnumerateObject())
                 {
                     var name = attribute.Name switch { "identity" => "Название", "volume" => "Объём",
