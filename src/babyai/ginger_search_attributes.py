@@ -6,6 +6,7 @@ from .ginger_volume_evidence import _COMPOSITE, _MEASURE, _read
 
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
+_VIAL = re.compile(r"(?<!\w)(?:пробирка|vial)(?!\w)", re.IGNORECASE)
 _METADATA_PREFIX = re.compile(
     r"(?<!\w)(?:sku|арт\.?|артикул|код|code|no\.?|№)\s*[:#№=]?\s*[([]?\s*$",
     re.IGNORECASE,
@@ -25,7 +26,7 @@ _NUMBERED_AFTER = re.compile(
 
 def literal_attribute(word):
     """Known metadata cannot become identity even when no safe attribute exists."""
-    return bool(_CANONICAL_CONCENTRATION.fullmatch(word) or re.fullmatch(
+    return bool(_CANONICAL_CONCENTRATION.fullmatch(word) or _VIAL.fullmatch(word) or re.fullmatch(
         r"(?:ml|мл|oz|g|гр|г|\d+(?:[.,]\d+)?\s*(?:ml|мл|l|л|oz|g|гр|г)?)",
         word, re.IGNORECASE))
 
@@ -104,6 +105,16 @@ def attribute_spans(word, source, role):
         if word.casefold() != concentration[0].casefold():
             return []  # No components of a full label or unexplained codes.
         span, start = concentration.span(), concentration.start()
+    elif role == "packaging":
+        forms = list(_VIAL.finditer(source))
+        if (len(forms) != 1 or forms[0][0].casefold() != word.casefold()
+                or _read(source)["millilitres"] is None):
+            return []
+        form = forms[0]
+        if (form.start() < next(_MEASURE.finditer(source)).end()
+                or re.search(r"^\s*(?:\?|/|или\b|or\b|отсутствует\b)", source[form.end():], re.I)):
+            return []
+        span, start = form.span(), form.start()
     else:
         return []
     if _blocked_prefix(source, start) or not _only_occurrence(word, source, span):

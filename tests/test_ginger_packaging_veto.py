@@ -1,10 +1,30 @@
 import pytest
 
-from babyai.ginger_packaging_veto import has_unilateral_packaging_marker
+from babyai.ginger_packaging_veto import has_single_to_set_conflict, has_unilateral_packaging_marker
 
 
 SOURCE = "Mont Blanc Explorer 30ml EDP"
 CANDIDATE = "Mont Blanc EXPLORER edp 30ml"
+
+
+@pytest.mark.parametrize('source', ['Orbit 50ml EDP', 'Orbit EDT 50мл (тестер)', 'Orbit 50 ml ПВ'])
+@pytest.mark.parametrize('kit', ['Orbit набор 2пр.(edp50ml + edp5ml)', 'Orbit kit 2 pcs EDT 50 ml + ПВ 0,5мл'])
+def test_two_labelled_components_prove_a_packaging_difference(source, kit):
+    assert has_single_to_set_conflict(source, kit)
+
+
+@pytest.mark.parametrize('source', ['Orbit', 'Orbit EDP', 'Orbit подмятая', 'Orbit Set EDP 50ml',
+    'Orbit EDP 30ml + EDP 50ml', 'Orbit EDP30ml EDP 50ml', 'Orbit 2x50ml EDP',
+    'Orbit with lotion EDP 50ml', 'Orbit примерно 50ml EDP', 'Orbit 20-50ml EDP', 'Orbit 0ml EDP'])
+def test_ambiguous_source_does_not_exclude_a_set(source):
+    assert not has_single_to_set_conflict(source, 'Orbit набор 2пр.(edp50ml + edp5ml)')
+
+
+@pytest.mark.parametrize('candidate', ['Orbit GOLD LINE EDP 50ml', 'Orbit EDP 50ml (tester)',
+    'Orbit EDP50ml + EDP5ml', 'Orbit kit 50ml + 5ml', 'Orbit набор 2пр.(edp50ml + edp5ml',
+    'Orbit не набор 2пр.(edp50ml + edp5ml)', 'Orbit kit EDT of unknown size', 'Orbit набор EDP50ml/EDP5ml'])
+def test_uncertain_or_unlabelled_alternative_is_kept(candidate):
+    assert not has_single_to_set_conflict('Orbit 50ml EDP', candidate)
 
 
 @pytest.mark.parametrize(

@@ -13,7 +13,7 @@ from .ginger_marking_evidence import (
     review_markings, _parse as _parse_marking_fields,
     _LITERAL_TESTER, _LITERAL_REGULAR, _negated_at,
 )
-from .ginger_packaging_veto import has_unilateral_packaging_marker
+from .ginger_packaging_veto import has_single_to_set_conflict, has_unilateral_packaging_marker
 from .ginger_variant_evidence import LESSON_VARIANT_INSTRUCTION
 
 
@@ -132,6 +132,7 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
     if sum(row['identity'] != 'conflict' for row in rows) > 1:
         alternatives = [i for i, title in enumerate(candidates)
                         if volumes['candidates'][i]['volume'] != 'conflict'
+                        and not has_single_to_set_conflict(source, title)
                         and not re.search(r'\bмарка\b', title, re.IGNORECASE)]
     matches = [i for i in alternatives if rows[i]['identity'] == 'match']
     scope = dict(identity, volume_scope_evidence=volumes) if len(alternatives) < len(rows) else identity
@@ -282,7 +283,9 @@ def _review_pair(provider, supplier, source, lesson, candidate, identity_candida
         attributes["volume"] = "unknown"
     # A model can silently drop explicit packaging/version words. This bounded
     # veto never infers a match, and a free-text lesson cannot disable it.
-    if attributes["variant"] == "match" and has_unilateral_packaging_marker(source, candidate):
+    if has_single_to_set_conflict(source, candidate):
+        attributes["variant"] = "conflict"
+    elif attributes["variant"] == "match" and has_unilateral_packaging_marker(source, candidate):
         attributes["variant"] = "unknown"
     result = dict(attributes=attributes, can_match=False)
     if identity_evidence is not None:

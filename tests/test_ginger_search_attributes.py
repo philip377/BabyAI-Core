@@ -37,6 +37,41 @@ def with_rules(payload, rules, chosen):
     return result, model
 
 
+@pytest.mark.parametrize("word", ["ПРОБИРКА", "vial"])
+def test_vial_is_a_secondary_filter_in_broad_search(word):
+    p = request("Oria Bloom 1.5ml EDP " + word, word)
+    model = Script(proposal(word, "packaging"))
+    result = consult_search_word(model, p | {"candidate_count": 14})
+    assert model.calls[0]["attribute_roles"] == {word: "packaging"}
+    assert result["word"] == word and result["can_match"] is False
+    assert result["search_evidence"]["source_evidence"]["quote"] == word
+
+
+@pytest.mark.parametrize("title,word,role,count", [
+    ("Oria 2 ml не пробирка", "пробирка", "packaging", 15),
+    ("Oria 2 ml пробирка?", "пробирка", "packaging", 15),
+    ("Oria 2 ml пробирка отсутствует", "пробирка", "packaging", 15),
+    ("Oria 2 ml пробирка", "пробирка", "name", 15),
+    ("Oria 2 ml пробирка", "пробирка", "packaging", 10),
+    ("Oria 2 ml пробирка", "пробирка", "packaging", 0),
+    ("Oria 2 ml коробка", "коробка", "packaging", 15),
+    ("Oria 2 ml + 5 ml пробирка", "пробирка", "packaging", 15),
+    ("Oria Vial Bloom 100ml", "Vial", "packaging", 15),
+])
+def test_vial_filter_abstains_outside_narrowing_and_literal_form(title, word, role, count):
+    model = Script(proposal(word, role))
+    result = consult_search_word(model, request(title, "Oria", word) | {"candidate_count": count})
+    assert result["word"] is None and not result["can_match"]
+
+
+def test_vial_filter_preserves_lesson_veto_and_no_repeat():
+    p = request("Oria 2 ml пробирка", "пробирка")
+    result, _ = with_rules(p, [definition("пробирка", "service")], proposal("пробирка", "packaging"))
+    assert result["word"] is None and not result["can_match"]
+    p["history"] = [dict(word="пробирка", before_count=14, after_count=14)]
+    assert consult_search_word(Script(), p)["word"] is None
+
+
 @pytest.mark.parametrize("source,word,quote", [
     ("Oria Bloom 100ml", "100", "100"),
     ("Oria Bloom 100мл", "100", "100"),

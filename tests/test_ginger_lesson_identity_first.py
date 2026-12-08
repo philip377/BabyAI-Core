@@ -174,6 +174,48 @@ def test_same_fragrance_tester_alternative_has_full_scope_then_five_pair_checks(
         ['attribute:' + field for field in FIELDS]
 
 
+@pytest.mark.parametrize('tester_source', [False, True])
+def test_one_bottle_vs_explicit_kit_preserves_tester_checks_and_full_scope(tester_source):
+    regular = REQUEST['candidates'][1]
+    tester = regular + ' tester'
+    kit = regular + ' набор 2пр.(edp30ml + edp5ml)'
+    request = REQUEST | dict(candidates=[kit, tester, regular],
+                             source=REQUEST['source'] + (' tester' if tester_source else ''))
+    chosen = tester if tester_source else regular
+    provider = ScriptedProvider(request, pair_candidate=chosen)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == chosen
+    evidence = result['lesson_evidence']
+    assert evidence['volume_scope_evidence']['candidates'][0]['volume'] == 'unknown'
+    kit_row, tester_row, regular_row = evidence['tester_scope_evidence']['candidates']
+    assert kit_row['marking_evidence'] is None
+    assert tester_row['marking_evidence']['attributes']['tester'] == ('match' if tester_source else 'conflict')
+    assert regular_row['marking_evidence']['attributes']['tester'] == ('conflict' if tester_source else 'match')
+    assert provider.calls[-5:] == ['attribute:' + field for field in FIELDS]
+    assert evidence['can_match'] is False
+
+
+def test_packaging_cannot_resolve_an_unknown_line():
+    regular = REQUEST['candidates'][1]
+    kit = regular + ' набор 2пр.(edp30ml + edp5ml)'
+    gold = 'Mont Blanc EXPLORER GOLD edp 30ml'
+    request = REQUEST | dict(candidates=[regular, regular + ' tester', gold, kit])
+    provider = ScriptedProvider(request, identities={'EXPLORER GOLD': 'unknown'})
+    assert consult(provider, request, identity_first=True)['candidate'] is None
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+def test_recognition_keeps_kit_volume_unknown_but_rules_out_the_composition():
+    regular = REQUEST['candidates'][1]
+    request = REQUEST | dict(lesson='', candidates=[regular, regular + ' набор 2пр.(edp30ml + edp5ml)'])
+    provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
+    result = consult(provider, request, recognize=True)
+    assert result['candidate'] == regular
+    kit = result['comparisons'][1]
+    assert kit['status'] == kit['attributes']['variant'] == 'conflict'
+    assert kit['attributes']['volume'] == 'unknown'
+
+
 @pytest.mark.parametrize('source_tester', [False, True])
 @pytest.mark.parametrize('order', [[0, 1, 2, 3], [3, 2, 1, 0], [2, 0, 3, 1]])
 def test_tester_scope_tracks_complete_original_order_in_both_directions(source_tester, order):

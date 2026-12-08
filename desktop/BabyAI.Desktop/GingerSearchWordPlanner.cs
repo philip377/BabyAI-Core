@@ -84,7 +84,7 @@ internal sealed class GingerSearchWordPlanner(
         var word = NullableText(result, "word", 512);
         var enabled = !result.TryGetProperty("enabled", out var direction) || direction.GetBoolean();
         if (!enabled && (word is null || observed.NeedsFilters || observed.CandidateCount != 0)) throw Invalid();
-        RequireEvidence(result.GetProperty("search_evidence"), requestId, word, reason, observed.Title, enabled, lesson);
+        RequireEvidence(result.GetProperty("search_evidence"), requestId, word, reason, observed.Title, enabled, lesson, observed.CandidateCount);
         if (word is null) return new(null, reason);
         GingerDesktopFilterFlow.RequireWordState(observed, word, !enabled);
         if (history.Any(effect => effect.Word == word)) throw Invalid();
@@ -93,7 +93,7 @@ internal sealed class GingerSearchWordPlanner(
 
     // The host's literal citation is separate from the model's role estimate and
     // raw explanation. Neither a citation nor a veto grants action authority.
-    private static void RequireEvidence(JsonElement evidence, string requestId, string? word, string reason, string source, bool enabled, string lesson)
+    private static void RequireEvidence(JsonElement evidence, string requestId, string? word, string reason, string source, bool enabled, string lesson, long candidateCount)
     {
         RequireFields(evidence, "version", "definitions", "proposal", "source_evidence", "blocked_reason");
         var version = GingerDesktopObservation.Field(evidence, "version", JsonValueKind.Number);
@@ -148,7 +148,13 @@ internal sealed class GingerSearchWordPlanner(
         if (word is null || word != proposedWord) throw Invalid();
         if (enabled)
         {
-            if (proposedRole is not ("brand" or "name" or "variant" or "volume" or "concentration")) throw Invalid();
+            if (proposedRole == "packaging")
+            {
+                if (candidateCount <= GingerReasonedFilterFlow.MaxCandidates ||
+                    !(word.Equals("ПРОБИРКА", StringComparison.OrdinalIgnoreCase) || word.Equals("vial", StringComparison.OrdinalIgnoreCase)))
+                    throw Invalid();
+            }
+            else if (proposedRole is not ("brand" or "name" or "variant" or "volume" or "concentration")) throw Invalid();
         }
         else RequireRemovalDefinitions(definitions, word, proposedRole, source, lesson, sourceEvidence.GetProperty("quote").GetString()!);
     }

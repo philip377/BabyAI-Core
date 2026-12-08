@@ -1107,11 +1107,11 @@ public static class GingerMenuAccess {
             if(!nonNumericPeriod || !seenNonNumericPeriod)collapsedPeriods.Add(token);
             if(nonNumericPeriod)seenNonNumericPeriod=true;
         }
-        // A trailing parenthesized word may reuse the delimiters of an earlier
-        // parenthesized word. Keep both words, their order and every other token.
+        // A trailing word or edition year may reuse the panel's earlier pair of
+        // delimiters. Keep the edition itself and every preceding token.
         if(expected.Count>=6 && expected[expected.Count-3].Value=="(" &&
            expected[expected.Count-1].Value==")" &&
-           System.Text.RegularExpressions.Regex.IsMatch(expected[expected.Count-2].Value,@"^\p{L}+$") &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[expected.Count-2].Value,@"^(?:\p{L}+|(?:19|20)[0-9]{2})$") &&
            actual.Count==expected.Count-2) {
             bool earlier=false, same=true;
             for(int i=0;i<expected.Count-3;i++) {
@@ -1120,6 +1120,25 @@ public static class GingerMenuAccess {
                    System.Text.RegularExpressions.Regex.IsMatch(expected[i+1].Value,@"^\p{L}+$"))earlier=true;
             }
             if(earlier && same && actual[actual.Count-1].Value==expected[expected.Count-2].Value)return true;
+        }
+        // Some supplier set titles end with "(L) (30ml EDP + 5ml" (no closing
+        // bracket in the source). Ginger can list the reused "(" and "ml" only
+        // once. Prove this exact suffix, including both amounts and the plus.
+        int pack=expected.Count-7;
+        if(pack>=3 && expected[pack-3].Value=="(" && expected[pack-1].Value==")" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack-2].Value,@"^(?:l|m|u)$") &&
+           expected[pack].Value=="(" && expected[pack+4].Value=="+" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+1].Value,@"^[0-9]+$") &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+5].Value,@"^[0-9]+$") &&
+           (expected[pack+2].Value=="ml" || expected[pack+2].Value=="мл") &&
+           expected[pack+6].Value==expected[pack+2].Value &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+3].Value,@"^(?:edp|edt|тв|пв)$") &&
+           actual.Count==expected.Count-2) {
+            bool same=true;
+            for(int i=0;i<actual.Count;i++) {
+                if(actual[i].Value!=expected[i<pack ? i : i+1].Value){same=false;break;}
+            }
+            if(same)return true;
         }
         bool exact=expected.Count==actual.Count;
         if(exact)for(int i=0;i<expected.Count;i++)if(expected[i].Value!=actual[i].Value){exact=false;break;}

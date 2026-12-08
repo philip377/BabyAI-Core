@@ -3,8 +3,17 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 Add-Type @'
 using System;
+public class SourceRow {
+ public string Title="Synthetic Aster 50 ml";
+ public string LinkedProductText="<\u043d\u0435 \u0443\u043a\u0430\u0437\u0430\u043d\u043e>";
+ public int ObservedRowPosition=3;
+}
+public class TableRow {
+ public bool Selected=true;
+ public SourceRow Observation=new SourceRow();
+}
 public class SearchWords {
- public string Source="Giv.Songe Precieux (L) 50ml edt L.E.";
+ public SourceRow Source=GingerMenuAccess.OriginalRows[0].Observation;
  public string[] Candidates=new[]{"previous", "query"};
 }
 public class Context { public bool QueryWordsMatchSource; public SearchWords SearchWords=new SearchWords(); }
@@ -15,7 +24,7 @@ public class GingerSearchPendingException : InvalidOperationException {
 }
 public static class GingerMenuAccess {
  public static int Reads,FilterReads,Guards,ChangeRowsAtGuard,SlowFirstMilliseconds;
- public static object OriginalRows=new object();
+ public static TableRow[] OriginalRows=new[]{new TableRow()};
  public static string[] Full,Filter;
  public static string FullDefault,FilterDefault;
  public static void Reset(string[] full,string[] filter,string fullDefault,string filterDefault,int conflict,int slow) {
@@ -45,6 +54,9 @@ public static class GingerMenuAccess {
   return new Context {QueryWordsMatchSource=true};
  }
  public static object ReadProductRows(IntPtr w,uint p) {return new object();}
+ public static void RequireSameSelectedProduct(SourceRow before,SourceRow after) {
+  if(!Object.ReferenceEquals(before,after))throw new Exception("Stale selected source");
+ }
  public static void RequireSameProductRows(object before,object after,bool selected) {
   if(!selected || !Object.ReferenceEquals(before,OriginalRows))throw new Exception("Original table/selection guard removed");
   Guards++;
@@ -54,9 +66,10 @@ public static class GingerMenuAccess {
 '@
 $source=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../scripts/windows/ginger-desktop-step.ps1') -Raw
 $start=$source.IndexOf('$searchDeadline=')
-$end=$source.IndexOf('[pscustomobject]@{process_id=', $start)
+$lastStage="Write-ReadStage 'verified'"
+$end=$source.IndexOf($lastStage, $start, [StringComparison]::Ordinal)
 if($start -lt 0 -or $end -le $start){throw 'Production search loop boundaries missing'}
-$fragment=$source.Substring($start,$end-$start)
+$fragment=$source.Substring($start,$end-$start+$lastStage.Length)
 if($fragment -match 'RestoreProductSelection|SetSearchWord|OpenDocumentMatching|SendInput|Get-Process|Start-Process'){
  throw 'Observation loop unexpectedly contains input or process control'
 }
@@ -65,7 +78,8 @@ $cases=0
 function Require([bool]$Condition,[string]$Message) {if(-not $Condition){throw $Message}}
 function Invoke-SearchFixture {
  param([string[]]$Full=@('ready'),[string[]]$Filter=@(),[string]$FullDefault='ready',
-  [string]$FilterDefault='unexpected',[int]$ConflictGuard=0,[int]$SlowFirstMilliseconds=0,[string]$ExpectedError='')
+  [string]$FilterDefault='unexpected',[int]$ConflictGuard=0,[int]$SlowFirstMilliseconds=0,[string]$ExpectedError='',
+  [switch]$AllowScanSearchReview, [switch]$ExpectReview)
  [GingerMenuAccess]::Reset($Full,$Filter,$FullDefault,$FilterDefault,$ConflictGuard,$SlowFirstMilliseconds)
  $window=[IntPtr]::Zero;$ownerId=[uint32]0;$rows=[GingerMenuAccess]::OriginalRows
  $Operation='Observe'
@@ -73,11 +87,11 @@ function Invoke-SearchFixture {
  [void][IO.Directory]::CreateDirectory($OutputDirectory)
  $stages=New-Object 'System.Collections.Generic.List[string]'
  function Write-ReadStage([string]$Stage) {
-  Require ($Stage -in @('search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
+  Require ($Stage -in @('search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending','source_query_mismatch_review')) 'Unexpected read stage'
   $stages.Add($Stage)
  }
- $failed=$false;$elapsed=[Diagnostics.Stopwatch]::StartNew()
- try {& $loop} catch {
+ $failed=$false;$raw=$null;$elapsed=[Diagnostics.Stopwatch]::StartNew()
+ try {$raw=& $loop} catch {
   $base=$_.Exception.GetBaseException()
   if(-not $ExpectedError -or ($base.Message -notmatch $ExpectedError -and $base.GetType().Name -notmatch $ExpectedError)){throw}
   $failed=$true
@@ -88,16 +102,26 @@ function Invoke-SearchFixture {
    $mismatches=@(Get-Content -LiteralPath $mismatchPath | ForEach-Object { ConvertFrom-Json -InputObject $_ })
    foreach($mismatch in $mismatches) {
     Require ($mismatch.status -ceq 'rejected_source_query' -and $mismatch.can_match -eq $false -and
-     $mismatch.query_words_match_source -eq $false -and $mismatch.source -ceq 'Giv.Songe Precieux (L) 50ml edt L.E.' -and
+     $mismatch.query_words_match_source -eq $false -and $mismatch.source.Title -ceq 'Synthetic Aster 50 ml' -and
      (@($mismatch.words) -join '|') -ceq 'previous|query') 'Rejected query diagnostic lost source, words or non-authorizing status'
    }
    [IO.File]::Delete($mismatchPath)
   }
-  # Only our single file is removed; refuse to remove any unexpected contents.
+  if($ExpectReview -and $null -ne $raw) {
+   $review=ConvertFrom-Json -InputObject ($raw -join [Environment]::NewLine)
+   Require ($review.status -ceq 'source_query_mismatch' -and $review.can_match -eq $false -and
+    $review.query_words_match_source -eq $false -and $review.source.ObservedRowPosition -eq 3 -and
+    !($review.PSObject.Properties.Name -contains 'candidates') -and !($review.PSObject.Properties.Name -contains 'words')) 'Unsafe scan-only observation'
+   $before=Join-Path $OutputDirectory 'before.json'
+   Require (Test-Path -LiteralPath $before -PathType Leaf) 'Scan-only result missing navigation evidence'
+   [IO.File]::Delete($before)
+  }
+  # Any unexpected output (including an accepted search context) fails the fixture.
   [IO.Directory]::Delete($OutputDirectory,$false)
  }
  Require ($failed -eq [bool]$ExpectedError) 'Expected rejection did not occur'
- Require ($stages.Contains('verified') -eq (-not $failed)) 'An incomplete context reached verified stage'
+ Require ($stages.Contains('verified') -eq (-not $failed -and -not $ExpectReview)) 'An incomplete context reached verified stage'
+ Require ($stages.Contains('source_query_mismatch_review') -eq [bool]$ExpectReview) 'Wrong scan review outcome'
  $script:cases++
  [pscustomobject]@{Reads=[GingerMenuAccess]::Reads;Filters=[GingerMenuAccess]::FilterReads;
   Guards=[GingerMenuAccess]::Guards;Stages=$stages.ToArray();Seconds=$elapsed.Elapsed.TotalSeconds;Mismatches=$mismatches.Count}
@@ -145,6 +169,10 @@ $staleConflict=Invoke-SearchFixture -Full @('stale','ready') -ConflictGuard 2 -E
 Require ($staleConflict.Reads -eq 2 -and $staleConflict.Guards -eq 2) 'Stale recovery accepted a changed source table'
 $never=Invoke-SearchFixture -Full @() -FullDefault 'stale' -ExpectedError 'Search query differs from source after one additional observation; no input retry'
 Require ($never.Reads -eq 2 -and $never.Guards -eq 2 -and $never.Mismatches -eq 2) 'Stale observation exceeded its one extra read or lost diagnostic evidence'
+$scan=Invoke-SearchFixture -Full @('stale','stale') -AllowScanSearchReview -ExpectReview
+Require ($scan.Reads -eq 2 -and $scan.Guards -eq 2 -and $scan.Mismatches -eq 2) 'Scan review lacks two independently guarded mismatches'
+$conflict=Invoke-SearchFixture -Full @('stale','stale') -AllowScanSearchReview -ConflictGuard 2 -ExpectedError 'Rows changed'
+Require ($conflict.Guards -eq 2 -and $conflict.Mismatches -eq 1) 'Changed table became skippable'
 $pendingThenStale=Invoke-SearchFixture -Full @('overflow','stale','ready') -Filter @('bounded') -ExpectedError 'Search query differs from source after one additional observation; no input retry'
 Require ($pendingThenStale.Reads -eq 2 -and $pendingThenStale.Guards -eq 2) 'Overflow pending and stale query received independent retry budgets'
 $staleThenPending=Invoke-SearchFixture -Full @('stale','overflow','ready') -Filter @('bounded') -ExpectedError 'Ginger search did not settle after one additional observation; no input retry'

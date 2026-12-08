@@ -3,7 +3,7 @@ import json
 import re
 from .ginger_identity_evidence import review_identity
 from .ginger_volume_evidence import review_volume
-from .ginger_packaging_veto import has_unilateral_packaging_marker
+from .ginger_packaging_veto import has_single_to_set_conflict, has_unilateral_packaging_marker
 from .ginger_lesson_evidence import review_lesson_candidate, review_lesson_candidates
 
 
@@ -60,7 +60,9 @@ def _recognize(provider, supplier, source, candidates):
             # Unsupported notation cannot prove a difference either. Retaining
             # that conflict could wrongly eliminate a plausible alternative.
             attributes['volume'] = 'unknown'
-        if attributes['variant'] == 'match' and has_unilateral_packaging_marker(source, candidate):
+        if has_single_to_set_conflict(source, candidate):
+            attributes['variant'] = 'conflict'
+        elif attributes['variant'] == 'match' and has_unilateral_packaging_marker(source, candidate):
             attributes['variant'] = 'unknown'
         status = ("conflict" if "conflict" in attributes.values() else
                   "unknown" if "unknown" in attributes.values() else "match")
@@ -145,7 +147,7 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
         exclusion = ('проверкой полного названия и независимой проверкой статуса тестера.'
                      if 'tester_scope_evidence' in evidence else 'проверкой полного названия.')
         if 'volume_scope_evidence' in evidence:
-            exclusion = 'проверкой названий, явных объёмов и меток каталога.'
+            exclusion = 'проверкой названий, объёмов, состава и меток каталога.'
         result['explanation'] = ('По отдельным оценкам модели все пять признаков пары совпадают; '
                                  'остальные кандидаты исключены ' + exclusion)
     return result

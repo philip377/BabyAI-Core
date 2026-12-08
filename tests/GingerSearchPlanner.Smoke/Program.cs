@@ -296,8 +296,8 @@ internal static class Program
     }
     private static async Task AttributeRoleCases(string root)
     {
-        const string source = "Kenzo L*eau (L) 100ml edt";
-        foreach (var (word, role, quote) in new[] { ("100", "volume", "100"), ("EDT", "concentration", "edt") })
+        const string source = "Oria Bloom 2ml edt пробирка";
+        foreach (var (word, role, quote) in new[] { ("2", "volume", "2"), ("EDT", "concentration", "edt"), ("ПРОБИРКА", "packaging", "пробирка") })
         {
             var directory = Path.Combine(root, "attribute-" + role);
             Directory.CreateDirectory(directory);
@@ -338,9 +338,9 @@ internal static class Program
                 ("stale proposal", node => node["search_evidence"]!["proposal"]!["request_id"] = new string('0', 32)),
                 ("wrong quote", node => node["search_evidence"]!["source_evidence"]!["quote"] = role == "volume" ? "100ml" : "EDT"),
                 ("unknown visible word", node => {
-                    node["word"] = "Kenzo";
-                    node["search_evidence"]!["proposal"]!["word"] = "Kenzo";
-                    node["search_evidence"]!["source_evidence"]!["quote"] = "Kenzo";
+                    node["word"] = "Oria";
+                    node["search_evidence"]!["proposal"]!["word"] = "Oria";
+                    node["search_evidence"]!["source_evidence"]!["quote"] = "Oria";
                 }),
                 ("dishonest match permission", node => node["can_match"] = true),
                 ("wrong origin", node => node["search_evidence"]!["source_evidence"]!["origin"] = "lesson"),

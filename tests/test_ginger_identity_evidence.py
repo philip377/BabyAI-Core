@@ -72,6 +72,17 @@ def test_repeated_field_is_ambiguous():
     assert review_identity(model, SOURCE, [title])['candidates'][0]['identity'] == 'unknown'
 
 
+@pytest.mark.parametrize('suffix', ['тв 2ml tube', 'пв 100 мл (тестер)', 'тв100ml'])
+def test_catalogue_concentration_before_measure_ends_full_name(suffix):
+    title = f'Acme Q+ ORBIT 02 + BIRCH {suffix}'
+    model = Model()
+    model.fields[title] = dict(brand='Acme', fragrance='Q+ ORBIT 02 + BIRCH')
+    result = review_identity(model, SOURCE, [title])
+    assert result['candidates'][0]['candidate_fields'] == model.fields[title]
+    model.fields[title]['fragrance'] = 'ORBIT 02 + BIRCH'
+    assert review_identity(model, SOURCE, [title])['candidates'][0]['candidate_fields'] is None
+
+
 @pytest.mark.parametrize('reply', [[], {'brand': 'Acme'}, {'brand': 1, 'fragrance': 'BLOOM'},
                                  {'brand': '', 'fragrance': 'BLOOM'}, {'brand': 'Acme', 'fragrance': 'BLOOM', 'tool': 'click'}])
 def test_invalid_field_schema_is_rejected(reply):

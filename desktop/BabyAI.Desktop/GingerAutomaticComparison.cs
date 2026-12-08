@@ -11,6 +11,25 @@ internal static class GingerAutomaticComparison
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
     private static readonly Regex DeferredMark = new(@"\bмарка\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     internal static bool IsDeferredMark(string title) => DeferredMark.IsMatch(title);
+    // Independent check of the packaging distinction made in ginger_packaging_veto.
+    // Only a measured single bottle versus a labelled kit with two explicit components.
+    private const RegexOptions Labels = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
+    private const string Size = @"(?:[1-9][0-9]{0,5}(?:[.,][0-9]{1,3})?|0[.,][0-9]{0,2}[1-9])\s*(?:ml|мл)";
+    private const string Strength = @"(?:edp|edt|edc|пв|тв)";
+    private static readonly Regex BottleEnd = new(@"(?<!\w)(?:" + Size + @"\s+" + Strength + "|" +
+        Strength + @"\s+" + Size + @")(?:\s+(?:тестер|tester)|\s*\((?:тестер|tester)\))?\s*$", Labels);
+    private const string Component = Strength + @"\s*" + Size;
+    private static readonly Regex KitEnd = new(@"(?<!\w)(?:набор|комплект|set|kit)\s+(?:2\s*(?:пр\.?|предмета|pcs?\.?)\s*)?(?<bracket>\()?\s*" +
+        Component + @"\s*\+\s*" + Component + @"\s*(?(bracket)\))\s*$", Labels);
+    private static readonly Regex UncertainPackaging = new(@"(?<!\w)(?:без|не|нет|not|non|no|without|or|или|около|примерно|approx|about)(?!\w)|[?/~≈±]", Labels);
+    private static readonly Regex SourceMultiplicity = new(@"[+×*]|(?<!\w)(?:набор|комплект|set|kit|multipack|duo|trio)(?!\w)|" +
+        @"(?<!\w)(?:with|с|плюс|лосьон|крем|гель|шампунь|lotion|cream|gel|shampoo)(?!\w)|" +
+        @"(?<!\w)\d+\s*(?:шт\.?|pcs?\.?|флакон\w*|bottles?|[- ]?packs?)(?!\w)|(?<!\w)[xх]\s*\d+|" +
+        @"(?:[-−–—]|(?<!\w)(?:до|от)|(?<!\w)\d+\s+)\s*\(?\s*\d+(?:[.,]\d+)?\s*(?:ml|мл)(?!\w)", Labels);
+    private static bool SingleToSet(string source, string title) =>
+        BottleEnd.IsMatch(source) && !SourceMultiplicity.IsMatch(source) &&
+        Regex.Matches(source, @"\d\s*(?:ml|мл|l|л)(?!\w)", Labels).Count == 1 &&
+        !UncertainPackaging.IsMatch(source) && !UncertainPackaging.IsMatch(title) && KitEnd.IsMatch(title);
     private static readonly Regex CatalogTester = new(@"(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CatalogRegular = new(@"\A(?:regular|ordinary|обычный(?:\s+товар)?)\z",
@@ -55,7 +74,8 @@ internal static class GingerAutomaticComparison
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
         // Validate the entire report before applying this independent veto. Equal
         // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
-        return eligible && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
+        return eligible && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
+            !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
@@ -141,8 +161,10 @@ internal static class GingerAutomaticComparison
             if (!completeIdentityScope || identities is null)
                 throw Invalid("Volume comparison requires the complete candidate list.");
             var volumes = Volume(volumeScope, source, candidates);
+            var measuredSource = Property(Property(volumeScope, "source_measure"), "millilitres").ValueKind == JsonValueKind.String;
             for (var index = 0; index < candidates.Length; index++)
-                if (volumes[index] == "conflict" || IsDeferredMark(candidates[index]))
+                if (volumes[index] == "conflict" || IsDeferredMark(candidates[index]) ||
+                    measuredSource && SingleToSet(source, candidates[index]))
                 {
                     if (index == selectedIdentityIndex) throw Invalid("Excluded candidate was selected.");
                     identities[index] = "conflict";

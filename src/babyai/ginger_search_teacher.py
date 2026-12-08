@@ -12,7 +12,7 @@ _HISTORY_FIELDS = {"word", "before_count", "after_count"}
 _RESPONSE_FIELDS = {"request_id", "word", "role", "reason"}
 _MAX_COUNT = 2_147_483_647
 _IDENTITY_ROLES = {"brand", "name", "variant"}
-_ATTRIBUTE_ROLES = ("volume", "concentration")
+_ATTRIBUTE_ROLES = ("volume", "concentration", "packaging")
 _ROLES = _IDENTITY_ROLES | {"packaging", "service", "concentration", "volume", "tester", "gender", "unknown"}
 _ROLE_LABELS = dict(brand="бренд", name="название", variant="версия", packaging="упаковка",
                     service="служебная метка", concentration="концентрация", volume="объём",
@@ -52,8 +52,9 @@ _INSTRUCTION = (
     "Punctuation alone is never identity. A single letter needs an explicit identity definition from lessons "
     "covering EVERY occurrence in source; a full phrase defines only the occurrences inside that phrase. "
     "Prefer the distinctive fragrance name or version, then brand. As secondary filters you may choose "
-    "an explicit volume or concentration listed in attribute_roles, using exactly its listed role. "
-    "These attributes are not names. Never choose a unit alone, packaging or supplier labels. "
+    "an explicit volume, concentration, or sample vial listed in attribute_roles, using exactly its listed role. "
+    "These attributes are not names. Use packaging only for a listed vial filter to narrow a broad search. "
+    "Never choose a unit alone, other packaging or supplier labels. "
     "numbered_name_words, when present, lists literal #integer fragments that MAY be a fragrance name or version. "
     "The # notation does not prove identity: it can also denote an unknown code. Assess the full source and lessons; "
     "choose such a word only with role name or variant when supported, otherwise abstain. "
@@ -241,10 +242,12 @@ def _fragment_veto(word, definitions, source):
     return None
 
 
-def _word_veto(proposal, definitions, source):
+def _word_veto(proposal, definitions, source, candidate_count):
     word, role = proposal["word"], proposal["role"]
     if role in _ATTRIBUTE_ROLES:
         word_spans = attribute_spans(word, source, role)
+        if role == "packaging" and (candidate_count <= 10 or not word_spans):
+            return "Фильтр формы выпуска требует явной метки пробирки в названии и более десяти кандидатов."
         if not word_spans:
             return ("Слово «" + _label(word) + "» не подтверждено как один явный объём или концентрация. "
                     "Другая звёздочка не подставлена.")
@@ -334,9 +337,9 @@ def consult_search_word(provider, payload):
                 or any(item["word"] == word for item in request["history"])
                 or not _source_spans(word, request["source"])):
             continue
-        veto = _word_veto(dict(word=word, role="name"), definitions, request["source"])
+        veto = _word_veto(dict(word=word, role="name"), definitions, request["source"], request["candidate_count"])
         attributes = [role for role in _ATTRIBUTE_ROLES
-                      if _word_veto(dict(word=word, role=role), definitions, request["source"]) is None]
+                      if _word_veto(dict(word=word, role=role), definitions, request["source"], request["candidate_count"]) is None]
         if veto is None or attributes:
             eligible.append(word)
             if attributes:
@@ -385,7 +388,7 @@ def consult_search_word(provider, payload):
     elif result["role"] != "unknown":
         raise ValueError("Отказ выбора не должен содержать роль выбранного слова.")
     evidence["proposal"] = result
-    veto = (_word_veto(result, definitions, request["source"]) if word is not None else
+    veto = (_word_veto(result, definitions, request["source"], request["candidate_count"]) if word is not None else
             "Qwen не предложила безопасное следующее слово. Нужна ручная проверка.")
     evidence["blocked_reason"] = veto
     # Keep the untouched model interpretation in proposal for audit. Do not

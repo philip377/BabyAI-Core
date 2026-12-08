@@ -96,6 +96,24 @@ void RejectLesson(Action<JsonObject> mutation, string name)
 Check(Eligible(Recognition()), "One full match and independently conflicting alternative must be eligible.");
 Check(Eligible(LessonResult(), candidates: [Candidate], lesson: Lesson), "One lesson candidate with independent identity and markings must be eligible.");
 Check(!Eligible(LessonResult(), lesson: Lesson), "A lesson's chosen pair does not independently exclude other candidates.");
+foreach (var (suffix, excluded) in new[] {
+    ("набор 2пр.(edp50ml + edp5ml)", true), ("набор edp50ml + edp5ml", true),
+    ("набор 2пр.(edp50ml + edp5ml", false), ("не набор edp50ml + edp5ml", false),
+    ("золотая линия", false), ("edp50ml + edp5ml", false) })
+{
+    var title = "Acme BLOOM " + suffix;
+    string[] titles = [Candidate, title];
+    var lessonResult = LessonResult();
+    var volumeScope = Recognition()["volume_evidence"]!.DeepClone();
+    volumeScope["candidates"]![1]!["candidate"] = title;
+    volumeScope["candidates"]![1]!["measure"] = new JsonObject {
+        ["evidence"] = new JsonArray(), ["millilitres"] = null, ["reason"] = "Нет одного объёма." };
+    volumeScope["candidates"]![1]!["volume"] = "unknown";
+    lessonResult["identity_evidence"] = Identity(Source, titles);
+    lessonResult["lesson_evidence"]!["identity_evidence"] = Identity(Source, titles);
+    lessonResult["lesson_evidence"]!["volume_scope_evidence"] = volumeScope;
+    Check(Eligible(lessonResult, candidates: titles, lesson: Lesson) == excluded, "Scope distinction: " + suffix);
+}
 var abstention = LessonResult();
 abstention["candidate"] = null;
 abstention.Remove("lesson_evidence");
