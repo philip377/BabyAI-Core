@@ -114,7 +114,7 @@ namespace BabyAI.Desktop
             return Task.FromResult(_scenario.FilterReplies.Count == 0 ? observation : _scenario.FilterReplies.Dequeue()(observation));
         }
         internal Task<GingerDesktopObservation> ObserveAsync(CancellationToken token,
-            GingerDesktopObservation? before = null, int? position = null, bool prepareFiltersOnOverflow = false)
+            GingerDesktopObservation? before = null, int? position = null, bool prepareFiltersOnOverflow = false, bool allowScanSearchReview = false)
         {
             token.ThrowIfCancellationRequested();
             if (before is null && position is null && _scenario.CurrentObservation is { } current)
@@ -129,6 +129,8 @@ namespace BabyAI.Desktop
             _scenario.BeforeNext?.Invoke(before);
             var observed = _scenario.Rows.Single(row => row.Position == position);
             _scenario.CurrentObservation = observed;
+            if (observed.SourceQueryMismatch && allowScanSearchReview)
+                throw new GingerSearchReviewRequiredException(observed, "Synthetic query mismatch", observed.Directory);
             return observed.NeedsFilters && prepareFiltersOnOverflow
                 ? PrepareFiltersAsync(observed, token) : Task.FromResult(observed);
         }

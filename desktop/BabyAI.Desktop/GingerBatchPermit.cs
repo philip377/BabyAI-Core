@@ -19,6 +19,7 @@ internal sealed class GingerBatchPermit
     public string ChatId { get; }
     public string RunId { get; }
     public int Limit { get; }
+    public int? LastAllowedPosition { get; private init; }
     public DateTimeOffset ExpiresUtc { get; }
     public int VerifiedCount { get { lock (_sync) return _verified.Count; } }
 
@@ -31,7 +32,8 @@ internal sealed class GingerBatchPermit
     }
 
     public static GingerBatchPermit Create(string directory, string chatId, string runId,
-        GingerChatScanRow firstRow, int limit, DateTimeOffset expiresUtc, Func<DateTimeOffset>? clock = null)
+        GingerChatScanRow firstRow, int limit, DateTimeOffset expiresUtc, Func<DateTimeOffset>? clock = null,
+        bool limitVisitedRows = false)
     {
         clock ??= () => DateTimeOffset.UtcNow;
         var now = clock();
@@ -45,12 +47,15 @@ internal sealed class GingerBatchPermit
         if (Directory.Exists(directory) || File.Exists(directory))
             throw new IOException("Разрешение этого запуска уже существует; повторное использование запрещено.");
         Directory.CreateDirectory(directory);
-        var permit = new GingerBatchPermit(directory, chatId, runId, firstRow, limit, expiresUtc, clock);
+        var permit = new GingerBatchPermit(directory, chatId, runId, firstRow, limit, expiresUtc, clock)
+        {
+            LastAllowedPosition = limitVisitedRows ? firstRow.Item.Position + limit - 1 : null
+        };
         permit.WriteNew("authorization.json", new { version = 1, chat_id = chatId, run_id = runId,
             created_utc = now, expires_utc = expiresUtc, limit, process_id = firstRow.ProcessId,
             table_handle = firstRow.TableHandle, row_count = firstRow.Count,
             supplier = firstRow.Item.Supplier, document = firstRow.Item.Document,
-            start_position = firstRow.Item.Position, automatic_resume = false });
+            start_position = firstRow.Item.Position, last_allowed_position = permit.LastAllowedPosition, automatic_resume = false });
         return permit;
     }
 
@@ -121,6 +126,8 @@ internal sealed class GingerBatchPermit
     private void RequireScope(GingerChatScanRow row)
     {
         ValidateRow(row);
+        if (LastAllowedPosition is int last && (row.Item.Position < _scope.Item.Position || row.Item.Position > last))
+            throw new InvalidDataException("Строка вне разрешённого контрольного диапазона.");
         if (row.ProcessId != _scope.ProcessId || row.TableHandle != _scope.TableHandle || row.Count != _scope.Count ||
             row.Item.Supplier != _scope.Item.Supplier || row.Item.Document != _scope.Item.Document)
             throw new InvalidDataException("Открыт другой прайс; разрешение на него не действует.");

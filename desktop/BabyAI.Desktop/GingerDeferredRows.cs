@@ -49,14 +49,14 @@ internal sealed class GingerDeferredRows
     }
 
     internal GingerDeferredRow AddSearchReview(GingerChatItem item, string chatId, string evidenceDirectory,
-        string reason, long candidateCount)
+        string reason, long? candidateCount)
     {
         ArgumentNullException.ThrowIfNull(item);
         ValidateText(reason, 600, "причина поиска");
         if (item.Linked || item.Candidates is null || candidateCount < 0 ||
             (candidateCount <= 256 ? item.Candidates.Length != candidateCount : item.Candidates.Length != 0) ||
             item.Candidates.Any(string.IsNullOrWhiteSpace))
-            throw new InvalidDataException("Для разбора поиска нужна проверенная несопоставленная строка и явное число кандидатов.");
+            throw new InvalidDataException("Для разбора поиска нужна проверенная несопоставленная строка и согласованные сведения о кандидатах.");
         // This directory contains the original request, result and lesson versions.
         // Overflow is a search problem, not an assertion that the catalog is empty.
         return Append(item, chatId, evidenceDirectory, SearchReviewPrefix + reason);

@@ -43,17 +43,17 @@ internal sealed class GingerDesktopSession : IDisposable
     }
     public async Task<GingerDesktopObservation> ObserveAsync(CancellationToken token,
         GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false,
-        bool prepareFiltersOnOverflow = false)
+        bool prepareFiltersOnOverflow = false, bool allowScanSearchReview = false)
     {
         if (ChooseSearchWord is not null)
         {
-            var observed = await ReadOnceAsync(token, previous, position, word, prepare);
+            var observed = await ReadOnceAsync(token, previous, position, word, prepare, allowScanSearchReview: allowScanSearchReview);
             token.ThrowIfCancellationRequested();
             if (!prepareFiltersOnOverflow) observed.RequireComplete();
             return observed.NeedsFilters ? await PrepareFiltersAsync(observed, token) : observed;
         }
         return await GingerDesktopFilterFlow.ObserveAsync(
-            readToken => ReadOnceAsync(readToken, previous, position, word, prepare),
+            readToken => ReadOnceAsync(readToken, previous, position, word, prepare, allowScanSearchReview: allowScanSearchReview),
             PlanFiltersAsync, ReadFilterOnceAsync, token, prepareFiltersOnOverflow, ReportFilter, FilterCandidateTarget);
     }
 
@@ -66,7 +66,8 @@ internal sealed class GingerDesktopSession : IDisposable
         => ReadOnceAsync(token, previous, word: word, enabled: enabled);
 
     private async Task<GingerDesktopObservation> ReadOnceAsync(CancellationToken token,
-        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false, bool enabled = true)
+        GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false, bool enabled = true,
+        bool allowScanSearchReview = false)
     {
         token.ThrowIfCancellationRequested();
         if ((position.HasValue || word is not null) && previous is null || position.HasValue && word is not null)
@@ -75,6 +76,7 @@ internal sealed class GingerDesktopSession : IDisposable
             throw new InvalidDataException("Неверная позиция строки Ginger.");
         var folder = Path.Combine(DirectoryPath, Guid.NewGuid().ToString("N"));
         var args = new List<string> { "-OutputDirectory", folder };
+        if (allowScanSearchReview) args.Add("-AllowScanSearchReview");
         if (prepare)
         {
             if (previous is not null || position.HasValue || word is not null)
@@ -93,14 +95,20 @@ internal sealed class GingerDesktopSession : IDisposable
                 if (ChooseSearchWord is not null) args.Add("-RequireFreshFilterContext");
             }
         }
-        // Preparation and the two complete candidate contexts can exceed a minute
-        // on the user's price list. Keep a finite budget and immediate user Stop;
-        // a deadline is a failure, never an instruction to retry navigation.
-        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), TimeSpan.FromSeconds(120), token, DirectoryPath);
+        // A single full-table MSAA snapshot can take over two minutes. Each step
+        // also rechecks the table after reading the candidate panels.
+        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), TimeSpan.FromMinutes(12), token, DirectoryPath);
         token.ThrowIfCancellationRequested();
         using var document = JsonDocument.Parse(json);
         var observed = new GingerDesktopObservation(folder, document.RootElement);
         previous?.RequireSameSource(observed, position);
+        if (observed.SourceQueryMismatch)
+        {
+            if (!allowScanSearchReview) throw new InvalidDataException("Проверка поиска не была запрошена для прохода.");
+            const string reason = "После двух чтений слова поиска не соответствуют выделенной строке. Кандидаты не проверялись.";
+            Record(reason);
+            throw new GingerSearchReviewRequiredException(observed, reason, folder);
+        }
         Record($"Прочитана строка {observed.Position}/{observed.Count}: {observed.Title}. Кандидатов: {observed.CandidateCount}" +
             (observed.NeedsFilters ? "; требуется сужение, содержимое кандидатов не прочитано." : "."));
         return observed;

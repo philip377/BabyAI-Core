@@ -304,9 +304,9 @@ public sealed partial class MainWindow
                     // Initial preparation and Next may both encounter overflow.
                     // Keep the actual row from the signal, never the prior row.
                     var item = new GingerChatItem(observation.Supplier, observation.Document, observation.Position,
-                        observation.Title, observation.Linked, observation.NeedsFilters ? [] : observation.Candidates);
+                        observation.Title, observation.Linked, observation.NeedsFilters || observation.SourceQueryMismatch ? [] : observation.Candidates);
                     return new(item, observation.Count, observation.ProcessId, observation.TableHandle,
-                        observation.Directory, new(ex.Reason, observation.CandidateCount, ex.EvidenceDirectory));
+                        observation.Directory, new(ex.Reason, observation.SourceQueryMismatch ? null : observation.CandidateCount, ex.EvidenceDirectory));
                 }
             }
             async Task<GingerChatScanRow> Read(CancellationToken token)
@@ -387,9 +387,12 @@ public sealed partial class MainWindow
             {
                 batch = new(first =>
                 {
+                    batchRequest.RequireStartingPosition(first.Item.Position);
                     batchPermit = GingerBatchPermit.Create(Path.Combine(session.DirectoryPath, "batch"),
-                        chatId!, taskRunId, first, batchRequest.Count, batchRequest.DeadlineUtc);
-                    session.Record($"Пользователь разрешил один автоматический проход текущего прайса: до {batchRequest.Count} проверенных сопоставлений, срок {batchRequest.DeadlineUtc.ToLocalTime():HH:mm}. Спорные строки не входят в счётчик.");
+                        chatId!, taskRunId, first, batchRequest.Count, batchRequest.DeadlineUtc, limitVisitedRows: batchRequest.LimitVisitedRows);
+                    session.Record(batchRequest.LimitVisitedRows
+                        ? $"Пользователь разрешил контрольный проход: до {batchRequest.Count} строк начиная со строки {first.Item.Position}, включая пропуски. Срок {batchRequest.DeadlineUtc.ToLocalTime():HH:mm}."
+                        : $"Пользователь разрешил один автоматический проход текущего прайса: до {batchRequest.Count} проверенных сопоставлений, срок {batchRequest.DeadlineUtc.ToLocalTime():HH:mm}. Спорные строки не входят в счётчик.");
                     return batchPermit;
                 }, async (before, candidate, token) =>
                 {
@@ -470,7 +473,7 @@ public sealed partial class MainWindow
                         await RequireSearchRun(token);
                         SetGingerCaptureMode(true);
                         return await ObserveForScan(() => session.ObserveAsync(token, observation, before.Item.Position + 1,
-                            prepareFiltersOnOverflow: true), token);
+                            prepareFiltersOnOverflow: true, allowScanSearchReview: true), token);
                     },
                     async (before, token) =>
                     {
@@ -492,7 +495,8 @@ public sealed partial class MainWindow
                         proposedCandidate = null;
                     }, Compare, Report, batch);
                 scan = await flow.RunAsync(cancellation.Token);
-                proposal = scan.ReachedLimit ? "Заданный лимит проверенных сопоставлений достигнут."
+                proposal = scan.ReachedRowLimit ? "Контрольный диапазон строк пройден."
+                    : scan.ReachedLimit ? "Заданный лимит проверенных сопоставлений достигнут."
                     : scan.Proposal is null ? "В открытом прайсе больше нет следующих строк."
                     : $"{scan.Row.Item.Supplier} · документ {scan.Row.Item.Document} · строка {scan.Row.Item.Position}\n{scan.Row.Item.Title}\n{scan.Proposal}";
             }
@@ -518,7 +522,11 @@ public sealed partial class MainWindow
             if (batchRequest is not null && scan is not null)
             {
                 taskState = scan.ReachedLimit ? GingerChatTaskState.Matched : GingerChatTaskState.End;
-                summary = $"Проверено сопоставлений: {batchPermit?.VerifiedCount ?? 0} из {batchRequest.Count}. " +
+                summary = batchRequest.LimitVisitedRows
+                    ? $"Просмотрено строк: {scan.AlreadyLinkedCount + scan.DeferredCount + scan.MatchedCount} из {batchRequest.Count}. " +
+                      $"Сопоставлено и проверено: {scan.MatchedCount}. Уже сопоставлено: {scan.AlreadyLinkedCount}. Отложено: {scan.DeferredCount}. " +
+                      (scan.ReachedRowLimit ? "Контрольный диапазон пройден." : "Достигнут конец открытого прайса.")
+                    : $"Проверено сопоставлений: {batchPermit?.VerifiedCount ?? 0} из {batchRequest.Count}. " +
                     (scan.ReachedLimit ? "Лимит задания достигнут." : "Достигнут конец открытого прайса.") +
                     $" Отложено для разбора: {deferred.Count}. Документ оставлен открытым.";
                 notificationKind = deferred.Count > 0 ? GingerNotificationKind.ManualReview : GingerNotificationKind.RunFinished;
@@ -604,7 +612,10 @@ public sealed partial class MainWindow
         {
             if (batchRequest is not null)
             {
-                summary += $" Учтено по проверенным результатам: {batchPermit?.VerifiedCount ?? 0}/{batchRequest.Count}.";
+                if (!batchRequest.LimitVisitedRows)
+                    summary += $" Учтено по проверенным результатам: {batchPermit?.VerifiedCount ?? 0}/{batchRequest.Count}.";
+                else if (taskState != GingerChatTaskState.End)
+                    summary += $" Сопоставлено и проверено: {batchPermit?.VerifiedCount ?? 0}.";
                 if (batchPermit is not null) transcript.AppendLine("Журнал автоматического прохода: " + Path.Combine(session!.DirectoryPath, "batch"));
             }
             RecordGingerTaskResult(chatId, taskRunId, taskStarted, taskState, deferred.Count, summary);

@@ -202,7 +202,7 @@ public sealed partial class MainWindow
     {
         token.ThrowIfCancellationRequested();
         // A saved-row revisit must validate its target before any additive filter input.
-        var fresh = await session.ObserveAsync(token, prepare: true, prepareFiltersOnOverflow: revisit is null);
+        var fresh = await session.ObserveAsync(token, prepare: true, prepareFiltersOnOverflow: revisit is null, allowScanSearchReview: revisit is null);
         token.ThrowIfCancellationRequested();
         if (revisit is null) return fresh;
 

@@ -20,6 +20,28 @@ static class Tests
 
     internal static async Task Run()
     {
+        using (var s = new Scenario(40, 10, start: 5, control: true))
+        {
+            s.Linked.Add(6); s.Empty.Add(10); s.Manual.Add(14);
+            var result = await s.Run();
+            Check(result.ReachedRowLimit && !result.ReachedEnd && result.MatchedCount == 7 &&
+                result.DeferredCount == 2 && result.AlreadyLinkedCount == 1, "Visited limit must include every disposition");
+            Check(result.Row.Item.Position == 14 && s.Nexts == 9, "Advanced outside the ten authorized rows");
+            await Reject(() => s.Permit!.Reserve(s.Row(15), "Candidate 15"), "reservation after control range");
+            await Reject(() => s.Permit!.Reserve(s.Row(4), "Candidate 4"), "reservation before control range");
+        }
+        using (var s = new Scenario(4, 10, start: 3, control: true))
+        {
+            var result = await s.Run();
+            Check(result.ReachedEnd && !result.ReachedRowLimit && s.Nexts == 1 && result.MatchedCount == 2,
+                "Short remaining document incorrectly reported a complete ten-row range");
+        }
+        using (var s = new Scenario(3, 1, control: true))
+        {
+            var result = await s.Run();
+            Check(result.ReachedRowLimit && result.MatchedCount == 1 && s.Nexts == 0,
+                "Single-row control run advanced after a verified match");
+        }
         using (var s = new Scenario(40, 30))
         {
             s.Linked.Add(1); s.Manual.Add(2); s.Empty.Add(3);
@@ -151,7 +173,7 @@ static class Tests
         Console.WriteLine($"Ginger batch: {_checks} checks PASS; pure flow/real receipt validation, temporary files only, no UI/model/driver.");
     }
 
-    private sealed class Scenario(int count, int limit) : IDisposable
+    private sealed class Scenario(int count, int limit, int start = 1, bool control = false) : IDisposable
     {
         internal readonly string Root = Path.Combine(Path.GetTempPath(), "BabyAI-Batch-" + Guid.NewGuid().ToString("N"));
         internal DateTimeOffset Now = new(2026, 11, 29, 0, 0, 0, TimeSpan.Zero);
@@ -169,12 +191,12 @@ static class Tests
             Path.Combine(Root, "observation-" + position));
         internal GingerBatchPermit Authorize()
         {
-            Permit = GingerBatchPermit.Create(Path.Combine(Root, "permit"), "chat", "run", Row(1), limit, Now.AddHours(1), () => Now);
+            Permit = GingerBatchPermit.Create(Path.Combine(Root, "permit"), "chat", "run", Row(start), limit, Now.AddHours(1), () => Now, control);
             if (FailSave == "reserve") Directory.CreateDirectory(Path.Combine(Permit.DirectoryPath, "attempt-0001.json"));
             return Permit;
         }
         internal Task<GingerChatScanResult> Run(CancellationToken token = default, bool preview = false)
-            => new GingerChatScanFlow(_ => Task.FromResult(Row(1)), (row, _) => Task.FromResult(row),
+            => new GingerChatScanFlow(_ => Task.FromResult(Row(start)), (row, _) => Task.FromResult(row),
                 (row, _) =>
                 {
                     Nexts++; Events.Add("next:" + row.Item.Position);

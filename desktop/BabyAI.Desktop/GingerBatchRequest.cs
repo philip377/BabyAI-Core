@@ -15,12 +15,20 @@ internal sealed record GingerBatchRequest
     internal static readonly TimeSpan MaximumExplicitDuration = TimeSpan.FromHours(4);
 
     private static readonly Regex Command = new(
-        @"\Aсопоставь +(?<count>[1-9]|[12][0-9]|30) +(?<noun>позицию|позиции|позиций|товар|товара|товаров) +текущего +прайса +автоматически(?: +до +(?<hour>[01][0-9]|2[0-3]):(?<minute>[0-5][0-9]))?[.!]?\z",
+        @"\A(?<control>контрольный +проход: +)?сопоставь +(?<count>[1-9]|[12][0-9]|30) +(?<noun>позицию|позиции|позиций|товар|товара|товаров) +текущего +прайса +автоматически(?: +со +строки +(?<start>[1-9][0-9]{0,2}))?(?: +до +(?<hour>[01][0-9]|2[0-3]):(?<minute>[0-5][0-9]))?[.!]?\z",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
 
     internal int Count { get; }
+    internal bool LimitVisitedRows { get; private init; }
+    internal int? ExpectedFirstPosition { get; private init; }
     internal DateTimeOffset DeadlineUtc { get; }
+
+    internal void RequireStartingPosition(int actual)
+    {
+        if (ExpectedFirstPosition is int expected && actual != expected)
+            throw new InvalidDataException($"В Ginger выбрана строка {actual}. Для контрольного прохода требуется строка {expected}. Сопоставление остановлено.");
+    }
 
     private GingerBatchRequest(int count, DateTimeOffset deadlineUtc)
     {
@@ -53,6 +61,14 @@ internal sealed record GingerBatchRequest
         var goods = ending switch { 0 => "товар", 1 => "товара", _ => "товаров" };
         if (noun != positions && noun != goods) return false;
 
+        int? start = null;
+        if (match.Groups["start"].Success)
+        {
+            if (!match.Groups["control"].Success) return false;
+            start = int.Parse(match.Groups["start"].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+            if (start > 500) return false;
+        }
+
         DateTimeOffset deadline;
         try
         {
@@ -82,7 +98,11 @@ internal sealed record GingerBatchRequest
             }
         }
         catch (ArgumentOutOfRangeException) { return false; }
-        request = new GingerBatchRequest(count, deadline.ToUniversalTime());
+        request = new GingerBatchRequest(count, deadline.ToUniversalTime())
+        {
+            LimitVisitedRows = match.Groups["control"].Success,
+            ExpectedFirstPosition = start
+        };
         return true;
     }
 }

@@ -44,6 +44,22 @@ internal static class BatchRequestTests
     internal static void Run()
     {
         Accepted(Thirty, Now, 30, Now.AddHours(2));
+        Check(GingerBatchRequest.TryParse("Контрольный проход: Сопоставь 10 позиций текущего прайса автоматически", Now, out var control)
+            && control!.LimitVisitedRows && control.Count == 10, "Explicit visited-row limit missing");
+        Check(GingerBatchRequest.TryParse(Thirty, Now, out var ordinary) && !ordinary!.LimitVisitedRows, "Changed ordinary success quota");
+        const string bounded = "Контрольный проход: Сопоставь 10 позиций текущего прайса автоматически";
+        Check(GingerBatchRequest.TryParse(bounded + " со строки 18", Now, out var exact) &&
+            exact!.LimitVisitedRows && exact.ExpectedFirstPosition == 18, "Explicit start lost");
+        exact!.RequireStartingPosition(18);
+        bool blocked = false;
+        try { exact.RequireStartingPosition(13); }
+        catch (InvalidDataException) { blocked = true; }
+        Check(blocked, "Control run accepted another starting position");
+        ordinary!.RequireStartingPosition(13);
+        Rejected(Thirty + " со строки 18");
+        Rejected(bounded + " со строки 0");
+        Rejected(bounded + " со строки 501");
+        Rejected("Не запускай контрольный проход: " + Thirty);
         Accepted(Thirty + " до 05:00", Now, 30, new(2026, 11, 29, 5, 0, 0, Now.Offset));
         Accepted("  СОПОСТАВЬ  30  ТОВАРОВ ТЕКУЩЕГО ПРАЙСА АВТОМАТИЧЕСКИ!  ", Now, 30, Now.AddHours(2));
         Accepted(Thirty + ".", Now, 30, Now.AddHours(2));

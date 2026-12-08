@@ -17,6 +17,7 @@ internal sealed record GingerDesktopObservation
     public long ProcessId => Data.GetProperty("process_id").GetInt64();
     public long TableHandle => Source.GetProperty("TableHandle").GetInt64();
     public bool NeedsFilters => Data.GetProperty("status").GetString() == "needs_filters";
+    public bool SourceQueryMismatch => Data.GetProperty("status").GetString() == "source_query_mismatch";
     public long CandidateCount => NeedsFilters ? Data.GetProperty("candidate_count").GetInt64() : Data.GetProperty("candidates").GetArrayLength();
     public bool Linked => Source.GetProperty("LinkedProductText").GetString() is not ("<не указано" or "<не указано>");
     internal JsonElement Words => Data.GetProperty("words");
@@ -33,7 +34,7 @@ internal sealed record GingerDesktopObservation
     {
         Object(data);
         var status = Text(data, "status", 32);
-        if (status is not ("observed" or "needs_filters")) throw Invalid("статус наблюдения");
+        if (status is not ("observed" or "needs_filters" or "source_query_mismatch")) throw Invalid("статус наблюдения");
         if (!string.Equals(Text(data, "directory", 32768), directory, StringComparison.OrdinalIgnoreCase))
             throw Invalid("папка наблюдения");
         Field(data, "search_completion_verified", JsonValueKind.False);
@@ -48,6 +49,18 @@ internal sealed record GingerDesktopObservation
         Field(source, "IdentityVerified", JsonValueKind.False);
         Field(source, "CanMatch", JsonValueKind.False);
 
+        if (status == "source_query_mismatch")
+        {
+            Field(data, "query_words_match_source", JsonValueKind.False);
+            Field(data, "can_match", JsonValueKind.False);
+            if (data.TryGetProperty("words", out _) || data.TryGetProperty("candidates", out _) ||
+                data.TryGetProperty("candidate_count", out _) ||
+                source.GetProperty("LinkedProductText").GetString() is not ("<не указано" or "<не указано>"))
+                throw Invalid("наблюдение для ручной проверки поиска");
+            Directory = directory;
+            Data = data.Clone();
+            return;
+        }
         var words = Field(data, "words", JsonValueKind.Array);
         if (words.GetArrayLength() > 256) throw Invalid("число слов поиска");
         int index = 0;
@@ -89,6 +102,7 @@ internal sealed record GingerDesktopObservation
 
     public void RequireComplete()
     {
+        if (SourceQueryMismatch) throw Invalid("слова поиска не соответствуют выделенной строке");
         if (NeedsFilters)
             throw new InvalidDataException($"Список Ginger слишком широкий: {CandidateCount} кандидатов, предел полного чтения — 256. Сузьте поиск вручную и повторите разбор этой строки.");
     }

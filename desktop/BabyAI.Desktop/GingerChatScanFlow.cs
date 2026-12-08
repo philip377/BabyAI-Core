@@ -4,9 +4,10 @@ internal sealed record GingerChatScanRow(GingerChatItem Item, int Count, long Pr
     long TableHandle, string ObservationDirectory, GingerChatSearchReview? SearchReview = null);
 // An incomplete candidate read is explicitly represented here, never inferred
 // from the empty array used by an overflow observation.
-internal sealed record GingerChatSearchReview(string Reason, long CandidateCount, string EvidenceDirectory);
+internal sealed record GingerChatSearchReview(string Reason, long? CandidateCount, string EvidenceDirectory);
 internal sealed record GingerChatScanResult(GingerChatScanRow Row, string? Proposal,
-    int DeferredCount, int AlreadyLinkedCount, bool ReachedEnd, int MatchedCount = 0, bool ReachedLimit = false);
+    int DeferredCount, int AlreadyLinkedCount, bool ReachedEnd, int MatchedCount = 0, bool ReachedLimit = false,
+    bool ReachedRowLimit = false);
 internal sealed record GingerChatComparison(string Proposal, string? Candidate);
 
 // Preview by default. Explicit batch execution is a separate scoped capability;
@@ -92,7 +93,7 @@ internal sealed class GingerChatScanFlow(
                             permit.RecordVerified(row, comparison.Candidate, matched.ReceiptDirectory);
                             row = matched.Row;
                             report(GingerChatStage.Comparing, $"Сопоставление строки {row.Item.Position} проверено в Ginger. Выполнено в этом проходе: {permit.VerifiedCount} из {permit.Limit}.");
-                            if (permit.VerifiedCount == permit.Limit)
+                            if (permit.LastAllowedPosition is null && permit.VerifiedCount == permit.Limit)
                             {
                                 report(GingerChatStage.Completed, $"Лимит задания достигнут: проверено сопоставлений {permit.VerifiedCount} из {permit.Limit}. Документ оставлен открытым.");
                                 return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, true);
@@ -113,6 +114,11 @@ internal sealed class GingerChatScanFlow(
                             : $"Строка {row.Item.Position}: однозначный выбор не подтверждён. Сохранил для ручного разбора: {row.Item.Title}\n{comparison.Proposal}");
                         token.ThrowIfCancellationRequested();
                     }
+                }
+                if (permit?.LastAllowedPosition == row.Item.Position)
+                {
+                    report(GingerChatStage.Completed, $"Контрольный проход завершён. Просмотрено строк: {seen.Count}. Проверено сопоставлений: {permit.VerifiedCount}.");
+                    return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, ReachedRowLimit: true);
                 }
                 if (row.Item.Position == row.Count)
                 {

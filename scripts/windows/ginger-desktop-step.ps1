@@ -10,11 +10,13 @@ param(
  [string]$RecentDocumentFile,
  [switch]$AllowSelectedPrice,
  [switch]$ConfirmNavigation,
- [switch]$RequireFreshFilterContext
+ [switch]$RequireFreshFilterContext,
+ [switch]$AllowScanSearchReview
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 if($RequireFreshFilterContext -and $Operation -ne 'Filter'){throw 'Fresh filter context is only valid for Filter'}
+if($AllowScanSearchReview -and $Operation -eq 'Filter'){throw 'Filter input cannot return a scan-only row'}
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-navigation.ps1'))
 $openPriceList = & ([scriptblock]::Create($source.Substring(0,$source.IndexOf('$processes = @(')) + "`n" + '${function:Open-GingerPriceList}'))
@@ -214,6 +216,7 @@ if($Operation -in @('Select','Filter')){Write-ReadStage 'table_after_input';$row
 $searchDeadline=[Diagnostics.Stopwatch]::StartNew()
 $busyObservationRetried=$false
 $pendingObservationRetried=$false
+$priorMismatch=$false
 do {
  Write-ReadStage 'search_pair'
  # A product overflow permits only a separate, verified filter-only context.
@@ -236,7 +239,7 @@ do {
    [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductRows($window,$ownerId),$true)
    # A full read on a large price can already take over ten seconds. Permit
    # exactly one fresh read rather than expiring before the first retry. The
-   # desktop session's 120-second process deadline still bounds the operation.
+   # desktop session's process deadline still bounds the operation.
    if($pendingObservationRetried){throw 'Ginger search did not settle after one additional observation; no input retry'}
    $pendingObservationRetried=$true
    Write-ReadStage 'search_pending'
@@ -269,6 +272,22 @@ do {
  # The first full observation itself can exceed ten seconds on a real price.
  # Share the one-extra-read budget with pending overflow, rather than accepting
  # a stale result or retrying input. The outer process deadline still applies.
+ if($AllowScanSearchReview){
+  $selected=@($rows | Where-Object Selected)
+  if($selected.Count -ne 1){throw 'Exactly one selected product required'}
+  $selectedSource=$selected[0].Observation
+  [GingerMenuAccess]::RequireSameSelectedProduct($selectedSource,$second.SearchWords.Source)
+  if($Operation -eq 'Select' -and $selectedSource.ObservedRowPosition -ne $Position){throw 'Selected position changed'}
+  if($priorMismatch -and $selectedSource.LinkedProductText -cin @('<не указано','<не указано>')){
+   # Navigation evidence only. No accepted search/filter context exists for this row.
+   [pscustomobject]@{process_id=$ownerId;rows=$rows} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8
+   Write-ReadStage 'source_query_mismatch_review'
+   [pscustomobject]@{status='source_query_mismatch';directory=$OutputDirectory;source=$selectedSource;
+    row_count=$rows.Length;process_id=$ownerId;query_words_match_source=$false;can_match=$false;search_completion_verified=$false} | ConvertTo-Json -Depth 8
+   return
+  }
+  $priorMismatch=$true
+ }
  if($pendingObservationRetried){throw 'Search query differs from source after one additional observation; no input retry'}
  $pendingObservationRetried=$true
  Write-ReadStage 'search_pending'

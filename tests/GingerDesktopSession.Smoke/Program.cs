@@ -107,6 +107,18 @@ internal static class FilterFlowTests
         Check(full.Data.GetProperty("candidates")[255].GetProperty("DescriptionText").GetString() == "Unabridged details 256", "Full JSON was reduced");
         var zero = Observe("zero", 0);
         Check(!zero.NeedsFilters && zero.Candidates.Length == 0, "Real complete zero is distinct from overflow");
+        var mismatch = Fixture("mismatch", 0);
+        mismatch["status"] = "source_query_mismatch";
+        mismatch.Remove("words");
+        mismatch.Remove("candidates");
+        mismatch["query_words_match_source"] = false;
+        mismatch["can_match"] = false;
+        var review = Read(mismatch);
+        Check(review.SourceQueryMismatch && !review.NeedsFilters, "Mismatch offered automatic filtering");
+        Throws<InvalidDataException>(() => _ = review.Candidates, "Mismatch offered comparison");
+        Throws<InvalidDataException>(review.RequireComplete, "Mismatch offered matching");
+        mismatch["candidate_count"] = 0;
+        Throws<InvalidDataException>(() => Read(mismatch), "Mismatch falsely reported an empty catalog");
 
         void Reject(Action<JsonObject> mutate, int count = 278)
         {

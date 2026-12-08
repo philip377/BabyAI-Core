@@ -170,7 +170,7 @@ namespace BabyAI.Desktop
     {
         internal static int Calls;
         internal Task<GingerDesktopObservation> ObserveAsync(CancellationToken token, GingerDesktopObservation? previous = null,
-            int position = 0, bool prepare = false, bool prepareFiltersOnOverflow = false)
+            int position = 0, bool prepare = false, bool prepareFiltersOnOverflow = false, bool allowScanSearchReview = false)
         {
             Calls++;
             throw new Exception("Dialog routing must not invoke the Ginger driver");

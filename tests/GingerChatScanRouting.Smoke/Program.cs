@@ -59,6 +59,7 @@ internal static class ScanRoutingTests
         await StillBroadCannotCompareDeferOrAdvance();
         await ModelSearchRoutesThroughChat();
         await SearchDeclineDefersFreshRowThenShowsNextPair();
+        await MismatchedQueryIsDeferredBeforeNext();
         await SearchDeclineAtEndHasNoPairCards();
         await SearchFailuresNeverBecomeDeferrals();
         await RevisitSearchDeclineStaysOnItsRow();
@@ -519,6 +520,35 @@ internal static class ScanRoutingTests
             json.Remove("candidates");
         }
         return new(directory, JsonSerializer.SerializeToElement(json));
+    }
+
+    private static async Task MismatchedQueryIsDeferredBeforeNext()
+    {
+        using var fixture = new Fixture(count: 3);
+        var first = fixture.Scenario.Rows[0];
+        fixture.Scenario.Rows[0] = Observation(first.Directory, first.Position, first.Count, true, first.Candidates);
+        var original = fixture.Scenario.Rows[1];
+        var json = JsonNode.Parse(original.Data.GetRawText())!.AsObject();
+        json["status"] = "source_query_mismatch";
+        json["query_words_match_source"] = false;
+        json["can_match"] = false;
+        json.Remove("words");
+        json.Remove("candidates");
+        var mismatch = new GingerDesktopObservation(original.Directory, JsonSerializer.SerializeToElement(json));
+        fixture.Scenario.Rows[1] = mismatch;
+        var last = fixture.Scenario.Rows[2];
+        fixture.Bridge.Replies.Enqueue(() => Result(last.Candidates[0]));
+        fixture.Scenario.BeforeNext = before => {
+            if (before.Position != mismatch.Position) return;
+            var saved = fixture.Store.Read().Single();
+            Check(saved.Position == mismatch.Position && saved.ObservationDirectory == mismatch.Directory &&
+                saved.Reason == GingerDeferredRows.SearchReviewPrefix + "Synthetic query mismatch",
+                "Missing durable mismatch reason before next");
+        };
+        await fixture.Run();
+        Check(fixture.Scenario.NextPositions.SequenceEqual(new[]{2, 3}) && fixture.Scenario.FilterActions == 0 &&
+            fixture.Bridge.Comparisons.Single().Source == last.Title && fixture.Scenario.MatchCalls.Count == 0,
+            "Mismatch blocked progress or gave the stale panel authority");
     }
 
     private static async Task SearchDeclineDefersFreshRowThenShowsNextPair()
