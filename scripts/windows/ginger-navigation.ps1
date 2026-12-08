@@ -164,14 +164,18 @@ public static class GingerMenuAccess {
         return (value ?? "").Replace("&", "").Trim().ToLowerInvariant();
     }
     public static void RequireWindow(IntPtr root, uint process) {
-        uint owner;
-        if (root == IntPtr.Zero || process == 0 || GetWindowThreadProcessId(root, out owner) == 0 || owner != process)
-            throw new InvalidOperationException("Ginger window changed");
-        // Avoid entering MSAA while Ginger's UI thread is already unresponsive.
-        // This is a preflight observation, not proof that a later COM call cannot block.
-        IntPtr response;
-        if(SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,200,out response)==IntPtr.Zero)
-            throw new GingerUiBusyException();
+        // Retry only WM_NULL. Never replay a navigation or matching action.
+        for (int attempt = 0; ; attempt++) {
+            uint owner;
+            if (root == IntPtr.Zero || process == 0 || GetWindowThreadProcessId(root, out owner) == 0 || owner != process)
+                throw new InvalidOperationException("Ginger window changed");
+            IntPtr response;
+            if (SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,200,out response) != IntPtr.Zero)
+                break;
+            if (attempt == 2)
+                throw new GingerUiBusyException();
+            System.Threading.Thread.Sleep(100);
+        }
         IntPtr popup = GetLastActivePopup(root);
         if (popup != root && popup != IntPtr.Zero && IsWindowVisible(popup))
             throw new InvalidOperationException("A modal or owned window requires attention");
@@ -552,7 +556,13 @@ public static class GingerMenuAccess {
         SetForegroundWindow(root);
         if(GetForegroundWindow()!=root) {
             // Standard process activation; never sends a synthetic Alt key or clicks a taskbar position.
-            Microsoft.VisualBasic.Interaction.AppActivate(checked((int)process));
+            try {
+                Microsoft.VisualBasic.Interaction.AppActivate(checked((int)process));
+            } catch (ArgumentException) {
+                // AppActivate may miss a live process while foreground activation is pending.
+                // Verify the exact HWND and PID before allowing the observation loop below.
+                RequireWindow(root,process);
+            }
         }
         // Activation can complete asynchronously; wait only for observation, never retry input.
         var activation=System.Diagnostics.Stopwatch.StartNew();
