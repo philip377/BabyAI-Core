@@ -343,15 +343,16 @@ def test_catalogue_tester_proof_accepts_only_the_bare_literal_inside_title(marke
     assert result['lesson_evidence']['tester_scope_evidence']['candidates'][-1]['marking_evidence']['candidate']['tester']['evidence'] == marker
 
 
-def test_parenthesized_tester_quote_is_not_the_admitted_bare_literal():
+def test_parenthesized_tester_quote_supplies_the_admitted_bare_literal():
     request = copy.deepcopy(REQUEST)
     alternate = 'Mont Blanc EXPLORER edp 30ml (tester)'
     request['candidates'].append(alternate)
     provider = ScriptedProvider(request, markings={alternate: dict(
         concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence='(tester)'))})
-    with pytest.raises(ValueError, match='метка тестера'):
-        consult(provider, request, identity_first=True)
-    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == REQUEST['candidates'][1]
+    row = result['lesson_evidence']['tester_scope_evidence']['candidates'][-1]
+    assert row['marking_evidence']['candidate']['tester']['evidence'] == 'tester'
 
 
 @pytest.mark.parametrize('suffix', ['not tester', 'без тестер', 'tester tester', 'tester ТЕСТЕР'])

@@ -138,6 +138,18 @@ def test_exact_punctuated_word_bounded_evidence_is_preserved():
     assert result['attributes'] == dict(concentration='match', tester='match')
 
 
+@pytest.mark.parametrize('title,expected', [
+    ('Catalog EDP (тестер)', 'тестер'),
+    ('Catalog EDP без (тестер)', None),
+    ('Catalog EDP тестер', None),
+])
+def test_parenthesized_catalog_tester_quote(title, expected):
+    model = Model([fields(tester_evidence='(тестер)'), fields()])
+    result = review_markings(model, SOURCE, title)
+    assert result['candidate']['tester']['evidence'] == expected
+    assert result['candidate']['tester']['value'] == ('tester' if expected else 'unknown')
+
+
 @pytest.mark.parametrize('canonical,value', [
     (canonical, value) for canonical in ['edp', 'edt', 'edc', 'parfum']
     for value in ['edp', 'edt', 'edc', 'parfum'] if canonical != value

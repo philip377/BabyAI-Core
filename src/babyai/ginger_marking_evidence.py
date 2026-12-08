@@ -170,6 +170,14 @@ def review_markings(provider, source, candidate, *, lesson=''):
 
     lesson_evidence = review_marking_lessons(provider, lesson) if lesson.strip() else None
     candidate_fields = _extract(provider, dict(title=candidate))
+    # The catalog validator expects the literal token. A model may quote its
+    # enclosing parentheses too. Only narrow an already grounded, unique span.
+    tester = candidate_fields['tester']
+    quote = tester['evidence']
+    if (tester['value'] == 'tester' and quote and quote.startswith('(') and quote.endswith(')')
+            and _LITERAL_TESTER.fullmatch(quote[1:-1])
+            and len(list(_LITERAL_TESTER.finditer(candidate))) == 1):
+        tester['evidence'] = quote[1:-1]
     source_fields = _extract(provider, dict(title=source, supplier_lesson=lesson))
     if lesson_evidence is not None:
         source_fields = _apply_lesson_rules(source_fields, source, lesson_evidence['rules'])
