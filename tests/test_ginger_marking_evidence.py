@@ -107,7 +107,7 @@ def test_explicit_regular_marking_can_have_grounded_evidence():
 
 @pytest.mark.parametrize('title,name,evidence', [
     (SOURCE, 'concentration', 'eau de parfum'),  # Expansion absent from original title.
-    (SOURCE, 'concentration', 'edp'),  # Casing is not literal.
+    (SOURCE, 'concentration', 'edp'),  # No independent lesson definition to ground case repair.
     (SOURCE, 'concentration', 'DP'),  # Inside a word.
     ('Source EDPX tester 50ml', 'concentration', 'EDP'),  # Adjacent word character.
     ('Source EDP_ tester 50ml', 'concentration', 'EDP'),
@@ -569,3 +569,60 @@ def test_visual_tester_cannot_override_a_conflicting_grounded_lesson(value):
     result = learned_result('Source EDP TECTEP', fields(tester_evidence='TECTEP'),
                             [rule('TECTEP', 'tester', value)])
     assert result['attributes']['tester'] == 'unknown'
+
+
+@pytest.mark.parametrize('code', ['EDP', 'EDT'])
+def test_unique_literal_concentration_survives_unknown_and_case_only_quote(code):
+    source = f'Orbit (M) 50 ml {code} tester'
+    candidate = f'Orbit {code.lower()} 50ml (tester)'
+    definition = f'{code} specifies concentration.'
+    lesson = '(M) means male. ' + definition
+    rules = [dict(marking='(M)', attribute='concentration', value='unknown', quote='(M) means male.'),
+             dict(marking=code, attribute='concentration', value=code.lower(), quote=definition)]
+    for candidate_answer in [fields('unknown', None), fields(code.lower(), code)]:
+        result = review_markings(Model([candidate_answer, fields('unknown', None)], rules),
+                                 source, candidate, lesson=lesson)
+        assert result['attributes'] == {'concentration': 'match', 'tester': 'match'}
+        assert result['source']['concentration']['evidence'] == code
+        assert result['candidate']['concentration']['evidence'] == code.lower()
+        assert not result['can_match']
+
+
+@pytest.mark.parametrize('title', ['Orbit not EDP 50ml', 'Orbit EDP? 50ml',
+    'Orbit EDP EDT 50ml', 'Orbit EDP EDP 50ml', 'Orbit EDP набор 50ml', 'Orbit 50ml EDP + 5ml',
+    'Orbit EDP 2 x 50ml', 'Orbit EDPX 50ml', 'Orbit 50ml', 'Orbit EDP'])
+def test_ambiguous_or_composite_title_keeps_unknown_concentration(title):
+    rules = [rule('EDP', 'concentration', 'edp')]
+    result = review_markings(Model([fields(), fields('unknown', None)], rules),
+                             title, CANDIDATE, lesson=rules[0]['quote'])
+    assert result['attributes']['concentration'] == 'unknown'
+
+
+@pytest.mark.parametrize('title', ['Orbit 50ml EDP (тв)', 'Orbit 50ml EDT ПВ',
+    'Orbit 50ml EDP духи', 'Orbit 50ml EDT perfume', 'Orbit 50ml EDP экстракт духов',
+    'Orbit 50ml EDP отсутствует', 'Orbit 50ml (EDT) absent'])
+@pytest.mark.parametrize('side', ['source', 'candidate'])
+def test_catalog_alias_or_absence_vetoes_recovery_of_unknown(title, side):
+    unspecified = fields('unknown', None)
+    code = 'EDP' if 'EDP' in title else 'EDT'
+    rules = [rule(code, 'concentration', code.lower())]
+    other = f'Sample {code} 50ml tester'
+    if side == 'source':
+        result = review_markings(Model([fields(code.lower(), code), unspecified], rules),
+                                 title, other, lesson=rules[0]['quote'])
+    else:
+        result = review_markings(Model([unspecified, fields(code.lower(), code)], rules),
+                                 other, title, lesson=rules[0]['quote'])
+    assert result[side]['concentration'] == {'value': 'unknown', 'evidence': None}
+    assert result['attributes']['concentration'] == 'unknown'
+
+
+def test_genuine_unknown_or_contradictory_lesson_keeps_veto_with_literal_edp():
+    source = 'Orbit (M) 50ml EDP tester'
+    for value, quote in [('unknown', '(M) means male or undisclosed concentration.'),
+                         ('edt', '(M) means EDT.')]:
+        rules = [dict(marking='(M)', attribute='concentration', value=value, quote=quote),
+                 rule('EDP', 'concentration', 'edp')]
+        result = review_markings(Model([fields(), fields('unknown', None)], rules),
+                                 source, CANDIDATE, lesson=quote + ' ' + rules[1]['quote'])
+        assert result['attributes']['concentration'] == 'unknown'

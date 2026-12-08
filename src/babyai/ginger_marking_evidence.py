@@ -3,6 +3,8 @@ import json
 import re
 
 from .ginger_marking_lessons import review_marking_lessons
+from .ginger_supplier_matcher import _CONCENTRATIONS as catalog_concentrations
+from .ginger_volume_evidence import _read as read_single_bottle_measure
 
 
 _VALUES = {
@@ -63,7 +65,22 @@ def _negated_at(text, start):
     return bool(_NEGATIVE_PREFIX.search(text[:start]))
 
 
-def _parse(raw, title):
+def _literal_bottle_concentration(title):
+    """Recover only a single literal abbreviation on a single, measured item."""
+    matches = list(_CANONICAL_CONCENTRATION.finditer(title))
+    if len(matches) != 1 or matches[0].group().lower() not in ('edp', 'edt'):
+        return None
+    if (re.search(r'[?+/]|(?<!\w)(?:не|нет|без|отсутствует|no|non|not|without|absent|free|или|or)(?!\w)', title, re.I)
+            or read_single_bottle_measure(title)['millilitres'] is None):
+        return None
+    code = matches[0].lastgroup
+    if any(other != code and re.search(pattern, title, re.I)
+           for other, pattern in catalog_concentrations):
+        return None
+    return dict(value=code, evidence=matches[0].group())
+
+
+def _parse(raw, title, literal=None, raw_fields=None):
     if not isinstance(raw, str) or len(raw) > 4000:
         raise ValueError('Некорректный ответ проверки обозначений.')
     try:
@@ -87,6 +104,16 @@ def _parse(raw, title):
                 raise ValueError('Для известного обозначения нужен фрагмент исходной строки.')
         elif not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 500:
             raise ValueError('Некорректный фрагмент обозначения.')
+
+    if raw_fields is not None:
+        raw_fields.append({name: field.copy() for name, field in fields.items()})
+
+    # A model can omit a lesson-confirmed literal or lowercase its quotation.
+    # Preserve an explicitly conflicting value or invented span for the usual vetoes.
+    field = fields['concentration']
+    if literal and (field['value'] == 'unknown' or
+                    (field['value'] == literal['value'] and field['evidence'].lower() == literal['value'])):
+        fields['concentration'] = literal
 
     for name, field in fields.items():
         evidence = field['evidence']
@@ -112,13 +139,13 @@ def _parse(raw, title):
     return fields
 
 
-def _extract(provider, payload):
+def _extract(provider, payload, literal, raw_fields=None):
     from .resident_native_brain import ResidentNativeBrainProvider
 
     prompt = _PROMPT + '\n' + json.dumps(payload, ensure_ascii=False)
     raw = (provider.generate_stream(prompt, None, max_tokens=256).text
            if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
-    return _parse(raw, payload['title'])
+    return _parse(raw, payload['title'], literal, raw_fields)
 
 
 def _apply_lesson_rules(fields, title, rules):
@@ -128,7 +155,8 @@ def _apply_lesson_rules(fields, title, rules):
     for name, field in fields.items():
         if field['value'] == 'unknown':
             continue
-        definitions = [rule for rule in applicable if rule['attribute'] == name]
+        definitions = [rule for rule in applicable if rule['attribute'] == name
+                       and not _gender_only_quote(rule)]
         values = {rule['value'] for rule in definitions}
         # Check all present markings, including when the extractor cited a literal
         # instead or claimed regular by absence. Ordering never resolves a conflict.
@@ -154,11 +182,29 @@ def _apply_lesson_rules(fields, title, rules):
     return fields
 
 
-def review_markings(provider, source, candidate, *, lesson=''):
+def _gender_only_quote(rule):
+    """Exclude a misclassified, purely gender-related definition from concentration vetoes."""
+    marking = rule['marking'].casefold()
+    if rule['attribute'] != 'concentration' or rule['value'] != 'unknown' or marking not in ('(m)', '(u)', '(l)'):
+        return False
+    quote = rule['quote'].casefold()
+    # Require the actual symbol to be explicitly defined by a gender word.
+    # A mixed/ambiguous quote or an explicit competing concentration keeps its veto.
+    if not re.search(re.escape(marking) + r'\s*(?:[-–—:=]|значит|означает|means|is)\s*'
+                     r'(?:муж(?:ской)?|жен(?:ский)?|унисекс|male|female|unisex)\b', quote):
+        return False
+    vocabulary = {'m', 'u', 'l', 'у', 'этого', 'поставщика', 'метка', 'метки', 'обозначают',
+                  'означают', 'означает', 'значит', 'пол', 'где', 'и', 'муж', 'мужской', 'жен',
+                  'женский', 'унисекс', 'means', 'is', 'male', 'female', 'unisex', 'gender', 'and'}
+    return set(re.findall(r'\w+', quote)) <= vocabulary
+
+
+def review_markings(provider, source, candidate, *, lesson='', source_extractions=None):
     """Compare independently grounded enums; unknowns and conflicts cannot grant authority.
 
     Lessons are independently read without titles or proposed attribute values.
-    Their bindings can only withdraw confidence, never repair an unknown value.
+    Recovery requires the same clean abbreviation on both bottles and a grounded
+    independent definition of that exact abbreviation. Unrelated codes cannot supply it.
     The regular/null convention means no tester marking after interpretation.
     All model extractions remain fallible evidence, not permission to act.
     """
@@ -169,7 +215,17 @@ def review_markings(provider, source, candidate, *, lesson=''):
         raise ValueError('Урок поставщика должен быть строкой не длиннее 4000 символов.')
 
     lesson_evidence = review_marking_lessons(provider, lesson) if lesson.strip() else None
-    candidate_fields = _extract(provider, dict(title=candidate))
+    source_literal = candidate_literal = None
+    if lesson_evidence:
+        first = _literal_bottle_concentration(source)
+        other = _literal_bottle_concentration(candidate)
+        if first and other and first['value'] == other['value']:
+            code = first['value']
+            definitions = {rule['value'] for rule in lesson_evidence['rules']
+                           if rule['attribute'] == 'concentration' and rule['marking'].casefold() == code}
+            if definitions == {code}:
+                source_literal, candidate_literal = first, other
+    candidate_fields = _extract(provider, dict(title=candidate), candidate_literal)
     # The catalog validator expects the literal token. A model may quote its
     # enclosing parentheses too. Only narrow an already grounded, unique span.
     tester = candidate_fields['tester']
@@ -178,7 +234,8 @@ def review_markings(provider, source, candidate, *, lesson=''):
             and _LITERAL_TESTER.fullmatch(quote[1:-1])
             and len(list(_LITERAL_TESTER.finditer(candidate))) == 1):
         tester['evidence'] = quote[1:-1]
-    source_fields = _extract(provider, dict(title=source, supplier_lesson=lesson))
+    source_fields = _extract(provider, dict(title=source, supplier_lesson=lesson),
+                             source_literal, raw_fields=source_extractions)
     if lesson_evidence is not None:
         source_fields = _apply_lesson_rules(source_fields, source, lesson_evidence['rules'])
     attributes = {}

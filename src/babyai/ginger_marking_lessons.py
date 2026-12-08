@@ -23,6 +23,8 @@ _PROMPT = (
     'Never translate, join fragments, copy unrelated definitions or invent a relation. '
     'If the lesson contains no concentration or tester definitions, return exactly {"rules":[]}. '
     'A lesson about fragrance-name spelling or capitalization alone has no such definitions. '
+    'Exclude gender definitions entirely, including (M), (U), (L) when they mean male, unisex or female. '
+    'Gender is neither a concentration nor a tester definition; never emit it as an unknown rule. '
     'Never return a bare list such as []; even an empty result must keep the {"rules":[]} object. '
     'If spelling advice and marking definitions occur together, retain all the marking definitions.'
 )

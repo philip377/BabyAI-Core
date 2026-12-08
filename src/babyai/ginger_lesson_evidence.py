@@ -144,17 +144,21 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
         # products. Review every such alternative; no unknown identity can enter
         # this fallback, and only a grounded tester conflict can exclude a name.
         scope_rows = []
+        source_extractions = []
         for index, title in enumerate(candidates):
             markings = None
             if index in matches:
-                markings = review_markings(provider, source, title, lesson=lesson)
+                markings = review_markings(provider, source, title, lesson=lesson,
+                                          source_extractions=source_extractions)
                 _validate_scope_markings(markings, source, title, lesson)
             scope_rows.append(dict(index=index, candidate=title, marking_evidence=markings))
         tester_scope = dict(source=source, candidates=scope_rows, can_match=False)
         reviewed = [scope_rows[index]['marking_evidence'] for index in matches]
-        if any(item['source'] != reviewed[0]['source']
+        if (len(source_extractions) != len(matches)
+                or any(fields != source_extractions[0] for fields in source_extractions[1:])
+                or any(item['source'] != reviewed[0]['source']
                or item.get('lesson_evidence') != reviewed[0].get('lesson_evidence')
-               for item in reviewed[1:]):
+               for item in reviewed[1:])):
             return None, None, dict(scope, tester_scope_evidence=tester_scope,
                 tester_scope_reason='Независимые проверки по-разному прочитали исходные обозначения '
                                     'или уроки; выбор по статусу тестера отменён.')

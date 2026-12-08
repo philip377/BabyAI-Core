@@ -241,7 +241,7 @@ def test_unknown_identity_prevents_tester_fallback_even_with_two_name_matches():
     assert 'EXPLORER PLATINUM' in result['explanation']
 
 
-@pytest.mark.parametrize('difference', ['source', 'lesson'])
+@pytest.mark.parametrize('difference', ['source', 'lesson', 'source-with-grounded-rule'])
 def test_inconsistent_source_or_lesson_interpretation_abstains_before_five_pair_checks(difference):
     request = copy.deepcopy(REQUEST)
     request['candidates'].append(request['candidates'][1] + ' tester')
@@ -250,11 +250,12 @@ def test_inconsistent_source_or_lesson_interpretation_abstains_before_five_pair_
         def generate(self, prompt):
             data = json.loads(prompt.rsplit('\n', 1)[1])
             answer = super().generate(prompt)
-            if difference == 'source' and data.get('title') == request['source'] and self.calls.count('marking-lessons') == 2:
+            if difference.startswith('source') and data.get('title') == request['source'] and self.calls.count('marking-lessons') == 2:
                 changed = json.loads(answer)
                 changed['concentration'] = dict(value='unknown', evidence=None)
                 return json.dumps(changed)
-            if difference == 'lesson' and set(data) == {'lesson'} and self.calls.count('marking-lessons') == 2:
+            if set(data) == {'lesson'} and (difference == 'source-with-grounded-rule' or
+                    difference == 'lesson' and self.calls.count('marking-lessons') == 2):
                 return json.dumps(dict(rules=[dict(marking='EDP', attribute='concentration', value='edp', quote=request['lesson'])]))
             return answer
     provider = InconsistentProvider(request)
