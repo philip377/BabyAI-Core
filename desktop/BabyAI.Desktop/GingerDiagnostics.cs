@@ -130,6 +130,8 @@ internal static class GingerDiagnostics
                     ? "Выделение товара в Ginger изменилось. Дальнейшие действия остановлены; нужно заново прочитать текущую строку."
                     : error.Contains("Ginger UI is not responding", StringComparison.OrdinalIgnoreCase)
                     ? "Интерфейс Ginger не ответил вовремя. Действия остановлены; автоматического повтора нет."
+                    : unwrappedError.Contains("Search query differs from source after one additional observation", StringComparison.OrdinalIgnoreCase)
+                    ? "Слова в панели поиска расходятся с полным названием выделенной строки после повторного чтения. Сравнение остановлено. Слова и название сохранены в журнале search-source-mismatch.jsonl."
                     : error.Contains("Query", StringComparison.OrdinalIgnoreCase) && error.Contains("source", StringComparison.OrdinalIgnoreCase)
                     ? "Панель поиска ещё не соответствует выбранному товару. Дождись загрузки строки."
                     : error.Contains("selected", StringComparison.OrdinalIgnoreCase)

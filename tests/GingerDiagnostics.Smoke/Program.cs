@@ -266,6 +266,7 @@ foreach (var (diagnostic, expected) in new[] {
     ("Selected-tab appearance not verified; no retry", "Не удалось подтвердить, что вкладка"),
     ("Supplier price document changed after tab selection; no retry", "Документ Ginger изменился или результат подготовки"),
     ("New matching tab returned a different context; no further input", "Документ Ginger изменился или результат подготовки"),
+    ("Search query differs from source after one additional observation; no input retry", "после повторного чтения"),
     ("Ginger UI is not responding; further input blocked", "Интерфейс Ginger не ответил вовремя") })
 {
     try
