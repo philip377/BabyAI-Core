@@ -69,10 +69,22 @@ def _recognize(provider, supplier, source, candidates):
     unique = (len(matches) == 1 and candidates.count(matches[0]["candidate"]) == 1
               and not any(c["status"] == "unknown" for c in comparisons))
     selected = matches[0]["candidate"] if unique else None
+    explanation = "Однозначный выбор не подтверждён: нужна ручная проверка."
+    if unique:
+        explanation = "Найден один соответствующий кандидат; остальные имеют различия."
+    elif len(matches) == 1:
+        labels = {"identity": "название", "volume": "объём", "concentration": "концентрация",
+                  "tester": "тестер", "variant": "версия или комплектация"}
+        pending = []
+        for row in comparisons:
+            if row["status"] == "unknown":
+                fields = ", ".join(label for key, label in labels.items() if row["attributes"][key] == "unknown")
+                pending.append(f"№{row['index'] + 1} ({fields})")
+        if pending:
+            explanation = (f"У кандидата №{matches[0]['index'] + 1} совпали все пять признаков. "
+                           "Нужна проверка альтернатив: " + ", ".join(pending) + ".")
     return dict(understanding="Каждый кандидат сравнен отдельно по пяти характеристикам.",
-                candidate=selected,
-                explanation=("Найден один соответствующий кандидат; остальные имеют различия."
-                             if unique else "Однозначный выбор не подтверждён: нужна ручная проверка."),
+                candidate=selected, explanation=explanation,
                 comparisons=comparisons, identity_evidence=identity_review,
                 volume_evidence=volume_review)
 
