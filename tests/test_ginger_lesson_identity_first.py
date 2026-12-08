@@ -304,16 +304,15 @@ def test_tester_fallback_keeps_ten_candidate_budget_and_reuses_selected_proof():
     assert len(provider.calls) == 32
 
 
-def test_tester_scope_does_not_exclude_equal_testers_using_other_attributes():
+def test_explicit_volume_distinguishes_two_regular_bottles():
     request = copy.deepcopy(REQUEST)
     alternate = 'Mont Blanc EXPLORER edp 50ml'
     request['candidates'].append(alternate)
     provider = ScriptedProvider(request, markings={alternate: dict(
         concentration=dict(value='unknown', evidence=None), tester=dict(value='regular', evidence=None))})
     result = consult(provider, request, identity_first=True)
-    assert result['candidate'] is None
-    assert 'lesson_evidence' not in result
-    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+    assert result['candidate'] == REQUEST['candidates'][1]
+    assert result['lesson_evidence']['volume_scope_evidence']['candidates'][-1]['volume'] == 'conflict'
 
 
 @pytest.mark.parametrize('false_quote', ['Mont Blanc', 'EXPLORER', 'edp', '30ml'])

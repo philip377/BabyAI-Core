@@ -144,6 +144,8 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
         result['candidate'] = candidate
         exclusion = ('проверкой полного названия и независимой проверкой статуса тестера.'
                      if 'tester_scope_evidence' in evidence else 'проверкой полного названия.')
+        if 'volume_scope_evidence' in evidence:
+            exclusion = 'проверкой названий, явных объёмов и меток каталога.'
         result['explanation'] = ('По отдельным оценкам модели все пять признаков пары совпадают; '
                                  'остальные кандидаты исключены ' + exclusion)
     return result

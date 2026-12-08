@@ -127,9 +127,16 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
                    or not isinstance(row.get('identity'), str) or row['identity'] not in _VALUES
                    for row, title in zip(rows, candidates))):
         raise ValueError("Проверка названий не относится к полному исходному списку.")
-    matches = [index for index, row in enumerate(rows) if row['identity'] == 'match']
-    if not matches or any(row['identity'] == 'unknown' for row in rows):
-        return None, None, identity
+    volumes = review_volume(source, candidates)
+    alternatives = list(range(len(rows)))
+    if sum(row['identity'] != 'conflict' for row in rows) > 1:
+        alternatives = [i for i, title in enumerate(candidates)
+                        if volumes['candidates'][i]['volume'] != 'conflict'
+                        and not re.search(r'\bмарка\b', title, re.IGNORECASE)]
+    matches = [i for i in alternatives if rows[i]['identity'] == 'match']
+    scope = dict(identity, volume_scope_evidence=volumes) if len(alternatives) < len(rows) else identity
+    if not matches or any(rows[i]['identity'] == 'unknown' for i in alternatives):
+        return None, None, scope
     tester_scope = None
     selected_markings = None
     if len(matches) > 1:
@@ -148,7 +155,7 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
         if any(item['source'] != reviewed[0]['source']
                or item.get('lesson_evidence') != reviewed[0].get('lesson_evidence')
                for item in reviewed[1:]):
-            return None, None, dict(identity, tester_scope_evidence=tester_scope,
+            return None, None, dict(scope, tester_scope_evidence=tester_scope,
                 tester_scope_reason='Независимые проверки по-разному прочитали исходные обозначения '
                                     'или уроки; выбор по статусу тестера отменён.')
         tester_matches = [index for index in matches
@@ -162,7 +169,7 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
                 reason = 'По статусу тестера подходят несколько альтернатив; единственная пара не подтверждена.'
             else:
                 reason = 'Ни один кандидат не подтверждён по статусу тестера.'
-            return None, None, dict(identity, tester_scope_evidence=tester_scope, tester_scope_reason=reason)
+            return None, None, dict(scope, tester_scope_evidence=tester_scope, tester_scope_reason=reason)
         index = tester_matches[0]
         selected_markings = scope_rows[index]['marking_evidence']
     else:
@@ -172,7 +179,9 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
                             candidates, index, identity, selected_markings)
     if tester_scope is not None:
         evidence['tester_scope_evidence'] = tester_scope
-    return candidate, evidence, identity
+    if scope is not identity:
+        evidence['volume_scope_evidence'] = volumes
+    return candidate, evidence, scope
 
 
 def _validate_scope_markings(evidence, source, candidate, lesson):

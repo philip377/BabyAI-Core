@@ -103,7 +103,7 @@ internal static class GingerAutomaticComparison
             return false; // A valid consultation can abstain before proposing a pair.
         }
         Object(evidence);
-        OnlyFields(evidence, "attributes", "can_match", "identity_evidence", "marking_evidence", "tester_scope_evidence");
+        OnlyFields(evidence, "attributes", "can_match", "identity_evidence", "marking_evidence", "tester_scope_evidence", "volume_scope_evidence");
         NoAuthority(evidence);
         var attributes = Verdicts(Property(evidence, "attributes"), Attributes);
         string[]? identities = null;
@@ -136,6 +136,18 @@ internal static class GingerAutomaticComparison
         }
         else if (allMatch)
             throw Invalid("Lesson proposal has no independent marking proof.");
+        if (evidence.TryGetProperty("volume_scope_evidence", out var volumeScope))
+        {
+            if (!completeIdentityScope || identities is null)
+                throw Invalid("Volume comparison requires the complete candidate list.");
+            var volumes = Volume(volumeScope, source, candidates);
+            for (var index = 0; index < candidates.Length; index++)
+                if (volumes[index] == "conflict" || IsDeferredMark(candidates[index]))
+                {
+                    if (index == selectedIdentityIndex) throw Invalid("Excluded candidate was selected.");
+                    identities[index] = "conflict";
+                }
+        }
         var testerDistinguishes = false;
         if (evidence.TryGetProperty("tester_scope_evidence", out var testerScope))
         {
