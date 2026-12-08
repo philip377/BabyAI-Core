@@ -34,6 +34,7 @@ if(($nativeGuards -join '') -match 'DllImport|SendInput|CopyFromScreen|ActivateF
 $fixtureTypes=@'
 using System;
 using System.Collections.Generic;
+public class GingerUiBusyException : System.Exception { public GingerUiBusyException() : base("Synthetic tab timeout") {} }
 public class GingerPriceDocument { public string Number; public string Supplier; public bool CanWrite=false; }
 public class GingerTabCandidate {
     public long Handle,Parent; public int X,Y,Width,Height;
@@ -167,6 +168,10 @@ function Change-SyntheticState([string]$Event) {
     }
 }
 function Read-TabFrame($Tab,[string]$Name) {
+    if($Name -ceq 'before-1' -and $scenario.BusyReads -gt 0) {
+        $scenario.BusyReads--
+        throw [GingerUiBusyException]::new()
+    }
     Change-SyntheticState ('before:'+$Name)
     [GingerMenuAccess]::RequireTabTarget($window,$processId,$Tab)
     [GingerMenuAccess]::Events.Add('frame:'+$Name)
@@ -201,6 +206,10 @@ function Invoke-TabOcr([string]$Path) {
     return @([pscustomobject]@{text=$label})
 }
 function Start-Sleep([int]$Milliseconds) {
+    if($Milliseconds -eq 400) {
+        Change-SyntheticState 'busy-wait'
+        return
+    }
     if($Milliseconds -ne 500){throw 'Unexpected synthetic settling interval'}
     $script:waits++
     [GingerMenuAccess]::Events.Add('settle')
@@ -211,7 +220,7 @@ function Invoke-SelectionCase {
     $script:cases++
     $script:frameNames=[Collections.Generic.List[string]]::new()
     $script:ocrCalls=0;$script:waits=0
-    $scenario=@{AlreadySelected=$false;TargetIndex=1;Changes=@{};ChangedPixelFrame='';Labels='exact';OcrFailure=$false;WrongAfterBlue=$false;OtherAfterBlue=$false}
+    $scenario=@{BusyReads=0;AlreadySelected=$false;TargetIndex=1;Changes=@{};ChangedPixelFrame='';Labels='exact';OcrFailure=$false;WrongAfterBlue=$false;OtherAfterBlue=$false}
     foreach($key in $Options.Keys){$scenario[$key]=$Options[$key]}
     if($Options.ContainsKey('InitialNumber')){[GingerMenuAccess]::Number=$Options.InitialNumber}
     if($Options.ContainsKey('InitialSupplier')){[GingerMenuAccess]::Supplier=$Options.InitialSupplier}
@@ -266,6 +275,9 @@ function Invoke-SelectionCase {
     return [pscustomobject]@{Frames=@($script:frameNames);Events=@([GingerMenuAccess]::Events);Ocr=$script:ocrCalls;Waits=$script:waits}
 }
 try {
+    [void](Invoke-SelectionCase 'one transient tab timeout' @{BusyReads=1;AlreadySelected=$true})
+    [void](Invoke-SelectionCase 'persistent tab timeout' @{BusyReads=2} -Failure 'Synthetic tab timeout')
+    [void](Invoke-SelectionCase 'supplier changed during busy wait' @{BusyReads=1;Changes=@{'busy-wait'='supplier'}} -Failure 'Supplier price document changed')
     foreach($index in 0,1,2) {
         [void](Invoke-SelectionCase "inactive target $index" @{TargetIndex=$index} -ExpectedClicks 1)
         [void](Invoke-SelectionCase "already selected target $index" @{TargetIndex=$index;AlreadySelected=$true})
