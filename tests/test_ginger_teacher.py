@@ -261,3 +261,10 @@ def test_lesson_consult_forwards_exact_bounded_scope_without_truncation(monkeypa
     assert consult(Model(), request)['candidate'] == 'A'
     assert received == [candidates if count <= 10 else None]
     assert request['candidates'] == candidates
+
+@pytest.mark.parametrize(("source", "expected"), [("Example", "Example"), ("Example (марка)", None)])
+def test_deferred_mark_is_excluded_from_recognition(source, expected):
+    request = payload() | {"source": source, "candidates": ["Example", "Example МАРКА"]}
+    result = consult(ComparisonModel([{}, {"variant": "unknown"}]), request, recognize=True)
+    assert result["candidate"] == expected
+    assert "МАРКА" in result["explanation"]

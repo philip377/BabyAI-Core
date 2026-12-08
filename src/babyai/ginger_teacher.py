@@ -1,5 +1,6 @@
 """Read-only model consultation. Its output never authorizes desktop actions."""
 import json
+import re
 from .ginger_identity_evidence import review_identity
 from .ginger_volume_evidence import review_volume
 from .ginger_packaging_veto import has_unilateral_packaging_marker
@@ -65,24 +66,30 @@ def _recognize(provider, supplier, source, candidates):
                   "unknown" if "unknown" in attributes.values() else "match")
         comparisons.append(dict(index=index, candidate=candidate,
                                 attributes=attributes, status=status))
-    matches = [c for c in comparisons if c["status"] == "match"]
+    marker = re.compile(r"\bмарка\b", re.IGNORECASE)
+    available = [row for row in comparisons if not marker.search(row["candidate"])]
+    matches = [c for c in available if c["status"] == "match"]
     unique = (len(matches) == 1 and candidates.count(matches[0]["candidate"]) == 1
-              and not any(c["status"] == "unknown" for c in comparisons))
+              and not any(c["status"] == "unknown" for c in available) and not marker.search(source))
     selected = matches[0]["candidate"] if unique else None
     explanation = "Однозначный выбор не подтверждён: нужна ручная проверка."
     if unique:
-        explanation = "Найден один соответствующий кандидат; остальные имеют различия."
+        explanation = "Найден один соответствующий кандидат; остальные допустимые кандидаты имеют различия."
     elif len(matches) == 1:
         labels = {"identity": "название", "volume": "объём", "concentration": "концентрация",
                   "tester": "тестер", "variant": "версия или комплектация"}
         pending = []
-        for row in comparisons:
+        for row in available:
             if row["status"] == "unknown":
                 fields = ", ".join(label for key, label in labels.items() if row["attributes"][key] == "unknown")
                 pending.append(f"№{row['index'] + 1} ({fields})")
         if pending:
             explanation = (f"У кандидата №{matches[0]['index'] + 1} совпали все пять признаков. "
                            "Нужна проверка альтернатив: " + ", ".join(pending) + ".")
+    if marker.search(source):
+        explanation = "В прайсе указана МАРКА. Позиция отложена."
+    elif len(available) != len(comparisons):
+        explanation += " Кандидаты с пометкой МАРКА отложены по правилу пользователя."
     return dict(understanding="Каждый кандидат сравнен отдельно по пяти характеристикам.",
                 candidate=selected, explanation=explanation,
                 comparisons=comparisons, identity_evidence=identity_review,

@@ -357,6 +357,12 @@ public sealed partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 session.Record("Полный отчёт сравнения сохранён: " + reportPath);
                 proposedCandidate = result.GetProperty("candidate").GetString();
+                if (GingerAutomaticComparison.IsDeferredMark(item.Title) ||
+                    proposedCandidate is not null && GingerAutomaticComparison.IsDeferredMark(proposedCandidate))
+                {
+                    proposedCandidate = null;
+                    return new("Позиция с пометкой МАРКА отложена по правилу пользователя.", null);
+                }
                 if (proposedCandidate is null) await ResearchProduct(compared, token);
                 if (batchRequest is not null && proposedCandidate is not null)
                 {

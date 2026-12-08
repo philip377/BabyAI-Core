@@ -9,6 +9,8 @@ namespace BabyAI.Desktop;
 internal static class GingerAutomaticComparison
 {
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
+    private static readonly Regex DeferredMark = new(@"\bмарка\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    internal static bool IsDeferredMark(string title) => DeferredMark.IsMatch(title);
     private static readonly Regex CatalogTester = new(@"(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CatalogRegular = new(@"\A(?:regular|ordinary|обычный(?:\s+товар)?)\z",
@@ -53,7 +55,7 @@ internal static class GingerAutomaticComparison
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
         // Validate the entire report before applying this independent veto. Equal
         // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
-        return eligible && !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
+        return eligible && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
@@ -83,7 +85,8 @@ internal static class GingerAutomaticComparison
                 throw Invalid("Independent evidence was promoted into an unsupported comparison.");
             statuses[index] = status;
         }
-        var unique = statuses.Count(status => status == "match") == 1 && !statuses.Contains("unknown");
+        var available = statuses.Where((_, index) => !IsDeferredMark(candidates[index])).ToArray();
+        var unique = !IsDeferredMark(source) && available.Count(status => status == "match") == 1 && !available.Contains("unknown");
         if (selected != unique || selected && statuses[System.Array.IndexOf(candidates, candidate)] != "match")
             throw Invalid("Selected candidate contradicts the complete comparison.");
         return unique;

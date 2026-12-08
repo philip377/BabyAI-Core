@@ -72,6 +72,9 @@ try {
  $context=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
  if(-not $context.QueryWordsMatchSource){throw 'Search query does not describe selected source'}
  [GingerMenuAccess]::RequireSameCandidates([GingerCandidateSnapshot]$expectedContext.Products,$context.Products)
+ if ($CandidateTitle -match '\bмарка\b' -or $context.Products.Source.Title -match '\bмарка\b') {
+     throw 'Позиция с пометкой МАРКА отложена; сопоставление не выполнено'
+ }
  $pair=@($context.Products.Candidates | Where-Object Title -CEQ $CandidateTitle)
  if($pair.Count -ne 1){throw 'Exact unique candidate required'}
  $position=$context.Products.Source.ObservedRowPosition
