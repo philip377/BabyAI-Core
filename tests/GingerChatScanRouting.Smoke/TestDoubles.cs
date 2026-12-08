@@ -107,7 +107,7 @@ namespace BabyAI.Desktop
                         _scenario.FreshReads++;
                         return Task.FromResult(_scenario.RefreshReplies.Count == 0 ? before : _scenario.RefreshReplies.Dequeue()(before));
                     },
-                    (before, word, actionToken) => {
+                    (before, word, enabled, actionToken) => {
                         _scenario.FilterActions++;
                         return Task.FromResult(_scenario.FilterReplies.Dequeue()(before));
                     }, token, FilterProgress);

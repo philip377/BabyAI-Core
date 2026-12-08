@@ -110,6 +110,46 @@ def test_previously_tried_word_cannot_be_reselected_after_its_star_was_removed()
     assert not model.calls
 
 
+@pytest.mark.parametrize("choice", ["checked", "absent", "duplicate", "history"])
+def test_unusable_new_proposal_after_confirmed_empty_filter_returns_review(choice):
+    p = copy.deepcopy(REQUEST)
+    p["candidate_count"] = 0
+    p["source"] += " GLASS"
+    p["words"].append(dict(word="GLASS", search="", checked=None))
+    p["history"] = [dict(word="ARVENA", before_count=0, after_count=0)]
+    word = "ARVENA"
+    if choice == "absent":
+        word = "OTHER"
+    elif choice == "duplicate":
+        word = "NOCTURNE"
+        p["words"].append(dict(p["words"][1]))
+    elif choice == "history":
+        p["words"][0]["checked"] = False
+    result = consult_search_word(model_reply(word=word), p)
+    assert result["word"] is None and not result["can_match"]
+    assert result["reason"] == result["search_evidence"]["blocked_reason"]
+    assert "После проверенного изменения фильтра" in result["reason"]
+    if choice == "absent":
+        assert result["search_evidence"]["source_evidence"] is None
+    else:
+        assert result["search_evidence"]["proposal"]["word"] == word
+
+
+@pytest.mark.parametrize("case", ["missing_effect", "different_count", "stale_id", "malformed"])
+def test_unconfirmed_filter_or_invalid_envelope_cannot_become_row_review(case):
+    p = copy.deepcopy(REQUEST)
+    p["candidate_count"] = 0
+    p["history"] = [] if case == "missing_effect" else [
+        dict(word="ARVENA", before_count=5, after_count=2 if case == "different_count" else 0)]
+    model = model_reply(word="ARVENA")
+    if case == "stale_id":
+        model = model_reply(word="ARVENA", request_id="f" * 32)
+    elif case == "malformed":
+        model = Model("{")
+    with pytest.raises(ValueError):
+        consult_search_word(model, p)
+
+
 @pytest.mark.parametrize("payload", [None, [], False, 3, "{}", {},
     {key: value for key, value in REQUEST.items() if key != "history"},
     REQUEST | {"candidate": None}, REQUEST | {"can_match": True}, REQUEST | {"mode": "search_word"}])

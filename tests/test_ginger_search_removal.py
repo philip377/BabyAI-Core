@@ -79,6 +79,76 @@ def test_overlapping_identity_definition_vetoes_removal():
     assert result['word'] is None and result['search_evidence']['blocked_reason']
 
 
+class GroupReview:
+    def __init__(self, rules, index):
+        self.rules = rules
+        self.index = index
+        self.calls = []
+
+    def generate(self, prompt):
+        data = json.loads(prompt.split('\n', 1)[1])
+        self.calls.append(data)
+        if len(self.calls) == 1:
+            return json.dumps({'rules': self.rules})
+        assert len(self.calls) == 2 and list(data) == ['request_id', 'lesson', 'options']
+        return json.dumps({'request_id': data['request_id'], 'index': self.index})
+
+
+def grouped():
+    quote = 'Labels (F) (N) indicate gender, where (F) — feminine, (N) — neutral.'
+    data = request() | dict(source='Aria Pine (F) 3ml', lesson=quote, words=[
+        dict(word='Aria', search='', checked=True), dict(word='F', search='', checked=True)])
+    group = dict(term='(F) (N)', quote=quote, role='gender')
+    return data, group
+
+
+@pytest.mark.parametrize('index', [0, None])
+def test_grouped_label_needs_individual_model_confirmation(index):
+    data, group = grouped()
+    model = GroupReview([group], index)
+    result = consult_search_word(model, data)
+    exact = dict(group, term='(F)')
+    assert model.calls[1]['options'] == [exact]
+    assert result['can_match'] is False
+    if index is None:
+        assert result['word'] is None and result['search_evidence']['definitions'] == [group]
+    else:
+        assert result['word'] == 'F' and result['enabled'] is False
+        assert result['search_evidence']['definitions'] == [group, exact]
+        assert result['search_evidence']['source_evidence']['quote'] == 'F'
+
+
+@pytest.mark.parametrize('case', ['collective_only', 'conflicting_definition', 'mixed_groups',
+                                 'repeated', 'already_tried', 'unknown_role'])
+def test_group_does_not_override_source_or_lesson_veto(case):
+    data, group = grouped()
+    rules = [group]
+    if case == 'collective_only':
+        data['lesson'] = group['quote'] = 'Labels (F) (N) indicate gender.'
+    elif case == 'conflicting_definition':
+        other = dict(term='(F)', role='variant', quote='(F) is the variant.')
+        data['lesson'] += '\n' + other['quote']
+        rules.append(other)
+    elif case == 'mixed_groups':
+        rules.append(dict(group, role='name'))
+    elif case == 'repeated':
+        data['source'] += ' F'
+    elif case == 'already_tried':
+        data['history'] = [dict(word='F', before_count=0, after_count=0, enabled=False)]
+    else:
+        group['role'] = 'unknown'
+    model = GroupReview(rules, 0)
+    result = consult_search_word(model, data)
+    assert len(model.calls) == 1 and result['word'] is None and not result['can_match']
+
+
+@pytest.mark.parametrize('index', [-1, 1, True, '0', {}])
+def test_group_review_cannot_generate_an_unlisted_word_or_change_role(index):
+    data, group = grouped()
+    with pytest.raises(ValueError):
+        consult_search_word(GroupReview([group], index), data)
+
+
 def test_service_then_gender_history_carries_explicit_direction():
     data = request()
     data['source'] += ' SVC'

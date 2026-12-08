@@ -59,6 +59,7 @@ internal static class ScanRoutingTests
         await StillBroadCannotCompareDeferOrAdvance();
         await ModelSearchRoutesThroughChat();
         await SearchDeclineDefersFreshRowThenShowsNextPair();
+        await RejectedSecondStarAfterEmptyResultDefersBeforeNext();
         await MismatchedQueryIsDeferredBeforeNext();
         await SearchDeclineAtEndHasNoPairCards();
         await SearchFailuresNeverBecomeDeferrals();
@@ -631,6 +632,50 @@ internal static class ScanRoutingTests
             Check(!Directory.Exists(Path.Combine(fixture.Root, "BabyAI", "ginger-learning")), "Review callbacks saved learning without a save action");
             Released(fixture);
         }
+    }
+
+    private static async Task RejectedSecondStarAfterEmptyResultDefersBeforeNext()
+    {
+        using var fixture = new Fixture(count: 2);
+        fixture.Scenario.UseSearchPlanner = true;
+        var empty = ReplaceCandidates(fixture, 0);
+        var data = JsonNode.Parse(empty.Data.GetRawText())!.AsObject();
+        var words = data["words"]!.AsArray();
+        var other = words[0]!.DeepClone();
+        other["Title"] = "source";
+        other["ObservedPosition"] = 2;
+        words.Add(other);
+        fixture.Scenario.Rows[0] = new(empty.Directory, JsonSerializer.SerializeToElement(data));
+        var afterPath = Directory.CreateDirectory(Path.Combine(fixture.Root, "checked-still-empty")).FullName;
+        words[0]!["Checked"] = true;
+        words[0]!["StateImage"] = 2;
+        data["directory"] = afterPath;
+        var after = new GingerDesktopObservation(afterPath, JsonSerializer.SerializeToElement(data));
+        fixture.Scenario.FilterReplies.Enqueue(_ => after);
+        var next = fixture.Scenario.Rows[1];
+        fixture.Bridge.Replies.Enqueue(() => Result(next.Candidates[0]));
+        const string blocked = "After the confirmed filter change the list is still empty. Proposed star is already checked.";
+        fixture.Bridge.SearchReply = request => {
+            var history = request.GetProperty("history");
+            var repeat = history.GetArrayLength() > 0;
+            if (repeat)
+                Check(history.GetArrayLength() == 1 && history[0].GetProperty("word").GetString() == "Synthetic" &&
+                    history[0].GetProperty("after_count").GetInt64() == 0, "Previous filter effect missing");
+            var id = request.GetProperty("request_id").GetString();
+            return JsonSerializer.SerializeToElement(new {
+                ok = true, command = "ginger.search.word.preview", mode = "search_word", request_id = id,
+                word = repeat ? null : "Synthetic", reason = repeat ? blocked : "One checked experiment", can_match = false,
+                search_evidence = new { version = 2, definitions = Array.Empty<object>(), blocked_reason = repeat ? blocked : null,
+                    proposal = new { request_id = id, word = "Synthetic", role = "name", reason = "Raw worker choice" },
+                    source_evidence = new { origin = "observed_source", derived_by = "host", quote = "Synthetic" } }
+            });
+        };
+        fixture.Scenario.BeforeNext = _ => Check(fixture.Store.Read().Single().Reason == GingerDeferredRows.SearchReviewPrefix + blocked,
+            "The exact second-star refusal must be durable before navigation");
+        await fixture.Run();
+        Check(fixture.Scenario.FilterActions == 1 && fixture.Scenario.FreshReads == 2 &&
+            fixture.Scenario.NextPositions.SequenceEqual(new[]{2}) && fixture.Bridge.Comparisons.Single().Source == next.Title &&
+            fixture.Scenario.MatchCalls.Count == 0, "Repeated a star, failed to reread, or did not advance to the next row");
     }
 
     private static async Task SearchDeclineAtEndHasNoPairCards()

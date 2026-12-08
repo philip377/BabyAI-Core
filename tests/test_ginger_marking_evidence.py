@@ -626,3 +626,41 @@ def test_genuine_unknown_or_contradictory_lesson_keeps_veto_with_literal_edp():
         result = review_markings(Model([fields(), fields('unknown', None)], rules),
                                  source, CANDIDATE, lesson=quote + ' ' + rules[1]['quote'])
         assert result['attributes']['concentration'] == 'unknown'
+
+
+@pytest.mark.parametrize('bad_read', [fields('edp', 'eau de parfum'),
+    fields('edt', 'edp'), fields('edt', 'eau de toilette')])
+def test_catalog_reread_requires_a_new_exact_answer_only_to_the_catalog_title(bad_read):
+    source, candidate = 'Orbit EDP 50ml tester', 'Orbit edp 50ml (tester)'
+    rules = [rule('EDP', 'concentration', 'edp')]
+    exact = dict(value='edp', evidence='edp')
+    model = Model([bad_read, fields(), exact], rules)
+    result = review_markings(model, source, candidate, lesson=rules[0]['quote'])
+    assert result['candidate']['concentration'] == exact
+    assert result['attributes'] == {'concentration': 'match', 'tester': 'match'}
+    assert payloads(model)[-1] == dict(catalog_title=candidate)
+    assert len(model.calls) == 4 and result['can_match'] is False
+
+
+@pytest.mark.parametrize('reply', [dict(value='unknown', evidence=None), dict(value='edt', evidence='edp'),
+    dict(value='edp', evidence='EDP'), dict(value='edp', evidence='edp', extra=True),
+    '{"value":"edt","value":"edp","evidence":"edp"}', 'not json'])
+def test_failed_catalog_reread_remains_unknown_and_does_not_retry(reply):
+    rules = [rule('EDP', 'concentration', 'edp')]
+    model = Model([fields('edt', 'edp'), fields(), reply], rules)
+    result = review_markings(model, 'Orbit EDP 50ml tester', 'Orbit edp 50ml tester', lesson=rules[0]['quote'])
+    assert result['attributes']['concentration'] == 'unknown'
+    assert len(model.calls) == 4
+
+
+@pytest.mark.parametrize('candidate,bad_read', [
+    ('Orbit edp 50ml tester Z2', fields('edt', 'Z2')),  # An independently grounded alternative.
+    ('Orbit edp тв 50ml tester', fields('edt', 'тв')),  # Contradictory literal in the catalog.
+    ('Orbit edp 50ml regular', fields('edp', 'eau de parfum', 'regular', None)),
+])
+def test_real_conflict_or_tester_difference_never_attempts_catalog_reread(candidate, bad_read):
+    rules = [rule('EDP', 'concentration', 'edp')]
+    model = Model([bad_read, fields()], rules)
+    result = review_markings(model, 'Orbit EDP 50ml tester', candidate, lesson=rules[0]['quote'])
+    assert result['attributes']['concentration'] == 'unknown'
+    assert len(model.calls) == 3

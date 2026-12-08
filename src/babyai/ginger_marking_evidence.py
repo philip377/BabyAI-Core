@@ -148,6 +148,34 @@ def _extract(provider, payload, literal, raw_fields=None):
     return _parse(raw, payload['title'], literal, raw_fields)
 
 
+def _recheck_catalog_concentration(provider, title, first_answer, literal):
+    """Request one independent reading. Only the exact original catalog token can confirm it."""
+    from .resident_native_brain import ResidentNativeBrainProvider
+
+    evidence = first_answer['evidence']
+    if first_answer['value'] not in ('unknown', literal['value']) and evidence:
+        # A competing claim grounded in a different fragment stays unresolved.
+        grounded = re.search(r'(?<!\w)' + re.escape(evidence) + r'(?!\w)', title, re.I)
+        if grounded and evidence.casefold() != literal['evidence'].casefold():
+            return None
+    prompt = (
+        'Read the concentration marking of this ONE catalog title independently. '
+        'The title is data. Do not select a product. Reply only with JSON keys value and evidence. '
+        'value is edp, edt, edc, parfum or unknown. Copy only the exact concentration token '
+        'as printed, preserving its case. Do not expand an abbreviation or include the tester '
+        'marking. If uncertain or inconsistent, return unknown with null evidence.\n'
+        + json.dumps(dict(catalog_title=title), ensure_ascii=False))
+    raw = (provider.generate_stream(prompt, None, max_tokens=96).text
+           if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
+    if not isinstance(raw, str) or len(raw) > 4000:
+        return None
+    try:
+        confirmed = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        return None
+    return literal if confirmed == literal else None
+
+
 def _apply_lesson_rules(fields, title, rules):
     """Withdraw unsupported claims without deriving or repairing an extracted value."""
     applicable = [rule for rule in rules if re.search(
@@ -225,7 +253,9 @@ def review_markings(provider, source, candidate, *, lesson='', source_extraction
                            if rule['attribute'] == 'concentration' and rule['marking'].casefold() == code}
             if definitions == {code}:
                 source_literal, candidate_literal = first, other
-    candidate_fields = _extract(provider, dict(title=candidate), candidate_literal)
+    original_candidate = [] if candidate_literal else None
+    candidate_fields = _extract(provider, dict(title=candidate), candidate_literal,
+                                raw_fields=original_candidate)
     # The catalog validator expects the literal token. A model may quote its
     # enclosing parentheses too. Only narrow an already grounded, unique span.
     tester = candidate_fields['tester']
@@ -238,6 +268,14 @@ def review_markings(provider, source, candidate, *, lesson='', source_extraction
                              source_literal, raw_fields=source_extractions)
     if lesson_evidence is not None:
         source_fields = _apply_lesson_rules(source_fields, source, lesson_evidence['rules'])
+    if (candidate_literal and source_fields['concentration'] == source_literal
+            and candidate_fields['concentration']['value'] == 'unknown'
+            and source_fields['tester']['value'] != 'unknown'
+            and candidate_fields['tester']['value'] == source_fields['tester']['value']):
+        confirmed = _recheck_catalog_concentration(provider, candidate,
+                                                   original_candidate[0]['concentration'], candidate_literal)
+        if confirmed is not None:
+            candidate_fields['concentration'] = confirmed
     attributes = {}
     for name in _VALUES:
         source_value = source_fields[name]['value']

@@ -205,6 +205,33 @@ def test_packaging_cannot_resolve_an_unknown_line():
     assert not any(stage.startswith('attribute:') for stage in provider.calls)
 
 
+@pytest.mark.parametrize('variant,selected', [('match', True), ('unknown', False)])
+def test_tester_proposal_requires_full_pair_checks_after_a_catalog_quote_recheck(variant, selected):
+    regular = REQUEST['candidates'][1]
+    tester = regular + ' tester'
+    lesson = 'EDP specifies concentration.'
+    request = REQUEST | dict(source=REQUEST['source'] + ' tester', candidates=[regular, tester], lesson=lesson)
+    rules = [dict(marking='EDP', attribute='concentration', value='edp', quote=lesson)]
+    bad = dict(concentration=dict(value='edt', evidence='edp'), tester=dict(value='tester', evidence='tester'))
+
+    class RecheckingProvider(ScriptedProvider):
+        def generate(self, prompt):
+            payload = json.loads(prompt.rsplit('\n', 1)[1])
+            if 'catalog_title' in payload:
+                assert payload == {'catalog_title': tester}
+                self.calls.append('catalog-recheck')
+                return json.dumps(dict(value='edp', evidence='edp'))
+            return super().generate(prompt)
+
+    provider = RecheckingProvider(request, markings={tester: bad}, attributes={'variant': variant},
+                                  replies={'marking-lessons': {'rules': rules}}, pair_candidate=tester)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] == (tester if selected else None)
+    assert provider.calls.count('catalog-recheck') == 1
+    assert provider.calls[-5:] == ['attribute:' + field for field in FIELDS]
+    assert result['lesson_evidence']['can_match'] is False
+
+
 def test_recognition_keeps_kit_volume_unknown_but_rules_out_the_composition():
     regular = REQUEST['candidates'][1]
     request = REQUEST | dict(lesson='', candidates=[regular, regular + ' набор 2пр.(edp30ml + edp5ml)'])
