@@ -18,13 +18,15 @@ function Get-ProductionBlock([string]$Signature) {
 $documentType=Get-ProductionBlock 'public sealed class GingerPriceDocument '
 $normalize=Get-ProductionBlock 'public static string Normalize('
 $identity=Get-ProductionBlock 'public static GingerPriceDocument ReadDocumentIdentity('
+$identity+=[Environment]::NewLine + (Get-ProductionBlock 'private static GingerPriceDocument ReadDocumentIdentityOnce(')
+$busy=Get-ProductionBlock 'public sealed class GingerUiBusyException '
 if(($documentType+$normalize+$identity) -match 'DllImport|SendInput|ActivateForRead|ReadPriceDocument|Headers\('){
     throw 'Identity-only fixture unexpectedly includes native input or table recognition'
 }
 $fixture=@'
 using System;
 using System.Collections.Generic;
-'@ + $documentType + @'
+'@ + $busy + [Environment]::NewLine + $documentType + @'
 
 public static class DocumentIdentityFixture {
     private interface IAccessible {
@@ -47,14 +49,15 @@ public static class DocumentIdentityFixture {
         public void set_accValue(int child,string value) {Writes++;throw new Exception("Identity reader attempted a write");}
     }
     private static readonly Dictionary<long,Node> nodes=new Dictionary<long,Node>();
-    private static int WindowChecks,WindowFailureAt,ValueReads,Writes,checks;
+    private static int WindowChecks,WindowFailureAt,ValueReads,Writes,checks,BusyChecks;
     private static void Reset() {
-        nodes.Clear();WindowChecks=WindowFailureAt=ValueReads=Writes=0;
+        nodes.Clear();WindowChecks=WindowFailureAt=ValueReads=Writes=BusyChecks=0;
         nodes.Add(11,new Node {Name="Номер",Value="Doc-A"});
         nodes.Add(12,new Node {Name="Поставщик",Value="Поставщик \"А\""});
     }
     private static void RequireWindow(IntPtr root,uint process) {
         WindowChecks++;
+        if(BusyChecks>0){BusyChecks--;throw new GingerUiBusyException();}
         if(root.ToInt64()!=42 || process!=7 || WindowChecks==WindowFailureAt)
             throw new InvalidOperationException("Ginger window changed");
     }
@@ -86,6 +89,10 @@ public static class DocumentIdentityFixture {
         Check(identity.Number=="Doc-A" && identity.Supplier=="Поставщик \"А\"" && !identity.CanWrite,
             "Fields without a table were rejected, altered or granted write authority");
         Check(WindowChecks==2 && ValueReads==2 && Writes==0,"Identity reader skipped boundary checks or repeated field reads");
+        Reset();BusyChecks=1;identity=Read();
+        Check(identity.Number=="Doc-A" && WindowChecks==3 && Writes==0,"Transient busy read did not recover");
+        Reset();BusyChecks=2;Denied("not responding");
+        Check(WindowChecks==2 && ValueReads==0,"Persistent busy read exceeded retry limit");
         Reset();nodes[11].Name=" &НОМЕР ";nodes[12].Name=" поставщик ";nodes[11].Value=" 00Ab ";nodes[12].Value="ООО \"Пример\"";
         identity=Read();
         Check(identity.Number==" 00Ab " && identity.Supplier=="ООО \"Пример\"","Identity values were normalized or lost Unicode/quotes");

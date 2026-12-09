@@ -24,6 +24,8 @@ if($DocumentHeadersOnly) {
         'private static int Column(',
         'private static string DocumentTableFailure(',
         'public static GingerPriceDocument ReadDocumentIdentity(',
+        'private static GingerPriceDocument ReadDocumentIdentityOnce(',
+        'public sealed class GingerUiBusyException ',
         'public static GingerPriceDocument ReadPriceDocument('
     ) | ForEach-Object {Get-DocumentMethod $_}
     $fixture=@'
