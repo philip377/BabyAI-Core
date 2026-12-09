@@ -8,5 +8,6 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatOutcomeText.cs" Link="GingerChatOutcomeText.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatScanFlow.cs" Link="GingerChatScanFlow.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBatchPermit.cs" Link="GingerBatchPermit.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerMatchBudget.cs" Link="GingerMatchBudget.cs" />
   </ItemGroup>
 </Project>

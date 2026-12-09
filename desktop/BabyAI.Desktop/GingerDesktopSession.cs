@@ -97,7 +97,7 @@ internal sealed class GingerDesktopSession : IDisposable
         }
         // A single full-table MSAA snapshot can take over two minutes. Each step
         // also rechecks the table after reading the candidate panels.
-        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), TimeSpan.FromMinutes(12), token, DirectoryPath);
+        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), GingerMatchBudget.FullReadTimeout, token, DirectoryPath);
         token.ThrowIfCancellationRequested();
         using var document = JsonDocument.Parse(json);
         var observed = new GingerDesktopObservation(folder, document.RootElement);
@@ -143,19 +143,34 @@ internal sealed class GingerDesktopSession : IDisposable
         before.RequireComplete();
         if (before.Linked || before.Candidates.Count(c => c == candidate) != 1) throw new InvalidDataException("Пара не уникальна или строка уже сопоставлена.");
         var inputDeadline = MatchInputDeadlineUtc;
-        if (inputDeadline is { } expired && expired <= DateTimeOffset.UtcNow)
-            throw new TimeoutException("Срок разрешения на сопоставление истёк до запуска ввода.");
+        var budget = GingerMatchBudget.Create(Stopwatch.GetTimestamp(), DateTimeOffset.UtcNow, inputDeadline);
         var receipt = Path.Combine(DirectoryPath, "match-" + Guid.NewGuid().ToString("N"));
-        Record($"Подтверждено сопоставление строки {before.Position}: {candidate}. Проверяю синее выделение.");
+        var stopName = @"Local\BabyAI-Ginger-Stop-" + Guid.NewGuid().ToString("N");
+        using var stopSignal = new EventWaitHandle(false, EventResetMode.ManualReset, stopName, out var created);
+        if (!created) throw new InvalidOperationException("Не удалось создать отдельный сигнал остановки сопоставления.");
+        using var stopRegistration = token.Register(() => stopSignal.Set());
+        token.ThrowIfCancellationRequested();
+        Record($"Для строки {before.Position} выбран кандидат «{candidate}». Проверяю синее выделение перед сопоставлением.");
         var args = new List<string> { "-ObservationDirectory", before.Directory, "-ReceiptDirectory", receipt,
-            "-CandidateTitle", candidate, "-ConfirmMatch", "-PreInputTimeoutSeconds", "150", "-ReconciliationTimeoutSeconds", "90" };
+            "-CandidateTitle", candidate, "-ConfirmMatch", "-ParentInputDeadlineTimestamp", budget.InputDeadlineTimestamp.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-StopEventName", stopName,
+            "-ReconciliationTimeoutSeconds", GingerMatchBudget.ReconciliationSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture) };
         if (inputDeadline is { } deadline)
             args.AddRange(["-MatchingDeadlineUtc", deadline.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)]);
         // Expensive fresh guards have their own input deadline. After input, Stop or
         // batch expiry must not erase a verified result; reconciliation is read-only.
         // The outer cap also bounds a native read that never returns.
-        var json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", args.ToArray()),
-            TimeSpan.FromSeconds(240), CancellationToken.None, DirectoryPath);
+        string json;
+        try
+        {
+            json = await GingerDiagnostics.RunAsync(Command("ginger-match-once.ps1", args.ToArray()),
+                budget.ProcessTimeout, CancellationToken.None, DirectoryPath);
+        }
+        catch (OperationCanceledException ex) when (token.IsCancellationRequested)
+        {
+            Record(ex.Message);
+            throw;
+        }
         using var result = JsonDocument.Parse(json);
         GingerBatchPermit.RequireWriterReceipt(receipt, result.RootElement, before.Position, candidate);
         MatchVerified?.Invoke(before, candidate, receipt);

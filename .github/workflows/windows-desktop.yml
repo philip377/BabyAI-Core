@@ -81,6 +81,9 @@ jobs:
       - name: Test Ginger document headers and bounded failure details without desktop access
         shell: powershell
         run: ./tests/ginger-navigation-smoke.ps1 -DocumentHeadersOnly
+      - name: Test Ginger product row width and selection without desktop access
+        shell: powershell
+        run: ./tests/ginger-product-row-read-smoke.ps1
       - name: Test Ginger document identity before table preparation without desktop access
         shell: powershell
         run: ./tests/ginger-document-identity-smoke.ps1

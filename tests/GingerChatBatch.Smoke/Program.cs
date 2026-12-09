@@ -20,6 +20,20 @@ static class Tests
 
     internal static async Task Run()
     {
+        var now = new DateTimeOffset(2026, 1, 1, 3, 9, 25, TimeSpan.Zero);
+        var frequency = System.Diagnostics.Stopwatch.Frequency;
+        long start = 100 * frequency;
+        foreach (var (permitSeconds, expectedSeconds) in new[] { (48 * 60, 720), (180, 180), (1, 1) })
+        {
+            var budget = GingerMatchBudget.Create(start, now, now.AddSeconds(permitSeconds));
+            Check(budget.InputDeadlineTimestamp == start + expectedSeconds * frequency, "Incorrect input cutoff");
+            Check(budget.ProcessTimeout >= TimeSpan.FromSeconds(expectedSeconds + GingerMatchBudget.ReconciliationSeconds),
+                "Input consumed part of the reconciliation budget");
+        }
+        try { GingerMatchBudget.Create(start, now, now); throw new Exception("Expired authorization accepted"); }
+        catch (TimeoutException) { _checks++; }
+        var manualBudget = GingerMatchBudget.Create(start, now, null);
+        Check(manualBudget.InputDeadlineTimestamp == start + 720 * frequency, "Unbounded manual preparation");
         using (var s = new Scenario(40, 10, start: 5, control: true))
         {
             s.Linked.Add(6); s.Empty.Add(10); s.Manual.Add(14);

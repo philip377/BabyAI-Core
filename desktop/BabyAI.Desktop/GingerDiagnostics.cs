@@ -104,8 +104,20 @@ internal static class GingerDiagnostics
                 // Windows PowerShell can wrap an exception message inside a word.
                 // Match that presentation without changing the original saved stderr.
                 var unwrappedError = error.Replace("\r", "").Replace("\n", "");
+                var compactError = string.Concat(unwrappedError.Where(c => !char.IsWhiteSpace(c)));
+                bool WriterError(string phrase) => compactError.Contains(phrase.Replace(" ", ""), StringComparison.OrdinalIgnoreCase);
+                if (WriterError("Matching stopped before dispatch"))
+                    throw new OperationCanceledException("Получена команда «Стоп». Двойной щелчок не отправлен.");
                 var reason = error.Contains("Ginger activation blocked before observation", StringComparison.OrdinalIgnoreCase)
                     ? "Не удалось сделать Ginger активным перед чтением. Проход остановлен без автоматического повтора. Закрой мешающие окна установщиков или диалогов и открой Ginger."
+                    : WriterError("Matching stop signal unavailable")
+                    ? "Связь с UNIX для проверки команды «Стоп» недоступна. Двойной щелчок не отправлен. Автоматического повтора нет."
+                    : WriterError("Matching authorization expired")
+                    ? "Истёк срок разрешения на сопоставление. Двойной щелчок не отправлен. Автоматического повтора нет."
+                    : WriterError("Matching input deadline expired")
+                    ? "Истекло время проверки строки и кандидата перед сопоставлением. Двойной щелчок не отправлен. Автоматического повтора нет."
+                    : WriterError("Matching dispatched once; result unresolved") || WriterError("Incomplete matching double click")
+                    ? "Не удалось подтвердить результат ввода в Ginger. Требуется повторно прочитать таблицу. Повторный двойной щелчок запрещён."
                     : error.Contains("Foreground changed", StringComparison.OrdinalIgnoreCase)
                     ? "Активное окно сменилось во время проверки Ginger. Проход остановлен; автоматический повтор запрещён. Подробности — в журнале сессии."
                     : error.Contains("Exactly one Ginger", StringComparison.OrdinalIgnoreCase)

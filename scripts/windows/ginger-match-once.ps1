@@ -5,8 +5,10 @@ param(
  [Parameter(Mandatory=$true)][string]$ReceiptDirectory,
  [Parameter(Mandatory=$true)][string]$CandidateTitle,
  [switch]$ConfirmMatch,
- [ValidateRange(1,150)][int]$PreInputTimeoutSeconds=150,
- [ValidateRange(1,90)][int]$ReconciliationTimeoutSeconds=90,
+ [ValidateRange(1,720)][int]$PreInputTimeoutSeconds=720,
+ [ValidateRange(1,180)][int]$ReconciliationTimeoutSeconds=180,
+ [long]$ParentInputDeadlineTimestamp,
+ [ValidatePattern('^Local\\BabyAI-Ginger-Stop-[0-9a-f]{32}$')][string]$StopEventName,
  [string]$MatchingDeadlineUtc
 )
 Set-StrictMode -Version Latest
@@ -14,6 +16,11 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 $writerClock=[Diagnostics.Stopwatch]::StartNew()
 $inputDeadlineTimestamp=[Diagnostics.Stopwatch]::GetTimestamp()+[long]$PreInputTimeoutSeconds*[Diagnostics.Stopwatch]::Frequency
+if(($ConfirmMatch -or $PSBoundParameters.ContainsKey('ParentInputDeadlineTimestamp')) -and -not $StopEventName){throw 'Matching stop signal unavailable before dispatch; no matching input sent'}
+if($PSBoundParameters.ContainsKey('ParentInputDeadlineTimestamp')) {
+ if($ParentInputDeadlineTimestamp -le 0){throw 'Invalid parent input deadline'}
+ $inputDeadlineTimestamp=[Math]::Min($inputDeadlineTimestamp,$ParentInputDeadlineTimestamp)
+}
 $matchingDeadlineTicks=0L
 if($PSBoundParameters.ContainsKey('MatchingDeadlineUtc')) {
  $parsedDeadline=[DateTime]::MinValue
@@ -31,7 +38,7 @@ function Write-MatchPhase([string]$Stage,[bool]$AfterInput=$false,[int]$Attempt=
  } catch {if(-not $AfterInput){throw}}
 }
 function Assert-MatchInputBudget {
- [GingerMenuAccess]::RequireMatchingInputDeadline($inputDeadlineTimestamp,$matchingDeadlineTicks)
+ [GingerMenuAccess]::RequireMatchingInputDeadline($inputDeadlineTimestamp,$matchingDeadlineTicks,$StopEventName)
 }
 # End writer phase helpers.
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-navigation.ps1'))
@@ -101,7 +108,7 @@ try {
  [pscustomobject]@{source=$context.Products.Source;candidate=$CandidateTitle;time_utc=[DateTime]::UtcNow.ToString('o');authorization='Explicit desktop confirmation for this pair or this authorized pass';status='dispatch_intent_no_retry'} | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $ReceiptDirectory 'intent.json') -Encoding UTF8
  # Invocation begins with fresh native guards; this phase does NOT prove input.
  Write-MatchPhase 'invoke_started'
- [GingerMenuAccess]::InvokeMatchingCandidate($window,$ownerId,$rows,$context.Products,$pair[0].ObservedPosition,$CandidateTitle,$true,$inputDeadlineTimestamp,$matchingDeadlineTicks)
+ [GingerMenuAccess]::InvokeMatchingCandidate($window,$ownerId,$rows,$context.Products,$pair[0].ObservedPosition,$CandidateTitle,$true,$inputDeadlineTimestamp,$matchingDeadlineTicks,$StopEventName)
  $reconciliationClock=[Diagnostics.Stopwatch]::StartNew()
  Write-MatchPhase 'input_submitted' $true
  Start-Sleep -Milliseconds 600

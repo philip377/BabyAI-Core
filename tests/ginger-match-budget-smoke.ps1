@@ -37,7 +37,7 @@ public static class Marshal {public static int SizeOf(Type type){return 32;}}
 '@ + ($types -join "`n") + @'
 
 public static class GingerMenuAccess {
- public static string Fault="",Receipt="";
+ public static string Fault="",Receipt="",StopName="";
  public static int Inputs,RowReads,CandidateReads,PointReads,PostReads,Restores,Activations;
  public static void Reset(string fault){Fault=fault;Inputs=RowReads=CandidateReads=PointReads=PostReads=Restores=Activations=0;}
  public static GingerSelectedProduct Source(int position) {
@@ -84,12 +84,14 @@ public static class GingerMenuAccess {
  private static Point CandidatePoint(IntPtr root,uint owner,GingerCandidateSnapshot snapshot,GingerCatalogueCandidate candidate) {
   PointReads++;if(Fault=="hit")throw new InvalidOperationException("hit");
   if(Fault=="late-expiry" && PointReads==2)Thread.Sleep(550);
+  if(Fault=="stop-before" && PointReads==2)using(var stop=EventWaitHandle.OpenExisting(StopName)){stop.Set();}
   return new Point {X=Fault=="moved" && PointReads==2?31:30,Y=30};
  }
  private static int GetSystemMetrics(int code){return code==76 || code==77?0:1000;}
  private static uint SendInput(uint count,Input[] values,int size) {
   Inputs++;
   if(Fault=="expiry-after-input")Thread.Sleep(1100);
+  if(Fault=="stop-after")using(var stop=EventWaitHandle.OpenExisting(StopName)){stop.Set();}
   if(Fault=="phase-write") {
    var path=Path.Combine(Receipt,"match-progress.jsonl");
    File.Move(path,path+".before-input");Directory.CreateDirectory(path);
@@ -110,9 +112,11 @@ foreach($case in @(
  @{Name='empty';Args=@{MatchingDeadlineUtc=''};Valid=$false},
  @{Name='invalid';Args=@{MatchingDeadlineUtc='tomorrow'};Valid=$false},
  @{Name='pre-zero';Args=@{PreInputTimeoutSeconds=0};Valid=$false},
- @{Name='pre-unbounded';Args=@{PreInputTimeoutSeconds=151};Valid=$false},
+ @{Name='pre-unbounded';Args=@{PreInputTimeoutSeconds=721};Valid=$false},
+ @{Name='invalid-parent';Args=@{ParentInputDeadlineTimestamp=0L};Valid=$false},
+ @{Name='confirmed-without-stop';Args=@{ConfirmMatch=$true};Valid=$false},
  @{Name='post-zero';Args=@{ReconciliationTimeoutSeconds=0};Valid=$false},
- @{Name='post-unbounded';Args=@{ReconciliationTimeoutSeconds=91};Valid=$false}
+ @{Name='post-unbounded';Args=@{ReconciliationTimeoutSeconds=181};Valid=$false}
 )) {
  $argsForCase=$case.Args;$errorSeen=$null;$value=$null
  try {$value=& $preamble -ObservationDirectory 'not-read' -ReceiptDirectory 'not-created' -CandidateTitle 'synthetic' @argsForCase} catch {$errorSeen=$_}
@@ -124,18 +128,43 @@ foreach($case in @(
  }
 }
 $root=[IntPtr]1;$ownerId=[uint32]2
-foreach($fault in @('','expired','utc-expired','late-expiry','source','selection','candidate','foreground','blue','hit','moved','partial')) {
+$StopEventName='Local\BabyAI-Ginger-Stop-'+[Guid]::NewGuid().ToString('N')
+$stopSignal=[Threading.EventWaitHandle]::new($false,[Threading.EventResetMode]::ManualReset,$StopEventName)
+[GingerMenuAccess]::StopName=$StopEventName
+# Model time already spent in the parent and child without waiting minutes. The
+# guard below is the actual native writer with fresh source/candidate/hit checks.
+foreach($elapsed in @(175,721)) {
+ $frequency=[Diagnostics.Stopwatch]::Frequency
+ $parentCutoff=[Diagnostics.Stopwatch]::GetTimestamp()+(720L-$elapsed)*$frequency
+ $grant=[DateTime]::UtcNow.AddMinutes(48)
+ $budget=& $preamble -ObservationDirectory 'not-read' -ReceiptDirectory 'not-created' -CandidateTitle 'synthetic' -ParentInputDeadlineTimestamp $parentCutoff -StopEventName $StopEventName -MatchingDeadlineUtc $grant.ToString('O')
+ Check ($budget.input_ticks -eq $parentCutoff -and $budget.utc_ticks -eq $grant.Ticks) 'Child renewed parent or grant deadline'
+ [GingerMenuAccess]::Reset('')
+ $errorSeen=$null
+ try {[GingerMenuAccess]::InvokeMatchingCandidate($root,$ownerId,[GingerMenuAccess]::Rows(),[GingerMenuAccess]::Candidates(),1,'Exact candidate',$true,$budget.input_ticks,$budget.utc_ticks,$StopEventName)} catch {$errorSeen=$_}
+ if($elapsed -eq 175) {
+  Check ($null -eq $errorSeen -and [GingerMenuAccess]::Inputs -eq 1) 'Slow guarded row with 48 minutes of authorization failed at the old 150-second limit'
+  Check ([GingerMenuAccess]::RowReads -eq 2 -and [GingerMenuAccess]::CandidateReads -eq 2 -and [GingerMenuAccess]::PointReads -eq 2) 'Slow preparation skipped fresh guards'
+ } else {
+  Check ($null -ne $errorSeen -and [GingerMenuAccess]::Inputs -eq 0) 'Expired technical cutoff dispatched input'
+ }
+}
+foreach($fault in @('','expired','utc-expired','late-expiry','source','selection','candidate','foreground','blue','hit','moved','partial','stop-before','missing-stop')) {
  [GingerMenuAccess]::Reset($fault)
+ [void]$stopSignal.Reset()
+ $signalName=if($fault -eq 'missing-stop'){'Local\BabyAI-Ginger-Stop-'+[Guid]::NewGuid().ToString('N')}else{$StopEventName}
  $ticks=[Diagnostics.Stopwatch]::GetTimestamp()+[Diagnostics.Stopwatch]::Frequency*30L
  $utc=0L
  if($fault -eq 'expired'){$ticks=1L}
  if($fault -eq 'utc-expired'){$utc=[DateTime]::UtcNow.AddSeconds(-1).Ticks}
  if($fault -eq 'late-expiry'){$ticks=[Diagnostics.Stopwatch]::GetTimestamp()+[long]([Diagnostics.Stopwatch]::Frequency/2)}
  $errorSeen=$null
- try {[GingerMenuAccess]::InvokeMatchingCandidate($root,$ownerId,[GingerMenuAccess]::Rows(),[GingerMenuAccess]::Candidates(),1,'Exact candidate',$true,$ticks,$utc)} catch {$errorSeen=$_}
+ try {[GingerMenuAccess]::InvokeMatchingCandidate($root,$ownerId,[GingerMenuAccess]::Rows(),[GingerMenuAccess]::Candidates(),1,'Exact candidate',$true,$ticks,$utc,$signalName)} catch {$errorSeen=$_}
  Check (($null -eq $errorSeen) -eq ($fault -eq '')) "Native outcome $fault : $errorSeen"
  Check ([GingerMenuAccess]::Inputs -eq $(if($fault -in @('','partial')){1}else{0})) "Native input count $fault"
  if($fault -eq 'late-expiry'){Check ([GingerMenuAccess]::PointReads -eq 2) 'Expiry must occur after final hit guard'}
+ if($fault -eq 'stop-before'){Check ([GingerMenuAccess]::PointReads -eq 2 -and $errorSeen.ToString().Contains('Matching stopped before dispatch')) 'Stop at final hit guard was lost'}
+ if($fault -eq 'missing-stop'){Check ([GingerMenuAccess]::RowReads -eq 0 -and $errorSeen.ToString().Contains('Matching stop signal unavailable')) 'Parent signal absent but preparation continued'}
  if($fault -eq 'partial'){Check ($errorSeen.ToString().Contains('outcome unknown')) 'Partial dispatch is unknown, never retried'}
 }
 $temp=[IO.Path]::Combine([IO.Path]::GetTempPath(),'ginger-writer-smoke-'+[Guid]::NewGuid().ToString('N'))
@@ -147,13 +176,14 @@ try {
  $env:LOCALAPPDATA=$temp
  # Pure synthetic clock pauses: native guard expiry tests above use the real clock.
  function Start-Sleep {param([int]$Milliseconds)}
- foreach($fault in @('','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','prepared-only','partial')) {
+ foreach($fault in @('','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','stop-after','prepared-only','partial')) {
   $case=Join-Path $temp ([Guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($case)
   # Each case has an isolated claim root; no access to the real AppData.
   $env:LOCALAPPDATA=$case
   $ReceiptDirectory=Join-Path $case 'receipt';[void][IO.Directory]::CreateDirectory($ReceiptDirectory)
   if($fault -eq 'phase-before'){[void][IO.Directory]::CreateDirectory((Join-Path $ReceiptDirectory 'match-progress.jsonl'))}
   [GingerMenuAccess]::Reset($fault);[GingerMenuAccess]::Receipt=$ReceiptDirectory
+  [void]$stopSignal.Reset()
   $window=[IntPtr]1;$ConfirmMatch=$fault -ne 'prepared-only';$CandidateTitle='Exact candidate'
   $expectedRows=[pscustomobject]@{process_id=2;rows=[GingerMenuAccess]::Rows()}
   $expectedContext=[pscustomobject]@{Products=[GingerMenuAccess]::Candidates()}
@@ -164,11 +194,12 @@ try {
   . ([scriptblock]::Create($phaseCode))
   $errorSeen=$null;$answer=$null
   try {$answer=& $core} catch {$errorSeen=$_}
-  $success=$fault -in @('','phase-write','expiry-after-input','prepared-only')
+  $success=$fault -in @('','phase-write','expiry-after-input','stop-after','prepared-only')
   Check (($null -eq $errorSeen) -eq $success) "Writer outcome $fault : $errorSeen"
-  $expectedInputs=if($fault -in @('query','expired','phase-before','prepared-only')){0}else{1}
+  $expectedInputs=if($fault -in @('query','expired','phase-before','prepared-only','stop-before')){0}else{1}
   Check ([GingerMenuAccess]::Inputs -eq $expectedInputs) "Writer dispatch count $fault"
-  Check ((Test-Path (Join-Path $ReceiptDirectory 'result.json')) -eq ($fault -in @('','phase-write','expiry-after-input'))) "Writer verified receipt $fault"
+  Check ((Test-Path (Join-Path $ReceiptDirectory 'result.json')) -eq ($fault -in @('','phase-write','expiry-after-input','stop-after'))) "Writer verified receipt $fault"
+  if($fault -eq 'stop-after'){Check ($stopSignal.WaitOne(0) -and [GingerMenuAccess]::PostReads -eq 1) 'Stop after dispatch interrupted first readback'}
   if($fault -eq 'post-timeout'){Check ([GingerMenuAccess]::PostReads -eq 1) 'Reconciliation deadline stops subsequent reads'}
   if($fault -eq 'post-error'){Check ([GingerMenuAccess]::PostReads -eq 8) 'Read errors bounded to eight read-only attempts'}
   if($fault -eq 'partial'){Check ([GingerMenuAccess]::PostReads -eq 0) 'Unknown invocation does not claim a result'}
@@ -180,6 +211,7 @@ try {
   }
  }
 } finally {
+ $stopSignal.Dispose()
  $env:LOCALAPPDATA=$oldLocal
  $resolved=[IO.Path]::GetFullPath($temp)
  $expectedPrefix=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')+'\ginger-writer-smoke-'

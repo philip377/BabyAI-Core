@@ -716,7 +716,13 @@ public static class GingerMenuAccess {
                 if(role==3) continue;
                 if(role!=28 || row.accChildCount!=headers.Length)
                     throw new InvalidOperationException("Unexpected product row structure");
-                object[] cells=FirstChildren(row,64);
+                // Request one extra slot so a row growing after the count check
+                // cannot masquerade as an exact prefix. S_FALSE is the documented
+                // partial result when the row has exactly the expected width.
+                object[] cells=new object[headers.Length+1];
+                int obtained;
+                if(AccessibleChildren(row,0,cells.Length,cells,out obtained)!=1 || obtained!=headers.Length)
+                    throw new InvalidOperationException("Product row width changed or cells unavailable");
                 IAccessible nameCell=cells[title] as IAccessible;
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
                 if(Convert.ToInt32(nameCell.get_accRole(0))==25) {
@@ -728,8 +734,8 @@ public static class GingerMenuAccess {
                 int rowState=Convert.ToInt32(row.get_accState(0));
                 List<int> cellStates=new List<int>();
                 bool selected=(rowState & 2)!=0;
-                foreach(object cell in cells) {
-                    IAccessible accessible=cell as IAccessible;
+                for(int i=0;i<obtained;i++) {
+                    IAccessible accessible=cells[i] as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
                     int cellState=Convert.ToInt32(accessible.get_accState(0));
                     cellStates.Add(cellState);
@@ -809,7 +815,13 @@ public static class GingerMenuAccess {
         }
     }
     public static GingerProductRow[] ReadProductRows(IntPtr root,uint process) {
-        GingerProductRow[] first=ReadProductRowsOnce(root,process),second=ReadProductRowsOnce(root,process);
+        return ReadStableProductRows(root,process,false);
+    }
+    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput) {
+        GingerProductRow[] first=ReadProductRowsOnce(root,process);
+        // For desktop Select the two complete snapshots must agree across the settling pause.
+        if(settleAfterInput) System.Threading.Thread.Sleep(600);
+        GingerProductRow[] second=ReadProductRowsOnce(root,process);
         RequireSameProductRows(first,second,true);
         return second;
     }
@@ -820,6 +832,9 @@ public static class GingerMenuAccess {
     }
     // The controller must persist and validate a checkpoint recovery intent before this call.
     public static GingerSelectedProduct RestoreProductSelection(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed) {
+        return RestoreProductSelectionRows(root,process,expected,position,confirmed,false)[position-1].Observation;
+    }
+    public static GingerProductRow[] RestoreProductSelectionRows(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
         GingerProductRow[] fresh=ReadProductRowsForRecovery(root,process);
         RequireSameProductRows(expected,fresh,true);
@@ -837,11 +852,11 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Recovery row is not visibly selectable");
         RequireWindow(root,process);
         target.Target.accSelect(3,0);
-        GingerProductRow[] after=ReadProductRows(root,process);
+        GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput);
         RequireSameProductRows(fresh,after,false);
         if(!after[position-1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Recovery selection unverified; no automatic retry");
-        return after[position-1].Observation;
+        return after;
     }
     // One explicit navigation step only. It does not certify candidate freshness.
     public static GingerSelectedProduct SelectNextProduct(IntPtr root,uint process,GingerProductRow[] expected,bool confirmed) {
@@ -1025,16 +1040,29 @@ public static class GingerMenuAccess {
         InvokeMatchingCandidate(root,process,expectedRows,expected,position,exactTitle,confirmed,
             System.Diagnostics.Stopwatch.GetTimestamp()+150L*System.Diagnostics.Stopwatch.Frequency,0);
     }
-    public static void RequireMatchingInputDeadline(long deadlineTimestamp,long deadlineUtcTicks) {
-        if(deadlineTimestamp<=0 || deadlineUtcTicks<0 ||
-           System.Diagnostics.Stopwatch.GetTimestamp()>=deadlineTimestamp ||
-           (deadlineUtcTicks!=0 && DateTime.UtcNow.Ticks>=deadlineUtcTicks))
+    public static void RequireMatchingInputDeadline(long deadlineTimestamp,long deadlineUtcTicks,string stopEventName=null) {
+        if(!String.IsNullOrEmpty(stopEventName)) {
+            // Only the parent keeps a persistent handle. Its disappearance revokes
+            // permission even if the child survives; the event stays set after Stop.
+            try {
+                using(var signal=System.Threading.EventWaitHandle.OpenExisting(stopEventName,System.Security.AccessControl.EventWaitHandleRights.Synchronize)) {
+                    if(signal.WaitOne(0)) throw new OperationCanceledException("Matching stopped before dispatch; no matching input sent");
+                }
+            } catch(System.Threading.WaitHandleCannotBeOpenedException) {
+                throw new InvalidOperationException("Matching stop signal unavailable before dispatch; no matching input sent");
+            } catch(UnauthorizedAccessException) {
+                throw new InvalidOperationException("Matching stop signal unavailable before dispatch; no matching input sent");
+            }
+        }
+        if(deadlineUtcTicks!=0 && DateTime.UtcNow.Ticks>=deadlineUtcTicks)
+            throw new TimeoutException("Matching authorization expired before dispatch; no matching input sent");
+        if(deadlineTimestamp<=0 || System.Diagnostics.Stopwatch.GetTimestamp()>=deadlineTimestamp)
             throw new TimeoutException("Matching input deadline expired before dispatch; no matching input sent");
     }
     public static void InvokeMatchingCandidate(IntPtr root,uint process,GingerProductRow[] expectedRows,
-            GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed,long deadlineTimestamp,long deadlineUtcTicks) {
+            GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed,long deadlineTimestamp,long deadlineUtcTicks,string stopEventName=null) {
         if(!confirmed)throw new InvalidOperationException("Explicit matching confirmation required");
-        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks);
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks,stopEventName);
         if(expected==null || expected.Candidates==null || position<1 || position>expected.Candidates.Length ||
            String.IsNullOrWhiteSpace(exactTitle))throw new InvalidOperationException("Explicit candidate required");
         GingerProductRow[] rows=ReadProductRows(root,process);
@@ -1066,7 +1094,7 @@ public static class GingerMenuAccess {
         if(last.X!=point.X || last.Y!=point.Y)throw new InvalidOperationException("Candidate moved before input");
         // No callback, logging, sleep or input may separate this authorization
         // check from dispatch. All fresh source/blue/candidate/hit guards above stay.
-        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks);
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks,stopEventName);
         if(SendInput(4,input,Marshal.SizeOf(typeof(Input)))!=4)
             throw new InvalidOperationException("Incomplete matching double click; outcome unknown, no retry");
     }

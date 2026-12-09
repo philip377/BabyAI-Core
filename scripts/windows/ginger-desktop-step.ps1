@@ -177,7 +177,8 @@ if($Operation -in @('Select','Filter')) {
  [GingerMenuAccess]::RequireSameProductRows([GingerProductRow[]]$before.rows,$rows,$true)
  [pscustomobject]@{operation=$Operation;position=$Position;word=$Word;enabled=[bool]$Enabled;time_utc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'intent.json') -Encoding UTF8
  if($Operation -eq 'Select') {
-  [void][GingerMenuAccess]::RestoreProductSelection($window,$ownerId,$rows,$Position,$true)
+  $rows=[GingerMenuAccess]::RestoreProductSelectionRows($window,$ownerId,$rows,$Position,$true,$true)
+  Write-ReadStage 'table_after_input'
  } else {
   $searchPath=Join-Path $ExpectedDirectory 'search-context.json'
   $filterPath=Join-Path $ExpectedDirectory 'filter-context.json'
@@ -207,12 +208,11 @@ if($Operation -in @('Select','Filter')) {
   Write-ReadStage 'filter_word_start'
   [void][GingerMenuAccess]::SetSearchWord($window,$ownerId,[GingerCandidateSnapshot]$expected.SearchWords,$Word,[bool]$Enabled,$true)
   Write-ReadStage 'filter_word_verified'
+  Start-Sleep -Milliseconds 600
+  Write-ReadStage 'table_after_input'
+  $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
  }
- Start-Sleep -Milliseconds 600
 }
-# Observe already has a full double-read snapshot and has issued no input since it.
-# Navigation/filter operations must obtain a new snapshot after their input.
-if($Operation -in @('Select','Filter')){Write-ReadStage 'table_after_input';$rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)}
 $searchDeadline=[Diagnostics.Stopwatch]::StartNew()
 $busyObservationRetried=$false
 $pendingObservationRetried=$false

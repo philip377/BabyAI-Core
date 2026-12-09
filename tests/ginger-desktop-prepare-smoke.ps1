@@ -69,9 +69,10 @@ public static class GingerMenuAccess {
   if(before[0].Table!=after[0].Table) throw new Exception("Table changed");
   if(before[0].Selected!=after[0].Selected) throw new Exception("Selection changed");
  }
- public static void RestoreProductSelection(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed) {
-  if(!confirmed || position!=2 || rows[0].Snapshot!=1) throw new Exception("Wrong Select input");
+ public static GingerProductRow[] RestoreProductSelectionRows(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed,bool settleAfterInput) {
+  if(!confirmed || !settleAfterInput || position!=2 || rows[0].Snapshot!=1) throw new Exception("Wrong Select input");
   SelectInputs++;
+  return ReadProductRows(window,owner);
  }
  public static void SetSearchWord(IntPtr window,uint owner,GingerCandidateSnapshot words,string word,bool enabled,bool confirmed) {
   if(!confirmed || !enabled || word!="needle" || words.Marker!="expected") throw new Exception("Wrong Filter input");

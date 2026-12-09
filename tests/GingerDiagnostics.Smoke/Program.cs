@@ -257,6 +257,16 @@ finally
 Console.WriteLine("PASS: wrapped PowerShell table error, zero/ambiguous count diagnostics, original failure reports");
 
 foreach (var (diagnostic, expected) in new[] {
+    ("Matching input deadline expired before dispatch; no matching input sent", "перед сопоставлением. Двойной щелчок не отправлен"),
+    ("Matching authorization expired before preparation; no matching input sent", "Истёк срок разрешения"),
+    ("Matching authorization expired before dispatch; no matching input sent", "Истёк срок разрешения"),
+    ("Incomplete matching double click; outcome unknown, no retry", "Не удалось подтвердить результат ввода"),
+    ("Matching dispatched once; result unresolved", "Не удалось подтвердить результат ввода"),
+    ("Matching dispatched once; result\r\n    unre\r\nsolved", "Не удалось подтвердить результат ввода"),
+    ("Incomplete matching double\r\nclick", "Не удалось подтвердить результат ввода"),
+    ("Matching input dead\r\nline\r\nexpired", "Двойной щелчок не отправлен"),
+    ("Matching stopped before dispatch; no matching input sent", "Получена команда «Стоп»"),
+    ("Matching stop signal unavailable before dispatch", "Связь с UNIX для проверки команды «Стоп» недоступна"),
     ("Product selection changed", "Выделение товара в Ginger изменилось"),
     ("Document identity unavailable", "Не удалось однозначно прочитать номер и поставщика"),
     ("Document identity field unavailable", "Не удалось однозначно прочитать номер и поставщика"),
@@ -275,9 +285,14 @@ foreach (var (diagnostic, expected) in new[] {
             TimeSpan.FromSeconds(10), CancellationToken.None);
         throw new Exception("Failed driver accepted");
     }
+    catch (OperationCanceledException ex) when (diagnostic.StartsWith("Matching stopped", StringComparison.Ordinal))
+    {
+        if (!ex.Message.Contains(expected)) throw new Exception("Stop was not explained", ex);
+    }
     catch (InvalidOperationException ex)
     {
-        if (!ex.Message.Contains(expected)) throw new Exception("Specific driver reason lost", ex);
+        if (diagnostic.StartsWith("Matching stopped", StringComparison.Ordinal) || !ex.Message.Contains(expected))
+            throw new Exception("Specific driver reason lost", ex);
     }
 }
 
