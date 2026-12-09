@@ -201,7 +201,7 @@ def test_recognition_rejects_invalid_attribute(value):
 @pytest.mark.parametrize('narrow,original,expected', [
     ('conflict', 'match', 'conflict'), ('unknown', 'match', 'unknown'),
     ('match', 'unknown', 'unknown'), ('match', 'conflict', 'conflict'),
-    ('unknown', 'conflict', 'conflict'),
+    ('unknown', 'conflict', 'unknown'),
 ])
 def test_identity_review_never_promotes_uncertain_or_conflicting_attributes(monkeypatch, narrow, original, expected):
     evidence = dict(source='source', candidates=[dict(candidate='A', identity=narrow)], can_match=False)
@@ -218,6 +218,22 @@ def test_full_name_conflict_excludes_only_that_candidate(monkeypatch):
     result = consult(ComparisonModel([{}, {}]), payload(), recognize=True)
     assert result['candidate'] == 'A'
     assert result['comparisons'][1]['attributes']['identity'] == 'conflict'
+
+
+@pytest.mark.parametrize('size,expected_status', [(50, 'unknown'), (30, 'conflict')])
+def test_uncertain_year_cannot_exclude_alternative_by_name(monkeypatch, size, expected_status):
+    from babyai.ginger_volume_evidence import review_volume
+    source = 'Acme Bloom EDP 50ml'
+    candidates = ['Acme BLOOM edp 50ml', f'Acme BLOOM edp {size}ml (2021)']
+    monkeypatch.setattr('babyai.ginger_teacher.review_identity', lambda *_: dict(
+        candidates=[dict(identity='match'), dict(identity='unknown')], can_match=False))
+    monkeypatch.setattr('babyai.ginger_teacher.review_volume', review_volume)
+    result = consult(ComparisonModel([{}, {'identity': 'conflict'}]),
+                     payload() | dict(source=source, candidates=candidates), recognize=True)
+    alternative = result['comparisons'][1]
+    assert alternative['attributes']['identity'] == 'unknown'
+    assert alternative['status'] == expected_status
+    assert result['candidate'] == (candidates[0] if size != 50 else None)
 
 
 @pytest.mark.parametrize('source,candidates,model_answers,selected,volumes', [

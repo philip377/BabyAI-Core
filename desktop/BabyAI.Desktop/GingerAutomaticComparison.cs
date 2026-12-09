@@ -10,6 +10,7 @@ internal static class GingerAutomaticComparison
 {
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
     private static readonly Regex DeferredMark = new(@"\bмарка\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    private static readonly Regex FinalYear = new(@"\s+\(((?:19|20)[0-9]{2})\)\s*\z", RegexOptions.CultureInvariant);
     internal static bool IsDeferredMark(string title) => DeferredMark.IsMatch(title);
     // Independent check of the packaging distinction made in ginger_packaging_veto.
     // Only a measured single bottle versus a labelled kit with two explicit components.
@@ -98,8 +99,7 @@ internal static class GingerAutomaticComparison
             var status = Aggregate(attributes.Values);
             if (Verdict(Property(comparison, "status")) != status)
                 throw Invalid("Comparison status contradicts its attributes.");
-            if (identities[index] == "conflict" && attributes["identity"] != "conflict" ||
-                identities[index] == "unknown" && attributes["identity"] == "match" ||
+            if (identities[index] != "match" && attributes["identity"] != identities[index] ||
                 volumes[index] == "conflict" && attributes["volume"] != "conflict" ||
                 volumes[index] == "unknown" && attributes["volume"] != "unknown")
                 throw Invalid("Independent evidence was promoted into an unsupported comparison.");
@@ -287,7 +287,11 @@ internal static class GingerAutomaticComparison
         var fragrance = Span(title, Text(Property(fields, "fragrance"), 500));
         if (Math.Max(brand.Index, fragrance.Index) < Math.Min(brand.Index + brand.Length, fragrance.Index + fragrance.Length))
             throw Invalid("Identity fragments overlap.");
-        return true;
+        // Literal spans may still be useful in an explanation when a final (YYYY)
+        // remains outside both. Such spans cannot prove either identity verdict.
+        var year = FinalYear.Match(title).Groups[1];
+        bool CoversYear(Match span) => span.Index <= year.Index && span.Index + span.Length >= year.Index + year.Length;
+        return !year.Success || CoversYear(brand) || CoversYear(fragrance);
     }
 
     private static string[] Volume(JsonElement evidence, string source, string[] candidates)

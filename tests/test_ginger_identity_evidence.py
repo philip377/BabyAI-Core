@@ -312,6 +312,74 @@ def test_equal_years_never_promote_model_verdict(verdict):
     assert review_identity(Model(fields, verdict=verdict), source, [candidate])['candidates'][0]['identity'] == verdict
 
 
+@pytest.mark.parametrize('source,candidate,detail', [
+    ('Acme Bloom (L) 50ml EDP (2017)', A, 'у кандидата годовое обозначение не найдено'),
+    (SOURCE, 'Acme BLOOM edp 50ml (2017)', 'у поставщика годовое обозначение не найдено'),
+    ('Acme Bloom (L) 50ml EDP (2017)', 'Acme BLOOM edp 50ml (2017)', 'то же число 2017'),
+    ('Acme Bloom (L) 50ml EDP (2017)', 'Acme BLOOM edp 50ml (2018)', 'другое число 2018'),
+    ('Acme Bloom (L) 50ml EDP (2017)', 'Acme BLOOM edp 2000ml', 'у кандидата годовое обозначение не найдено'),
+])
+def test_separate_terminal_year_keeps_verified_name_fragments_and_always_abstains(source, candidate, detail):
+    fields = {source: dict(brand='Acme', fragrance='Bloom'), candidate: dict(brand='Acme', fragrance='BLOOM')}
+    model = Model(fields, verdict='match')
+    result = review_identity(model, source, [candidate], lesson='Choose the regular bottle.')
+    row = result['candidates'][0]
+    assert result['source_fields'] == fields[source] and row['candidate_fields'] == fields[candidate]
+    assert result['can_match'] is False and row['identity'] == 'unknown'
+    assert '(2017)' in row['reason'] and detail in row['reason'].lower()
+    assert 'формул' not in row['reason'] and 'выпуск' not in row['reason']
+    assert len(model.calls) == 2 and all('title' in call for call in model.calls)
+
+
+@pytest.mark.parametrize('side', ['source', 'candidate'])
+@pytest.mark.parametrize('outside', [
+    'Acme Bloom (2017)', 'Acme Bloom (L) (2017)', 'Acme Bloom 2017 edp 50ml',
+    'Acme Bloom edp 50ml 2017', 'Acme Bloom edp 50ml (2017-2019)', 'Acme Bloom edp 50ml (2017–19)',
+    'Acme Bloom edp 50ml (2017) (2018)', 'Acme Bloom 2009 edp 50ml (2017)',
+    'Acme Bloom 2017 edp 50ml (2017)', 'Acme Bloom edp 50ml (2017) tester',
+    'Acme Bloom Platinum edp 50ml (2017)', 'Acme Bloom edp 50ml Platinum (2017)',
+    'Acme OTHER Bloom edp 50ml (2017)', 'Prefix Acme Bloom edp 50ml (2017)',
+])
+def test_separate_year_does_not_restore_editions_ranges_or_missing_name_words(side, outside):
+    source, candidate = (outside, A) if side == 'source' else (SOURCE, outside)
+    model = Model(Model().fields | {outside: dict(brand='Acme', fragrance='Bloom')}, verdict='match')
+    result = review_identity(model, source, [candidate])
+    assert result['candidates'][0]['identity'] == 'unknown'
+    missing = result['source_fields'] if side == 'source' else result['candidates'][0]['candidate_fields']
+    assert missing is None and len(model.calls) == 2
+
+
+def test_name_retained_only_for_diagnosis_is_never_a_model_hint_or_comparison_input():
+    extra = 'Other DAWN edp 50ml (2017)'
+    model = Model(Model().fields | {extra: dict(brand='Other', fragrance='DAWN')}, verdict='match')
+    result = review_identity(model, SOURCE, [extra, A, extra])
+    assert [row['identity'] for row in result['candidates']] == ['unknown', 'match', 'unknown']
+    assert result['candidates'][0]['candidate_fields'] == model.fields[extra]
+    assert model.calls == [
+        dict(title=extra, catalog_brands=[]), dict(title=A, catalog_brands=[]),
+        dict(title=SOURCE, catalog_brands=['Acme']),
+        dict(source=model.fields[SOURCE], candidate=model.fields[A], source_title=SOURCE, candidate_title=A),
+    ]
+
+
+@pytest.mark.parametrize('bad_name', ['Bloom (L)', 'Bloom (L) edp', 'Bloom (L) edp 50ml', 'Absent'])
+def test_terminal_year_cannot_rescue_attributes_quoted_as_name_or_an_invented_span(bad_name):
+    source = 'Acme Bloom (L) edp 50ml (2017)'
+    model = Model(Model().fields | {source: dict(brand='Acme', fragrance=bad_name)}, verdict='match')
+    result = review_identity(model, source, [A])
+    assert result['source_fields'] is None and result['candidates'][0]['identity'] == 'unknown'
+
+
+@pytest.mark.parametrize('identifier', ['X2017Z', 'SKU-2017-A', '2017–2019', '2017 – 19', '2016 / 2017', '2016 2017'])
+def test_number_inside_an_article_range_or_multiple_codes_does_not_explain_a_year(identifier):
+    source = 'Acme Bloom 50ml EDP (2017)'
+    candidate = f'Acme BLOOM {identifier} edp 50ml'
+    fields = {source: dict(brand='Acme', fragrance='Bloom'),
+              candidate: dict(brand='Acme', fragrance='BLOOM ' + identifier)}
+    row = review_identity(Model(fields, verdict='match'), source, [candidate])['candidates'][0]
+    assert row['identity'] == 'unknown' and 'Числовые фрагменты' in row['reason']
+
+
 def test_year_veto_does_not_hide_invalid_comparison_response():
     candidate = 'Acme BLOOM 2002 edp 50ml'
     fields = Model().fields | {candidate: dict(brand='Acme', fragrance='BLOOM 2002')}

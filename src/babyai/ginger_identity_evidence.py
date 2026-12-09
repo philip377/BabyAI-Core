@@ -49,6 +49,9 @@ _CATALOG_ATTRIBUTE_START = re.compile(
     r'(?<!\w)\d+(?:[.,]\d+)?\s*(?:ml|мл)(?!\w)', re.IGNORECASE)
 _YEAR = re.compile(r'(?<!\d)(?:19|20)\d{2}(?!\d)')
 _MEASURE = re.compile(r'(?<!\d)\d+(?:[.,]\d+)?\s*(?:ml|мл|l|л)(?!\w)', re.IGNORECASE)
+_FINAL_YEAR = re.compile(r'\s+\(((?:19|20)[0-9]{2})\)\s*\Z')
+_STANDALONE_YEAR = re.compile(r'(?<![^\s(])(?:19|20)[0-9]{2}(?=[\s)]|\Z)')
+_NUMBER_RANGE = re.compile(r'\d{2,4}\s*[-–—/]\s*\d{2,4}')
 
 
 def _overlaps(left, right):
@@ -70,6 +73,43 @@ def _unaccounted_year(title, spans):
     accounted = spans + [match.span() for match in _MEASURE.finditer(title)]
     return any(not any(start <= match.start() and match.end() <= stop
                        for start, stop in accounted) for match in _YEAR.finditer(title))
+
+
+def _separate_year(title, spans):
+    """Keep the original name fragments only for a complete name, attributes, then one (YYYY)."""
+    end = _FINAL_YEAR.search(title)
+    if not end or len(_YEAR.findall(_MEASURE.sub(' ', title))) != 1:
+        return None
+    first, last = sorted(spans)
+    if title[:first[0]].strip() or title[first[1]:last[0]].strip() or last[1] >= end.start():
+        return None
+    if any(_CATALOG_ATTRIBUTE_START.search(title[start:stop]) for start, stop in spans):
+        return None
+    suffix = title[last[1]:end.start()]
+    # Unexplained words, punctuation, editions or ranges must not disappear.
+    # At least one actual measure/concentration is required before the final year.
+    if (not _CATALOG_ATTRIBUTE_START.search(suffix) or _CATALOG_ATTRIBUTE_START.sub(' ', suffix).strip()
+            or not (_MEASURE.search(suffix) or re.search(r'(?<!\w)(?:edp|edt|edc)(?!\w)', suffix, re.I))):
+        return None
+    return end[1]
+
+
+def _separate_year_reason(source, candidate, source_year, candidate_year):
+    year = source_year or candidate_year
+    other = candidate if source_year else source
+    here, there = ('у поставщика', 'у кандидата') if source_year else ('у кандидата', 'у поставщика')
+    other_text = _MEASURE.sub(' ', other)
+    numbers = _YEAR.findall(other_text)
+    standalone = _STANDALONE_YEAR.search(other_text)
+    if not numbers:
+        detail = f'В строке {there} годовое обозначение не найдено.'
+    elif len(numbers) == 1 and standalone and not _NUMBER_RANGE.search(other_text):
+        other_value = standalone[0]
+        detail = (f'В строке {there} отдельно встречается то же число {year}.' if other_value == year else
+                  f'В строке {there} отдельно встречается другое число {other_value}.')
+    else:
+        detail = f'Числовые фрагменты в строке {there} требуют отдельной проверки.'
+    return f'После характеристик {here} отдельно указано ({year}). {detail} Значение для сопоставления требует проверки.'
 
 
 def _ask(provider, instruction, payload):
@@ -95,18 +135,19 @@ def _extract(provider, title, hints, *, lesson='', catalogue=False):
     spans = []
     for value in fields.values():
         if value is None:
-            return None
+            return None, None
         if not isinstance(value, str) or not value.strip() or len(value) > 500:
             raise ValueError("Некорректный фрагмент названия.")
         matches = list(re.finditer(r'(?<!\w)' + re.escape(value) + r'(?!\w)', title))
         if len(matches) != 1:
-            return None
+            return None, None
         spans.append(matches[0].span())
-    if max(s[0] for s in spans) < min(s[1] for s in spans):
-        return None
-    if _unaccounted_year(title, spans) or (catalogue and _unaccounted_catalogue_prefix(title, spans)):
-        return None
-    return fields
+    if _overlaps(*spans) or (catalogue and _unaccounted_catalogue_prefix(title, spans)):
+        return None, None
+    if _unaccounted_year(title, spans):
+        separate_year = _separate_year(title, spans)
+        return (fields, separate_year) if separate_year else (None, None)
+    return fields, None
 
 
 def review_identity(provider, source, candidates, *, lesson=''):
@@ -129,11 +170,15 @@ def review_identity(provider, source, candidates, *, lesson=''):
     titles = dict.fromkeys(candidates)
     for title in titles:
         titles[title] = _extract(provider, title, [], catalogue=True)
-    hints = sorted({fields['brand'] for fields in titles.values() if fields}, key=lambda s: (s.casefold(), s))
-    source_fields = _extract(provider, source, hints, lesson=lesson)
+    # An extraction retained solely for an abstention is not a new spelling hint.
+    hints = sorted({fields['brand'] for fields, year in titles.values() if fields and not year},
+                   key=lambda s: (s.casefold(), s))
+    source_fields, source_year = _extract(provider, source, hints, lesson=lesson)
     decisions = {}
-    for title, candidate_fields in titles.items():
-        if source_fields is None or candidate_fields is None:
+    for title, (candidate_fields, candidate_year) in titles.items():
+        if source_year or candidate_year:
+            decision = dict(identity='unknown', reason=_separate_year_reason(source, title, source_year, candidate_year))
+        elif source_fields is None or candidate_fields is None:
             decision = dict(identity='unknown', reason='Не удалось надёжно выделить бренд и полное название.')
         else:
             decision = _ask(provider, _COMPARE,

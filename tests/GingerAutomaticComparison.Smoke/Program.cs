@@ -168,6 +168,55 @@ unknownAlternative["identity_evidence"]!["candidates"]![1]!["identity"] = "unkno
 Check(!Eligible(unknownAlternative), "An uncertain alternative prevents automatic selection.");
 unknownAlternative["candidate"] = Candidate;
 Invalid(() => Eligible(unknownAlternative), "selection while alternative unknown");
+foreach (var size in new[] { "50", "30" })
+{
+    var title = $"Acme BLOOM edp {size}ml (2021)";
+    string[] titles = [Candidate, title];
+    var report = Recognition();
+    report["identity_evidence"] = Identity(Source, titles);
+    var identity = report["identity_evidence"]!["candidates"]![1]!;
+    identity["identity"] = "unknown";
+    var comparison = report["comparisons"]![1]!;
+    comparison["candidate"] = title;
+    comparison["attributes"]!["identity"] = "unknown";
+    var volume = report["volume_evidence"]!["candidates"]![1]!;
+    volume["candidate"] = title;
+    if (size == "30")
+    {
+        volume["measure"] = Measure("30", "30ml");
+        volume["volume"] = "conflict";
+        comparison["attributes"]!["volume"] = "conflict";
+        Check(Eligible(report, candidates: titles), "A grounded volume conflict still excludes the year-labelled rival");
+        continue;
+    }
+    report["candidate"] = null;
+    comparison["status"] = "unknown";
+    Check(!Eligible(report, candidates: titles), "Readable name spans cannot exclude a same-volume rival with an unresolved year");
+    report["candidate"] = Candidate;
+    comparison["attributes"]!["identity"] = "conflict";
+    comparison["status"] = "conflict";
+    Invalid(() => Eligible(report, candidates: titles), "Broad identity conflict cannot replace narrow unknown");
+    identity["identity"] = "conflict";
+    Invalid(() => Eligible(report, candidates: titles), "Forged identity conflict used an unaccounted final year");
+}
+// The same trust boundary applies to the older proposed-pair lesson path.
+var sourceYear = Source + " (2021)";
+var forgedLesson = LessonResult();
+forgedLesson["identity_evidence"] = Identity(sourceYear, Candidate);
+forgedLesson["lesson_evidence"]!["identity_evidence"] = forgedLesson["identity_evidence"]!.DeepClone();
+Invalid(() => Eligible(forgedLesson, source: sourceYear, candidates: [Candidate], lesson: Lesson),
+    "Forged lesson match on the selected source with a year outside its identity spans");
+const string NamedYearSource = "Acme EDP 50ml Bloom (2021)";
+const string NamedYearCandidate = "Acme edp 50ml BLOOM (2021)";
+var namedYearLesson = LessonResult();
+var namedYearIdentity = Identity(NamedYearSource, NamedYearCandidate);
+namedYearIdentity["source_fields"]!["fragrance"] = "Bloom (2021)";
+namedYearIdentity["candidates"]![0]!["candidate_fields"]!["fragrance"] = "BLOOM (2021)";
+namedYearLesson["candidate"] = NamedYearCandidate;
+namedYearLesson["identity_evidence"] = namedYearIdentity;
+namedYearLesson["lesson_evidence"]!["identity_evidence"] = namedYearIdentity.DeepClone();
+Check(Eligible(namedYearLesson, source: NamedYearSource, candidates: [NamedYearCandidate], candidate: NamedYearCandidate, lesson: Lesson),
+    "A year literally covered by both full name spans does not trigger the detached-year veto");
 var competing = Recognition();
 competing["candidate"] = null;
 competing["comparisons"]![1]!["attributes"]!["identity"] = "match";

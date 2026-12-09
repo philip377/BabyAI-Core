@@ -44,12 +44,10 @@ def _recognize(provider, supplier, source, candidates):
                        for v in attributes.values())):
             raise ValueError("Модель не сравнила все характеристики кандидата.")
         # The narrow review can reveal a missed name difference or uncertainty.
-        # It never promotes an unknown/conflicting attribute to a match.
+        # An unresolved name cannot prove a difference and eliminate a competitor.
         identity = identity_review['candidates'][index]['identity']
-        if identity == 'conflict':
-            attributes['identity'] = 'conflict'
-        elif identity == 'unknown' and attributes['identity'] != 'conflict':
-            attributes['identity'] = 'unknown'
+        if identity in ('conflict', 'unknown'):
+            attributes['identity'] = identity
         # A model must not turn a multipack, absent size or different explicit
         # measure into a single equal bottle. Matching measures cannot resolve
         # any uncertainty/conflict from the independent model comparison.
