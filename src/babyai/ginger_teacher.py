@@ -168,6 +168,9 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
             or any(not isinstance(c, str) or not c.strip() or len(c) > 2000 for c in candidates)):
         raise ValueError("Нужен ограниченный список кандидатов Ginger.")
     focused = None
+    if "focus_lesson" not in payload and re.search(r'(?:^|\s)\*(?=\s|$)', source):
+        return dict(understanding="Прочитана метка поставщика.", candidate=None,
+                    explanation="Отдельная звёздочка означает «левый». Позиция пропущена.")
     if "focus_lesson" in payload:
         from .ginger_source_teacher import validate_source_payload, consult_source
 

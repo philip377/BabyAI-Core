@@ -75,7 +75,7 @@ internal static class GingerAutomaticComparison
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
         // Validate the entire report before applying this independent veto. Equal
         // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
-        return eligible && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
+        return eligible && !Regex.IsMatch(source, @"(?:^|\s)\*(?=\s|$)") && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
             !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
     }
 

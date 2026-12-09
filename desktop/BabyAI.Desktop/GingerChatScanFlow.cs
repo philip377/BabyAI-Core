@@ -48,6 +48,12 @@ internal sealed class GingerChatScanFlow(
                     linked++;
                     report(GingerChatStage.Skipping, $"Строка {row.Item.Position}: уже сопоставлена, повтор не выполняется.");
                 }
+                else if (System.Text.RegularExpressions.Regex.IsMatch(row.Item.Title, @"(?:^|\s)\*(?=\s|$)"))
+                {
+                    await defer(row, token);
+                    deferred++;
+                    report(GingerChatStage.Skipping, $"Строка {row.Item.Position}: поставщик поставил метку * («левый»). Сопоставление пропущено.");
+                }
                 else
                 {
                     GingerChatComparison? comparison = null;

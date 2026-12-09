@@ -263,3 +263,16 @@ def test_bad_model_schema_stays_error_and_never_selects_the_available_attribute(
     with pytest.raises(ValueError):
         consult_search_word(model, request("Oria 100ml", "100"))
     assert len(model.calls) == 1
+
+@pytest.mark.parametrize("word", ["tube", "ПРОБИРКА"])
+def test_supplier_vial_labels_are_packaging(word):
+    from babyai.ginger_search_attributes import attribute_spans
+    title = f"Example 2ml {word}"
+    assert attribute_spans(word, title, "packaging") == [(12, len(title))]
+
+
+def test_standalone_supplier_star_skips_even_exact_candidate():
+    from babyai.ginger_teacher import consult
+    result = consult(Script(), dict(supplier="Example", source="Example 2ml *",
+                                    candidates=["Example 2ml"], lesson="Example"), identity_first=True)
+    assert result["candidate"] is None

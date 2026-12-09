@@ -6,7 +6,7 @@ from .ginger_volume_evidence import _COMPOSITE, _MEASURE, _read
 
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-_VIAL = re.compile(r"(?<!\w)(?:пробирка|vial)(?!\w)", re.IGNORECASE)
+_VIAL = re.compile(r"(?<!\w)(?:пробирка|vial|tube)(?!\w)", re.IGNORECASE)
 _METADATA_PREFIX = re.compile(
     r"(?<!\w)(?:sku|арт\.?|артикул|код|code|no\.?|№)\s*[:#№=]?\s*[([]?\s*$",
     re.IGNORECASE,
