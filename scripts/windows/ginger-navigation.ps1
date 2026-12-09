@@ -632,6 +632,14 @@ public static class GingerMenuAccess {
     // Identity fields can bind tab preparation before a product table is visible.
     // They do not verify a product table, selected row or permission to write.
     public static GingerPriceDocument ReadDocumentIdentity(IntPtr root,uint process) {
+        try { return ReadDocumentIdentityOnce(root,process); }
+        catch(GingerUiBusyException) {
+            // Discard both fields and observe the same window again. No input is replayed.
+            System.Threading.Thread.Sleep(400);
+            return ReadDocumentIdentityOnce(root,process);
+        }
+    }
+    private static GingerPriceDocument ReadDocumentIdentityOnce(IntPtr root,uint process) {
         string number=null,supplier=null;
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
