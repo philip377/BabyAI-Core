@@ -394,8 +394,9 @@ def test_catalogue_name_brand_concentration_or_volume_cannot_prove_tester_exclus
         concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence=false_quote))})
     # These are exact, unique title quotes. The former literal-span-only check
     # accepted them and wrongly excluded this ordinary alternative as a tester.
-    with pytest.raises(ValueError, match='метка тестера'):
-        consult(provider, request, identity_first=True)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
+    assert 'ручная проверка' in result['lesson_scope_evidence']['tester_scope_reason']
     assert not any(stage.startswith('attribute:') for stage in provider.calls)
 
 
@@ -433,13 +434,8 @@ def test_negated_or_repeated_catalogue_tester_stays_unknown(suffix):
     literal = 'тестер' if 'тестер' in suffix else 'tester'
     provider = ScriptedProvider(request, markings={alternate: dict(
         concentration=dict(value='edp', evidence='edp'), tester=dict(value='tester', evidence=literal))})
-    if suffix == 'tester ТЕСТЕР':
-        # The selected English span is unique, but the title contains two tester tokens.
-        with pytest.raises(ValueError, match='метка тестера'):
-            consult(provider, request, identity_first=True)
-    else:
-        result = consult(provider, request, identity_first=True)
-        assert result['candidate'] is None
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None
     assert not any(stage.startswith('attribute:') for stage in provider.calls)
 
 

@@ -151,7 +151,10 @@ def review_lesson_candidates(provider, supplier, source, lesson, candidates):
             if index in matches:
                 markings = review_markings(provider, source, title, lesson=lesson,
                                           source_extractions=source_extractions)
-                _validate_scope_markings(markings, source, title, lesson)
+                try:
+                    _validate_scope_markings(markings, source, title, lesson)
+                except _UnconfirmedTester as error:
+                    return None, None, dict(scope, tester_scope_reason=str(error))
             scope_rows.append(dict(index=index, candidate=title, marking_evidence=markings))
         tester_scope = dict(source=source, candidates=scope_rows, can_match=False)
         reviewed = [scope_rows[index]['marking_evidence'] for index in matches]
@@ -217,6 +220,10 @@ def _validate_scope_markings(evidence, source, candidate, lesson):
             raise ValueError('Некорректное подтверждение уроков для альтернативы.')
 
 
+class _UnconfirmedTester(ValueError):
+    """The proposed tester marking cannot exclude a catalogue alternative."""
+
+
 def _validate_catalogue_tester(fields, title):
     """A literal title span alone cannot identify an arbitrary name/code as tester.
 
@@ -242,7 +249,7 @@ def _validate_catalogue_tester(fields, title):
     if (not isinstance(evidence, str) or not _LITERAL_TESTER.fullmatch(evidence)
             or len(literal_testers) != 1 or literal_testers[0].group() != evidence
             or _negated_at(title, literal_testers[0].start())):
-        raise ValueError('Для исключения кандидата нужна одна явная неотрицательная метка тестера в каталоге.')
+        raise _UnconfirmedTester('В каталоге не подтверждена метка тестера. Нужна ручная проверка.')
 
 
 def _review_pair(provider, supplier, source, lesson, candidate, identity_candidates,
