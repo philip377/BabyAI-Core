@@ -22,6 +22,7 @@ using Accessibility;
 
 public sealed class GingerUiBusyException : InvalidOperationException {
     public GingerUiBusyException() : base("Ginger UI is not responding; further input blocked") { }
+    public GingerUiBusyException(int error,long elapsed) : base("Ginger UI is not responding; further input blocked (WM_NULL, win32="+error+", elapsed_ms="+elapsed+")") { }
 }
 public sealed class GingerCandidateLimitException : InvalidOperationException {
     public long ObservedCount { get; private set; }
@@ -153,7 +154,7 @@ public static class GingerMenuAccess {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern IntPtr GetLastActivePopup(IntPtr root);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeoutW(
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam,uint flags,uint timeout,out IntPtr result);
     [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
     [DllImport("oleacc.dll")] private static extern int WindowFromAccessibleObject(IAccessible accessible, out IntPtr hwnd);
@@ -165,15 +166,17 @@ public static class GingerMenuAccess {
     }
     public static void RequireWindow(IntPtr root, uint process) {
         // Retry only WM_NULL. Never replay a navigation or matching action.
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
         for (int attempt = 0; ; attempt++) {
             uint owner;
             if (root == IntPtr.Zero || process == 0 || GetWindowThreadProcessId(root, out owner) == 0 || owner != process)
                 throw new InvalidOperationException("Ginger window changed");
             IntPtr response;
-            if (SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,200,out response) != IntPtr.Zero)
+            uint timeout=attempt==0 ? 200u : (attempt==1 ? 600u : 1500u);
+            if (SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,timeout,out response) != IntPtr.Zero)
                 break;
             if (attempt == 2)
-                throw new GingerUiBusyException();
+                throw new GingerUiBusyException(Marshal.GetLastWin32Error(),elapsed.ElapsedMilliseconds);
             System.Threading.Thread.Sleep(100);
         }
         IntPtr popup = GetLastActivePopup(root);
