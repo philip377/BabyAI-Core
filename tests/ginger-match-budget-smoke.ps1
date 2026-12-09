@@ -39,6 +39,9 @@ public static class Marshal {public static int SizeOf(Type type){return 32;}}
 public static class GingerMenuAccess {
  public static string Fault="",Receipt="",StopName="";
  public static int Inputs,RowReads,CandidateReads,PointReads,PostReads,Restores,Activations;
+ // Advance just the UTC clock for one case after the final synthetic hit-test.
+ // Filesystem latency during claim creation cannot cause an earlier expiry.
+ private static long UtcTicks(){return Fault=="claimed-expiry" && PointReads==2 ? DateTime.MaxValue.Ticks : DateTime.UtcNow.Ticks;}
  public static void Reset(string fault){Fault=fault;Inputs=RowReads=CandidateReads=PointReads=PostReads=Restores=Activations=0;}
  public static GingerSelectedProduct Source(int position) {
   return new GingerSelectedProduct {TableHandle=101,ObservedRowPosition=position,DocumentNumber="doc",
@@ -98,7 +101,7 @@ public static class GingerMenuAccess {
   }
   return Fault=="partial"?2U:count;
  }
-'@ + ($methods -join "`n") + "`n}"
+'@ + (($methods -join "`n").Replace('DateTime.UtcNow.Ticks','UtcTicks()')) + "`n}"
 Add-Type -TypeDefinition $code
 $script:checks=0
 function Check([bool]$Value,[string]$Message){$script:checks++;if(-not $Value){throw $Message}}
@@ -176,7 +179,7 @@ try {
  $env:LOCALAPPDATA=$temp
  # Pure synthetic clock pauses: native guard expiry tests above use the real clock.
  function Start-Sleep {param([int]$Milliseconds)}
- foreach($fault in @('','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','stop-after','prepared-only','partial')) {
+ foreach($fault in @('','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','claimed-expiry','stop-after','prepared-only','partial')) {
   $case=Join-Path $temp ([Guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($case)
   # Each case has an isolated claim root; no access to the real AppData.
   $env:LOCALAPPDATA=$case
@@ -190,13 +193,14 @@ try {
   $inputDeadlineTimestamp=[Diagnostics.Stopwatch]::GetTimestamp()+30L*[Diagnostics.Stopwatch]::Frequency
   if($fault -eq 'expired'){$inputDeadlineTimestamp=1L}
   $matchingDeadlineTicks=0L;$ReconciliationTimeoutSeconds=1;$writerClock=[Diagnostics.Stopwatch]::StartNew()
+  if($fault -eq 'claimed-expiry'){$matchingDeadlineTicks=[DateTime]::UtcNow.AddMinutes(48).Ticks}
   if($fault -eq 'expiry-after-input'){$matchingDeadlineTicks=[DateTime]::UtcNow.AddSeconds(1).Ticks}
   . ([scriptblock]::Create($phaseCode))
   $errorSeen=$null;$answer=$null
   try {$answer=& $core} catch {$errorSeen=$_}
   $success=$fault -in @('','phase-write','expiry-after-input','stop-after','prepared-only')
   Check (($null -eq $errorSeen) -eq $success) "Writer outcome $fault : $errorSeen"
-  $expectedInputs=if($fault -in @('query','expired','phase-before','prepared-only','stop-before')){0}else{1}
+  $expectedInputs=if($fault -in @('query','expired','phase-before','prepared-only','stop-before','claimed-expiry')){0}else{1}
   Check ([GingerMenuAccess]::Inputs -eq $expectedInputs) "Writer dispatch count $fault"
   Check ((Test-Path (Join-Path $ReceiptDirectory 'result.json')) -eq ($fault -in @('','phase-write','expiry-after-input','stop-after'))) "Writer verified receipt $fault"
   if($fault -eq 'stop-after'){Check ($stopSignal.WaitOne(0) -and [GingerMenuAccess]::PostReads -eq 1) 'Stop after dispatch interrupted first readback'}
@@ -204,6 +208,31 @@ try {
   if($fault -eq 'post-error'){Check ([GingerMenuAccess]::PostReads -eq 8) 'Read errors bounded to eight read-only attempts'}
   if($fault -eq 'partial'){Check ([GingerMenuAccess]::PostReads -eq 0) 'Unknown invocation does not claim a result'}
   if($expectedInputs -eq 1){Check ((@(Get-ChildItem (Join-Path $case 'BabyAI/ginger-matching-claims') -File)).Count -eq 1) 'Dispatched claim retained'}
+  if($fault -in @('stop-before','claimed-expiry')) {
+   $reason=if($fault -eq 'stop-before'){'Matching stopped before dispatch'}else{'Matching authorization expired before dispatch'}
+   Check ($errorSeen.Exception.GetBaseException().Message.Contains($reason) -and [GingerMenuAccess]::PointReads -eq 2) "First attempt did not stop at the final guard: $fault"
+   $claimRoot=Join-Path $case 'BabyAI/ginger-matching-claims'
+   $claims=@(Get-ChildItem -LiteralPath $claimRoot -File)
+   Check ($claims.Count -eq 1) "No unique claim retained before dispatch: $fault"
+   $originalPath=$claims[0].FullName
+   $originalHash=(Get-FileHash -LiteralPath $originalPath).Hash
+   $originalClaim=Get-Content -LiteralPath $originalPath -Raw -Encoding UTF8 | ConvertFrom-Json
+   Check ($originalClaim.status -ceq 'reserved_no_retry' -and $originalClaim.receipt -ceq $ReceiptDirectory) 'Claim does not identify first receipt'
+
+   # Same source and AppData, independent receipt, valid time and no Stop. Only
+   # the actual durable claim can prevent this otherwise successful second run.
+   $ReceiptDirectory=Join-Path $case 'second-receipt';[void][IO.Directory]::CreateDirectory($ReceiptDirectory)
+   [void]$stopSignal.Reset();[GingerMenuAccess]::Reset('');[GingerMenuAccess]::Receipt=$ReceiptDirectory
+   $inputDeadlineTimestamp=[Diagnostics.Stopwatch]::GetTimestamp()+30L*[Diagnostics.Stopwatch]::Frequency
+   $matchingDeadlineTicks=[DateTime]::UtcNow.AddMinutes(48).Ticks
+   $writerClock=[Diagnostics.Stopwatch]::StartNew();$secondError=$null
+   try {& $core | Out-Null} catch {$secondError=$_.Exception.GetBaseException()}
+   Check ($secondError -is [IO.IOException] -and ($secondError.HResult -band 65535) -in @(80,183)) 'Repeat must fail at exclusive claim creation'
+   Check ((Test-Path -LiteralPath (Join-Path $ReceiptDirectory 'before.json')) -and -not (Test-Path -LiteralPath (Join-Path $ReceiptDirectory 'intent.json'))) 'Repeat stopped outside the claim boundary'
+   Check ([GingerMenuAccess]::Inputs -eq 0 -and [GingerMenuAccess]::PointReads -eq 0 -and -not (Test-Path -LiteralPath (Join-Path $ReceiptDirectory 'result.json'))) 'Second receipt dispatched or certified a match'
+   $claims=@(Get-ChildItem -LiteralPath $claimRoot -File)
+   Check ($claims.Count -eq 1 -and $claims[0].FullName -ceq $originalPath -and (Get-FileHash -LiteralPath $originalPath).Hash -ceq $originalHash) 'Repeat changed or replaced the original claim contents'
+  }
   if($fault -eq '') {
    $phases=@(Get-Content (Join-Path $ReceiptDirectory 'match-progress.jsonl') | ForEach-Object {ConvertFrom-Json $_})
    Check (($phases.stage -join ',') -eq 'preparation_started,initial_table_started,initial_table_verified,source_focus_started,source_blue_verified,search_context_started,invoke_started,input_submitted,post_read_started,post_read_finished,result_verified') 'Actual production phase ordering'
