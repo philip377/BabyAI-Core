@@ -78,7 +78,7 @@ public static class GingerTabContrast {
     }
 }
 '@
-[GingerMenuAccess]::RequireWindow($window,$processId)
+[GingerMenuAccess]::WaitForReadableWindow($window,$processId)
 $initialDocument=[GingerMenuAccess]::ReadDocumentIdentity($window,$processId)
 if($initialDocument.Number -cne $expectedDocument.Number -or $initialDocument.Supplier -cne $expectedDocument.Supplier) {
     throw 'Caller supplier price document changed; no navigation'

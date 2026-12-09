@@ -541,7 +541,7 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Incomplete price double click; outcome unknown, no retry");
         // Dispatch alone does not establish which document opened. Read the resulting UI.
     }
-    public static void ActivateForRead(IntPtr root,uint process) {
+    public static void WaitForReadableWindow(IntPtr root,uint process) {
         // A selected row can remain visible while Ginger is busy loading its panel.
         // Wait only on the owner and responsiveness probe, before sending any input.
         var readiness=System.Diagnostics.Stopwatch.StartNew();
@@ -552,6 +552,9 @@ public static class GingerMenuAccess {
                 System.Threading.Thread.Sleep(200);
             }
         }
+    }
+    public static void ActivateForRead(IntPtr root,uint process) {
+        WaitForReadableWindow(root,process);
         if(IsIconic(root)) {
             ShowWindowAsync(root,9); // SW_RESTORE, only the verified owner window.
             var restore=System.Diagnostics.Stopwatch.StartNew();
