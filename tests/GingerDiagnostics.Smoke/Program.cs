@@ -273,6 +273,7 @@ foreach (var (diagnostic, expected) in new[] {
     ("Ambiguous document supplier", "Не удалось однозначно прочитать номер и поставщика"),
     ("Local Windows OCR timed out during recognize-text; shared budget 15000ms exhausted; no retry", "Распознавание вкладки Ginger не завершилось вовремя"),
     ("Exact new matching tab label not uniquely recognized; no click", "Не удалось однозначно распознать вкладку"),
+    ("Tab pixels changed after OCR; no click", "Во время проверки изображение вкладок Ginger изменилось"),
     ("Selected-tab appearance not verified; no retry", "Не удалось подтвердить, что вкладка"),
     ("Supplier price document changed after tab selection; no retry", "Документ Ginger изменился или результат подготовки"),
     ("New matching tab returned a different context; no further input", "Документ Ginger изменился или результат подготовки"),

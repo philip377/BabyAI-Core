@@ -542,7 +542,16 @@ public static class GingerMenuAccess {
         // Dispatch alone does not establish which document opened. Read the resulting UI.
     }
     public static void ActivateForRead(IntPtr root,uint process) {
-        RequireWindow(root,process);
+        // A selected row can remain visible while Ginger is busy loading its panel.
+        // Wait only on the owner and responsiveness probe, before sending any input.
+        var readiness=System.Diagnostics.Stopwatch.StartNew();
+        while(true) {
+            try { RequireWindow(root,process); break; }
+            catch(GingerUiBusyException) {
+                if(readiness.ElapsedMilliseconds>=10000) throw;
+                System.Threading.Thread.Sleep(200);
+            }
+        }
         if(IsIconic(root)) {
             ShowWindowAsync(root,9); // SW_RESTORE, only the verified owner window.
             var restore=System.Diagnostics.Stopwatch.StartNew();

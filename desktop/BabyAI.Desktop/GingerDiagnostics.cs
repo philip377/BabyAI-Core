@@ -129,6 +129,8 @@ internal static class GingerDiagnostics
                     ? "Распознавание вкладки Ginger не завершилось вовремя. Подготовка остановлена; автоматического повтора нет. Подробности — в журнале сессии."
                     : unwrappedError.Contains("Exact new matching tab label not uniquely recognized", StringComparison.OrdinalIgnoreCase)
                     ? "Не удалось однозначно распознать вкладку «Сопоставление — новые». Нажатие на вкладку не выполнено. Подробности — в журнале сессии."
+                    : unwrappedError.Contains("Tab pixels changed after OCR; no click", StringComparison.OrdinalIgnoreCase)
+                    ? "Во время проверки изображение вкладок Ginger изменилось. UNIX остановился до нажатия и чтения строки."
                     : unwrappedError.Contains("Selected-tab appearance not verified", StringComparison.OrdinalIgnoreCase)
                     ? "Не удалось подтвердить, что вкладка «Сопоставление — новые» стала активной. Дальнейшие действия остановлены; автоматического повтора нет."
                     : unwrappedError.Contains("document changed", StringComparison.OrdinalIgnoreCase) ||
