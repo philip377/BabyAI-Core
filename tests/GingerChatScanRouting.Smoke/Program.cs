@@ -65,6 +65,7 @@ internal static class ScanRoutingTests
         await SearchFailuresNeverBecomeDeferrals();
         await RevisitSearchDeclineStaysOnItsRow();
         await ExplicitBatchCountsOnlyVerifiedPairs();
+        await SupplierExclusionCountsAsVisited();
         await OrdinaryContinueRemainsPreview();
         await ExpiredCommandDoesNotFallThrough();
         await BatchFailureKeepsVerifiedFacts();
@@ -843,6 +844,36 @@ internal static class ScanRoutingTests
                 fixture.Window.Outcomes.Single().State == GingerChatTaskState.Matched, "Success display did not use verified count");
             Check(fixture.Bridge.History.Single().Message == command && fixture.Store.Read().Count == 0,
                 "Batch changed original command or deferred successful pairs");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task SupplierExclusionCountsAsVisited()
+    {
+        foreach (var (excludedPosition, limit) in new[] { (1, 1), (1, 2), (2, 2) })
+        {
+            using var fixture = new Fixture(3);
+            PrepareBatch(fixture);
+            var row = fixture.Scenario.Rows[excludedPosition - 1];
+            var data = JsonNode.Parse(row.Data.GetRawText())!;
+            data["source"]!["Title"] = row.Title + " *";
+            fixture.Scenario.Rows[excludedPosition - 1] = new(row.Directory, JsonSerializer.SerializeToElement(data));
+            if (excludedPosition == 1) fixture.Bridge.Replies.Dequeue();
+            var command = $"Контрольный проход: сопоставь {limit} {(limit == 1 ? "позицию" : "позиции")} текущего прайса автоматически";
+            Check(await fixture.Window.RouteAsync(command).WaitAsync(TimeSpan.FromSeconds(10)), "Control pass did not route");
+            var matched = Enumerable.Range(1, limit).Where(position => position != excludedPosition).ToArray();
+            Check(fixture.Scenario.MatchCalls.Select(call => call.Position).SequenceEqual(matched) &&
+                fixture.Bridge.Comparisons.Count == matched.Length && fixture.Store.Read().Count == 0,
+                "Excluded row reached comparison, writer or manual queue");
+            Check(fixture.Scenario.NextPositions.SequenceEqual(Enumerable.Range(2, limit - 1)),
+                "Excluded row was discounted from the traversal boundary");
+            var summary = fixture.Window.Progress.Summary;
+            Check(summary.Contains($"Просмотрено строк: {limit} из {limit}") && summary.Contains("Пропущено по метке *: 1") &&
+                summary.Contains("Отложено: 0") && summary.Contains($"Сопоставлено и проверено: {matched.Length}"),
+                "Control report did not distinguish excluded, matched and deferred rows: " + summary);
+            Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Skipping &&
+                stage.Text.Contains($"Строка {excludedPosition}:") && stage.Text.Contains("метку *")),
+                "Missing per-row reason for supplier exclusion");
             NoCards(fixture); Released(fixture);
         }
     }

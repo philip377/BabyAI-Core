@@ -523,7 +523,7 @@ public sealed partial class MainWindow
             {
                 taskState = scan.ReachedLimit ? GingerChatTaskState.Matched : GingerChatTaskState.End;
                 summary = batchRequest.LimitVisitedRows
-                    ? $"Просмотрено строк: {scan.AlreadyLinkedCount + scan.DeferredCount + scan.MatchedCount} из {batchRequest.Count}. " +
+                    ? $"Просмотрено строк: {scan.AlreadyLinkedCount + scan.DeferredCount + scan.MatchedCount + scan.ExcludedCount} из {batchRequest.Count}. " +
                       $"Сопоставлено и проверено: {scan.MatchedCount}. Уже сопоставлено: {scan.AlreadyLinkedCount}. Отложено: {scan.DeferredCount}. " +
                       (scan.ReachedRowLimit ? "Контрольный диапазон пройден." : "Достигнут конец открытого прайса.")
                     : $"Проверено сопоставлений: {batchPermit?.VerifiedCount ?? 0} из {batchRequest.Count}. " +
@@ -550,6 +550,8 @@ public sealed partial class MainWindow
                     : $"Строка {observation?.Position}: нужна ручная проверка. Однозначная пара не подтверждена.";
                 if (deferred.Count > 0) summary += $" Отложено для разбора: {deferred.Count}.";
             }
+            if (scan is { ExcludedCount: > 0 })
+                summary += $" Пропущено по метке *: {scan.ExcludedCount}.";
         }
         catch (GingerSearchReviewRequiredException ex)
         {

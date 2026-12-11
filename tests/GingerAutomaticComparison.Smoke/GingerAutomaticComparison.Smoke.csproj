@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerChatFlow.cs" Link="GingerChatFlow.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerAutomaticComparison.cs" Link="GingerAutomaticComparison.cs" />
     <None Update="actual-*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

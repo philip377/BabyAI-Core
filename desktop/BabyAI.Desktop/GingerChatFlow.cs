@@ -1,7 +1,11 @@
 namespace BabyAI.Desktop;
 
 internal enum GingerChatStage { Started, Reading, Filtering, Comparing, Review, Empty, Cancelled, Failed, Skipping, Completed }
-internal sealed record GingerChatItem(string Supplier, string Document, int Position, string Title, bool Linked, string[] Candidates);
+internal sealed record GingerChatItem(string Supplier, string Document, int Position, string Title, bool Linked, string[] Candidates)
+{
+    internal static bool HasSupplierExclusionMark(string title) =>
+        System.Text.RegularExpressions.Regex.IsMatch(title, @"(?:^|\s)\*(?=\s|$)");
+}
 
 // One preparation budget for chat comparison, including supplier lessons and revisits.
 // The reader's larger bound is not permission to truncate or compare a broad list.

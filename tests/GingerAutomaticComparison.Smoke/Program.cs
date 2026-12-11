@@ -625,6 +625,13 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
 ];
 foreach (var lessons in new[] { false, true })
 {
+    foreach (var (suffix, excluded) in new[] { (" *", true), ("\t* ", true), (" L*eau", false) })
+    {
+        var source = Source + suffix;
+        var report = PackagingReport(lessons, source, Candidate);
+        Check(Eligible(report, source, lessons ? [Candidate] : Candidates, Candidate, lessons ? Lesson : "") == !excluded,
+            "The supplier exclusion applies only to a standalone star.");
+    }
     foreach (var item in packagingCases)
     {
         var source = Source + item.SourceSuffix;

@@ -7,7 +7,7 @@ internal sealed record GingerChatScanRow(GingerChatItem Item, int Count, long Pr
 internal sealed record GingerChatSearchReview(string Reason, long? CandidateCount, string EvidenceDirectory);
 internal sealed record GingerChatScanResult(GingerChatScanRow Row, string? Proposal,
     int DeferredCount, int AlreadyLinkedCount, bool ReachedEnd, int MatchedCount = 0, bool ReachedLimit = false,
-    bool ReachedRowLimit = false);
+    bool ReachedRowLimit = false, int ExcludedCount = 0);
 internal sealed record GingerChatComparison(string Proposal, string? Candidate);
 
 // Preview by default. Explicit batch execution is a separate scoped capability;
@@ -36,6 +36,7 @@ internal sealed class GingerChatScanFlow(
                 throw new InvalidDataException("Не создано разрешение на автоматический проход."));
             var seen = new HashSet<int>();
             var linked = 0;
+            var excluded = 0;
             while (true)
             {
                 token.ThrowIfCancellationRequested();
@@ -48,10 +49,9 @@ internal sealed class GingerChatScanFlow(
                     linked++;
                     report(GingerChatStage.Skipping, $"Строка {row.Item.Position}: уже сопоставлена, повтор не выполняется.");
                 }
-                else if (System.Text.RegularExpressions.Regex.IsMatch(row.Item.Title, @"(?:^|\s)\*(?=\s|$)"))
+                else if (GingerChatItem.HasSupplierExclusionMark(row.Item.Title))
                 {
-                    await defer(row, token);
-                    deferred++;
+                    excluded++;
                     report(GingerChatStage.Skipping, $"Строка {row.Item.Position}: поставщик поставил метку * («левый»). Сопоставление пропущено.");
                 }
                 else
@@ -81,7 +81,7 @@ internal sealed class GingerChatScanFlow(
                             if (batch is null)
                             {
                                 report(GingerChatStage.Review, "Ответ готов к проверке. Привязка товара ещё не выполнена.");
-                                return new(row, comparison.Proposal, deferred, linked, false);
+                                return new(row, comparison.Proposal, deferred, linked, false, ExcludedCount: excluded);
                             }
                             token.ThrowIfCancellationRequested();
                             permit!.Reserve(row, comparison.Candidate);
@@ -102,7 +102,7 @@ internal sealed class GingerChatScanFlow(
                             if (permit.LastAllowedPosition is null && permit.VerifiedCount == permit.Limit)
                             {
                                 report(GingerChatStage.Completed, $"Лимит задания достигнут: проверено сопоставлений {permit.VerifiedCount} из {permit.Limit}. Документ оставлен открытым.");
-                                return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, true);
+                                return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, true, ExcludedCount: excluded);
                             }
                             token.ThrowIfCancellationRequested();
                         }
@@ -124,12 +124,12 @@ internal sealed class GingerChatScanFlow(
                 if (permit?.LastAllowedPosition == row.Item.Position)
                 {
                     report(GingerChatStage.Completed, $"Контрольный проход завершён. Просмотрено строк: {seen.Count}. Проверено сопоставлений: {permit.VerifiedCount}.");
-                    return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, ReachedRowLimit: true);
+                    return new(row, null, deferred, linked, row.Item.Position == row.Count, permit.VerifiedCount, ReachedRowLimit: true, ExcludedCount: excluded);
                 }
                 if (row.Item.Position == row.Count)
                 {
                     report(GingerChatStage.Completed, $"Достигнут конец открытого прайса. Отложено для ручного разбора: {deferred}; уже сопоставлено: {linked}.");
-                    return new(row, null, deferred, linked, true, permit?.VerifiedCount ?? 0);
+                    return new(row, null, deferred, linked, true, permit?.VerifiedCount ?? 0, ExcludedCount: excluded);
                 }
                 report(GingerChatStage.Reading, $"Использую компьютер: проверяю текущую строку и перехожу к строке {row.Item.Position + 1} из {row.Count}.");
                 token.ThrowIfCancellationRequested();
