@@ -20,7 +20,8 @@ $methods=@('private static object[] FirstChildren(','private static GingerSelect
     'private static GingerProductRow[] ReadProductRowsOnce(','public static GingerProductRow[] ReadProductRowsForRecovery(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static GingerProductRow[] ReadStableProductRows(','public static GingerSelectedProduct RestoreProductSelection(',
-    'public static GingerProductRow[] RestoreProductSelectionRows(') |
+    'public static GingerProductRow[] RestoreProductSelectionRows(',
+    'public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(') |
     ForEach-Object {Definition $_}
 $code=@'
 using System;
@@ -115,7 +116,12 @@ public static class Fixture {
         foreach(bool alreadySelected in new[]{false,true}){
             var before=SelectionFixture(alreadySelected);
             expectPause=true;
-            var after=RestoreProductSelectionRows(root,5,before,2,true,true);
+            var stages=new List<string>();
+            var after=RestoreProductSelectionRowsWithProgress(root,5,before,2,true,true,delegate(string stage){
+                stages.Add(stage);
+                Check(selects==(stage=="select_verify_table"?1:0),"Unexpected input count at "+stage);
+            });
+            Check(string.Join(",",stages.ToArray())=="select_recheck_table,select_read_target,select_dispatching,select_verify_table","Incorrect select progress");
             Check(after.Length==2 && !after[0].Selected && after[1].Selected,"Incomplete selection receipt");
             Check(selects==1 && rowFetches==2,"Selection/input or full table read repeated");
         }

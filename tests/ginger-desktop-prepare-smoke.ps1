@@ -69,9 +69,11 @@ public static class GingerMenuAccess {
   if(before[0].Table!=after[0].Table) throw new Exception("Table changed");
   if(before[0].Selected!=after[0].Selected) throw new Exception("Selection changed");
  }
- public static GingerProductRow[] RestoreProductSelectionRows(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed,bool settleAfterInput) {
+ public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed,bool settleAfterInput,Action<string> progress) {
   if(!confirmed || !settleAfterInput || position!=2 || rows[0].Snapshot!=1) throw new Exception("Wrong Select input");
+  progress("select_recheck_table");progress("select_read_target");progress("select_dispatching");
   SelectInputs++;
+  progress("select_verify_table");
   return ReadProductRows(window,owner);
  }
  public static void SetSearchWord(IntPtr window,uint owner,GingerCandidateSnapshot words,string word,bool enabled,bool confirmed) {
@@ -163,7 +165,7 @@ function Invoke-PrepareFixture {
   if($TabFailure){throw $TabFailure}
  }
  function Write-ReadStage([string]$Stage) {
-  Require ($Stage -in @('matching_tab','matching_tab_verified','table_after_tab','prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
+  Require ($Stage -in @('matching_tab','matching_tab_verified','table_after_tab','select_recheck_table','select_read_target','select_dispatching','select_verify_table','prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
   $stages.Add($Stage)
  }
  $failed=$false
@@ -238,7 +240,7 @@ try {
   $result=Invoke-PrepareFixture -Operation $operation
   Require ($result.Rows -eq 3 -and $result.SearchAtRow -eq 2 -and $result.Saved.rows[0].Snapshot -eq 2) "$operation must read fresh rows after input"
   Require (($result.Guards -join ',') -eq '0:1,2:3') "$operation removed an expected/final table guard"
-  $expectedStages=if($operation -eq 'Filter'){'filter_word_start,filter_word_verified,table_after_input,search_pair,table_recheck,verified'}else{'table_after_input,search_pair,table_recheck,verified'}
+  $expectedStages=if($operation -eq 'Filter'){'filter_word_start,filter_word_verified,table_after_input,search_pair,table_recheck,verified'}else{'select_recheck_table,select_read_target,select_dispatching,select_verify_table,table_after_input,search_pair,table_recheck,verified'}
   Require (($result.Stages -join ',') -eq $expectedStages) "$operation omitted its post-input stage"
   Require ($result.Opens -eq 0 -and $result.Selects -eq [int]($operation -eq 'Select') -and $result.Filters -eq [int]($operation -eq 'Filter')) "$operation repeated or mixed input"
  }

@@ -858,7 +858,11 @@ public static class GingerMenuAccess {
         return RestoreProductSelectionRows(root,process,expected,position,confirmed,false)[position-1].Observation;
     }
     public static GingerProductRow[] RestoreProductSelectionRows(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput) {
+        return RestoreProductSelectionRowsWithProgress(root,process,expected,position,confirmed,settleAfterInput,null);
+    }
+    public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput,Action<string> progress) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
+        if(progress!=null) progress("select_recheck_table");
         GingerProductRow[] fresh=ReadProductRowsForRecovery(root,process);
         RequireSameProductRows(expected,fresh,true);
         if(position<1 || position>fresh.Length) throw new InvalidOperationException("Recovery position outside table");
@@ -867,6 +871,7 @@ public static class GingerMenuAccess {
             if(IsWindowVisible(child) && cls.ToString().IndexOf("EDIT",StringComparison.OrdinalIgnoreCase)>=0)
                 throw new InvalidOperationException("Finish the active table edit before recovery");
         }
+        if(progress!=null) progress("select_read_target");
         GingerProductRow[] last=ReadProductRowsOnce(root,process,true);
         RequireSameProductRows(fresh,last,true);
         GingerProductRow target=last[position-1];
@@ -874,7 +879,9 @@ public static class GingerMenuAccess {
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Recovery row is not visibly selectable");
         RequireWindow(root,process);
+        if(progress!=null) progress("select_dispatching");
         target.Target.accSelect(3,0);
+        if(progress!=null) progress("select_verify_table");
         GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput);
         RequireSameProductRows(fresh,after,false);
         if(!after[position-1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
