@@ -118,6 +118,24 @@ def _identity_abstention(scope):
     return '\n'.join(details)[:4000]
 
 
+def _unresolved_attributes(evidence):
+    labels = {'identity': 'полное название', 'volume': 'объём',
+              'concentration': 'концентрация', 'tester': 'тестер', 'variant': 'версия/комплектация'}
+    unresolved = []
+    for key, value in evidence['attributes'].items():
+        if value == 'match':
+            continue
+        detail = labels[key] + (': различается' if value == 'conflict' else ': не определено')
+        markings = evidence.get('marking_evidence')
+        if key == 'tester' and markings is not None:
+            statuses = {'tester': 'тестер', 'regular': 'обычная позиция', 'unknown': 'статус не определён'}
+            source = statuses[markings['source']['tester']['value']]
+            catalog = statuses[markings['candidate']['tester']['value']]
+            detail = f'по признаку тестера в прайсе — {source}, в каталоге — {catalog}'
+        unresolved.append(detail)
+    return unresolved
+
+
 def _consult_identity_first(provider, supplier, source, lesson, candidates):
     candidate, evidence, scope = review_lesson_candidates(provider, supplier, source, lesson, candidates)
     result = dict(
@@ -133,10 +151,7 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
     result['understanding'] = "Проверены названия и пять признаков пары с учётом всех переданных уроков."
     result['lesson_evidence'] = evidence
     result['identity_evidence'] = evidence['identity_evidence']
-    labels = {'identity': 'полное название', 'volume': 'объём',
-              'concentration': 'концентрация', 'tester': 'тестер', 'variant': 'версия/комплектация'}
-    unresolved = [labels[key] + (': различается' if value == 'conflict' else ': не определено')
-                  for key, value in evidence['attributes'].items() if value != 'match']
+    unresolved = _unresolved_attributes(evidence)
     if unresolved:
         result['explanation'] = ('Нужна ручная проверка. Пара «' + candidate +
             '» не прошла отдельную проверку применения уроков: ' + '; '.join(unresolved) + '.')
@@ -240,10 +255,7 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
         result['lesson_evidence'] = evidence
         if 'identity_evidence' in evidence:
             result['identity_evidence'] = evidence['identity_evidence']
-        labels = {'identity': 'полное название', 'volume': 'объём',
-                  'concentration': 'концентрация', 'tester': 'тестер', 'variant': 'версия/комплектация'}
-        unresolved = [labels[key] + (': различается' if value == 'conflict' else ': не определено')
-                      for key, value in evidence['attributes'].items() if value != 'match']
+        unresolved = _unresolved_attributes(evidence)
         if unresolved:
             result['candidate'] = None
             result['explanation'] = ('Нужна ручная проверка. Предложение «' + candidate +

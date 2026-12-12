@@ -105,6 +105,25 @@ def test_explicit_regular_marking_can_have_grounded_evidence():
     assert result['attributes'] == dict(concentration='match', tester='match')
 
 
+@pytest.mark.parametrize('status,quote,stage,kind', [
+    ('unknown', None, 'model', 'none'),
+    ('regular', 'absent phrase', 'title_check', 'quoted'),
+    ('regular', 'ПРОБИРКА', 'lesson_check', 'vial_word'),
+])
+def test_unknown_source_tester_logs_only_the_decision_stage(tmp_path, monkeypatch, status, quote, stage, kind):
+    log = tmp_path / 'native-runtime.log'
+    monkeypatch.setenv('BABYAI_RUNTIME_LOG', str(log))
+    regular = fields(tester='regular', tester_evidence=None)
+    model = Model([regular, fields(tester=status, tester_evidence=quote)])
+    result = review_markings(model, 'PrivateSource EDP 2ml ПРОБИРКА', 'PrivateCatalog EDP 2ml tube',
+                             lesson='PrivateLesson without a tester definition.')
+    assert result['attributes']['tester'] == 'unknown'
+    assert result['can_match'] is False
+    diagnostic = log.read_text(encoding='utf-8').split('] ', 1)[1].strip()
+    assert diagnostic == (f'ginger.source_tester_unresolved model_value={status} '
+                          f'stage_of_abstention={stage} quote_kind={kind}')
+
+
 @pytest.mark.parametrize('title,name,evidence', [
     (SOURCE, 'concentration', 'eau de parfum'),  # Expansion absent from original title.
     (SOURCE, 'concentration', 'edp'),  # No independent lesson definition to ground case repair.

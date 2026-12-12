@@ -5,6 +5,7 @@ import re
 from .ginger_marking_lessons import review_marking_lessons
 from .ginger_supplier_matcher import _CONCENTRATIONS as catalog_concentrations
 from .ginger_volume_evidence import _read as read_single_bottle_measure
+from .runtime_trace import trace
 
 
 _VALUES = {
@@ -284,10 +285,25 @@ def review_markings(provider, source, candidate, *, lesson='', source_extraction
             and _LITERAL_TESTER.fullmatch(quote[1:-1])
             and len(list(_LITERAL_TESTER.finditer(candidate))) == 1):
         tester['evidence'] = quote[1:-1]
+    original_source = source_extractions if source_extractions is not None else []
     source_fields = _extract(provider, dict(title=source, supplier_lesson=lesson),
-                             source_literal, raw_fields=source_extractions)
+                             source_literal, raw_fields=original_source)
+    grounded_tester = source_fields['tester']['value']
     if lesson_evidence is not None:
         source_fields = _apply_lesson_rules(source_fields, source, lesson_evidence['rules'])
+    if source_fields['tester']['value'] == 'unknown':
+        # A saved 'unknown' previously hid whether the model abstained or a
+        # guard withdrew a claim. Only bounded categories enter the local log.
+        original_tester = original_source[-1]['tester']
+        quote = original_tester['evidence']
+        quote_kind = 'none' if quote is None else 'quoted'
+        if quote is not None and quote.casefold() in ('tube', 'пробирка', 'vial'):
+            quote_kind = 'vial_word'
+        stage = 'model' if original_tester['value'] == 'unknown' else 'title_check'
+        if grounded_tester != 'unknown':
+            stage = 'lesson_check'
+        trace('ginger.source_tester_unresolved', model_value=original_tester['value'],
+              stage_of_abstention=stage, quote_kind=quote_kind)
     if (candidate_literal and source_fields['concentration'] == source_literal
             and candidate_fields['concentration']['value'] == 'unknown'
             and source_fields['tester']['value'] != 'unknown'

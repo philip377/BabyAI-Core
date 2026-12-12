@@ -146,6 +146,19 @@ def test_no_unique_identity_abstains_without_fabricated_pair_or_attribute_calls(
     assert len(result['lesson_scope_evidence']['candidates']) == 3
 
 
+def test_vial_explanation_distinguishes_supplier_uncertainty_from_catalog_status():
+    source = 'Mont Blanc Explorer 2ml EDP ПРОБИРКА'
+    candidate = 'Mont Blanc EXPLORER edp 2ml tube'
+    request = dict(REQUEST, source=source, candidates=[candidate])
+    model = ScriptedProvider(request, pair_candidate=candidate, markings={
+        source: dict(concentration=dict(value='edp', evidence='EDP'),
+                     tester=dict(value='unknown', evidence=None))})
+    result = consult(model, request, identity_first=True)
+    assert result['candidate'] is None
+    assert result['lesson_evidence']['attributes']['tester'] == 'unknown'
+    assert 'в прайсе — статус не определён, в каталоге — обычная позиция' in result['explanation']
+
+
 def test_unknown_extraction_has_full_audit_without_comparison_or_pair_inference():
     provider = ScriptedProvider(replies={'identity-extract': dict(brand=None, fragrance=None)})
     result = consult(provider, REQUEST, identity_first=True)
