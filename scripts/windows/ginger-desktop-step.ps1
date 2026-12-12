@@ -145,7 +145,8 @@ if($Operation -eq 'Prepare') {
    throw 'Document changed after tab selection; no further input'
   }
  }
- [GingerMenuAccess]::OpenDocumentMatching($window,$ownerId,$document,$true)
+ $openedPanels=[GingerMenuAccess]::EnsureDocumentMatchingOpen($window,$ownerId,$document,$true)
+ $recheckPreparedTable=$openedPanels -or $openingSelectedPrice
  $deadline=[Diagnostics.Stopwatch]::StartNew()
  do {
   try {
@@ -153,22 +154,26 @@ if($Operation -eq 'Prepare') {
   } catch {
    if($_.Exception.GetBaseException() -isnot [GingerUiBusyException]){throw}
    if($deadline.Elapsed.TotalSeconds -ge 10){throw}
+   $recheckPreparedTable=$true
    Start-Sleep -Milliseconds 200
    continue # Loading is observation-only; do not repeat navigation.
   }
-  if($view.Status -ne 'panels_not_verified'){break}
+  if($view.Status -cin @('panels_visible_empty','rows_observed_identity_unverified')){break}
+  if($view.Status -cne 'panels_not_verified'){throw 'Unknown matching panel status'}
+  $recheckPreparedTable=$true
   if($deadline.Elapsed.TotalSeconds -ge 10){throw 'Matching panels not verified after navigation; no retry'}
   Start-Sleep -Milliseconds 200
  } while($true)
  $afterDocument=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)
  if($afterDocument.Number -cne $document.Number -or $afterDocument.Supplier -cne $document.Supplier){throw 'Document changed during preparation'}
- Write-ReadStage 'prepared_table'
- $preparedRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
- [GingerMenuAccess]::RequireSameProductRows($rows,$preparedRows,$true)
- # This is already the fresh, double-read snapshot after preparation. No input
- # occurs before the search-context read, so a second immediate copy adds delay
- # without crossing another input boundary. The final table recheck stays below.
- $rows=$preparedRows
+ # Keep the post-tab baseline if the panels were already open and stayed
+ # observable. Search always ends with a complete table/selection recheck.
+ if($recheckPreparedTable){
+  Write-ReadStage 'prepared_table'
+  $preparedRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+  [GingerMenuAccess]::RequireSameProductRows($rows,$preparedRows,$true)
+  $rows=$preparedRows
+ }
 }
 if($Operation -in @('Select','Filter')) {
  if(-not $ConfirmNavigation -or -not $ExpectedDirectory){throw 'Confirmed observation required'}

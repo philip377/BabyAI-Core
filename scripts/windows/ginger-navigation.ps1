@@ -663,14 +663,21 @@ public static class GingerMenuAccess {
         return new GingerPriceDocument { Number=number,Supplier=supplier };
     }
     public static void OpenDocumentMatching(IntPtr root,uint process,GingerPriceDocument expected,bool confirmed) {
+        EnsureDocumentMatchingOpen(root,process,expected,confirmed);
+    }
+    // Return true only if this invocation sent navigation input.
+    public static bool EnsureDocumentMatchingOpen(IntPtr root,uint process,GingerPriceDocument expected,bool confirmed) {
         if(!confirmed || expected==null) throw new InvalidOperationException("Document navigation confirmation required");
         GingerPriceDocument current=ReadPriceDocument(root,process);
         if(current.Number!=expected.Number || current.Supplier!=expected.Supplier) throw new InvalidOperationException("Price document changed");
-        if(InspectMatching(root,process).Status!="panels_not_verified") return; // Already open: never toggle closed.
+        string status=InspectMatching(root,process).Status;
+        if(status=="panels_visible_empty" || status=="rows_observed_identity_unverified") return false;
+        if(status!="panels_not_verified") throw new InvalidOperationException("Unknown matching panel status");
         InvokeResolved(root,process,"дополнительно");
         current=ReadPriceDocument(root,process);
         if(current.Number!=expected.Number || current.Supplier!=expected.Supplier) throw new InvalidOperationException("Price document changed while opening menu");
         InvokeResolved(root,process,"дополнительно/сопоставление снизу");
+        return true;
     }
     public static GingerTabCandidate[] TabCandidates(IntPtr root,uint process) {
         List<GingerTabCandidate> candidates=new List<GingerTabCandidate>(), result=new List<GingerTabCandidate>();

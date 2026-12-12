@@ -25,7 +25,8 @@ public class PrepareFilterContext { public bool QueryWordsMatchSource=true; publ
 public static class GingerMenuAccess {
  public static int RowReads, DocumentReads, SearchReads, OpenInputs, SelectInputs, FilterInputs;
  public static int FirstSearchAtRowRead, ConflictRead, SelectionConflictRead;
- public static bool ChangeDocument;
+ public static bool ChangeDocument,AlreadyOpen;
+ public static string PanelStatus;
  public static bool Overflow, FilterContextConflict;
  public static string Pending;
  public static bool PendingThenOverflow,RepeatPending;
@@ -57,11 +58,12 @@ public static class GingerMenuAccess {
   DocumentReads++;
   return new PrepareDocument {Number=ChangeDocument && DocumentReads>1?"changed":"document"};
  }
- public static void OpenDocumentMatching(IntPtr window,uint owner,PrepareDocument document,bool confirmed) {
+ public static bool EnsureDocumentMatchingOpen(IntPtr window,uint owner,PrepareDocument document,bool confirmed) {
   if(!confirmed) throw new Exception("Unconfirmed preparation");
-  OpenInputs++;
+  if(AlreadyOpen)return false;
+  OpenInputs++;return true;
  }
- public static PrepareView InspectMatching(IntPtr window,uint owner) { return new PrepareView(); }
+ public static PrepareView InspectMatching(IntPtr window,uint owner) { return new PrepareView {Status=PanelStatus}; }
  public static void RequireSameProductRows(GingerProductRow[] before,GingerProductRow[] after,bool selected) {
   if(!selected) throw new Exception("Selection guard disabled");
   if(before.Length!=1 || after.Length!=1) throw new Exception("Unexpected row count");
@@ -121,13 +123,15 @@ function Invoke-PrepareFixture {
   [int]$ExpectedProcess=7,[long]$ExpectedTable=42,[string]$ExpectedFailure='',
   [bool]$Overflow=$false,[bool]$FilterContextConflict=$false,[bool]$PreviousFilterOnly=$false,[bool]$AmbiguousContext=$false,
   [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='',
-  [string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false)
+  [bool]$AlreadyOpen=$false,[string]$PanelStatus='rows_observed_identity_unverified',[string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false)
  [GingerMenuAccess]::Reset()
  $openingSelectedPrice=$false
  $AllowSelectedPrice=$false
  $RecentDocumentFile=$null
  [GingerMenuAccess]::ConflictRead=$ConflictRead
  [GingerMenuAccess]::SelectionConflictRead=$SelectionConflictRead
+ [GingerMenuAccess]::AlreadyOpen=$AlreadyOpen
+ [GingerMenuAccess]::PanelStatus=$PanelStatus
  [GingerMenuAccess]::ChangeDocument=$ChangeDocument
  [GingerMenuAccess]::Overflow=$Overflow
  [GingerMenuAccess]::FilterContextConflict=$FilterContextConflict
@@ -220,6 +224,15 @@ try {
    Require ($initial.Stages.Count -eq 0) "$operation continued after the initial read failure"
   }
  }
+ foreach($status in @('panels_visible_empty','rows_observed_identity_unverified')){
+  $ready=Invoke-PrepareFixture -Operation Prepare -AlreadyOpen $true -PanelStatus $status
+  Require ($ready.Opens -eq 0 -and $ready.Rows -eq 2 -and $ready.SearchAtRow -eq 1) 'Already-open Prepare repeated the panel snapshot'
+  Require (($ready.Guards -join ',') -eq '1:2' -and $ready.Documents -eq 2) 'Already-open Prepare omitted final identity or row guard'
+ }
+ $changed=Invoke-PrepareFixture -Operation Prepare -AlreadyOpen $true -SelectionConflictRead 2 -ExpectedFailure 'Selection changed'
+ Require ($changed.Opens -eq 0 -and $changed.Rows -eq 2) 'Lost final selection guard on open panels'
+ $unknown=Invoke-PrepareFixture -Operation Prepare -AlreadyOpen $true -PanelStatus 'new status' -ExpectedFailure 'Unknown matching panel status'
+ Require ($unknown.Searches -eq 0 -and $unknown.Opens -eq 0) 'Unknown panel state accepted'
  $prepared=Invoke-PrepareFixture -Operation Prepare
  Require ($prepared.Rows -eq 3 -and $prepared.SearchAtRow -eq 2) 'Prepare repeated the already verified post-navigation read'
  Require ($prepared.Saved.rows[0].Snapshot -eq 2) 'Prepare saved the initial or redundant snapshot instead of the prepared snapshot'
