@@ -336,13 +336,22 @@ class DesktopCommands:
                     **consult_source(self._provider(), request)}
 
         if command in {"ginger.teach.preview", "ginger.recognize.preview"}:
+            from .ginger_marking_evidence import InvalidMarkingQuote
             from .ginger_teacher import consult
             identity_first = payload.get("identity_first", False)
             if type(identity_first) is not bool:
                 raise ValueError("Режим проверки названий должен быть логическим значением.")
-            return {"ok": True, "command": command,
-                    **consult(self._provider(), payload, recognize=command == "ginger.recognize.preview",
-                              identity_first=identity_first)}
+            try:
+                result = consult(self._provider(), payload, recognize=command == "ginger.recognize.preview",
+                                 identity_first=identity_first)
+            except InvalidMarkingQuote:
+                if not identity_first:
+                    raise
+                # Discard the whole comparison, including any earlier plausible candidate.
+                result = dict(understanding="Строка отложена для ручной проверки.", candidate=None,
+                              explanation="Qwen не привела допустимую цитату для концентрации или признака тестера. "
+                                          "Однозначная пара не подтверждена.")
+            return {"ok": True, "command": command, **result}
 
         if command == "chat":
             message = str(payload.get("message", "")).strip()

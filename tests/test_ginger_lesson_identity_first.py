@@ -731,3 +731,38 @@ def test_recognition_command_is_unchanged_with_chat_flag(tmp_path, monkeypatch):
     assert results[0] == results[1]
     assert results[0]['candidate'] == REQUEST['candidates'][1]
     assert 'lesson_scope_evidence' not in results[0]
+
+@pytest.mark.parametrize('bad_quote', ['', '   ', ['tester'], 'x' * 501])
+def test_unusable_marking_quote_defers_entire_desktop_row(tmp_path, monkeypatch, bad_quote):
+    from babyai.config import BabyAIConfig
+    from babyai.desktop_commands import DesktopCommands
+    from babyai.ginger_marking_evidence import InvalidMarkingQuote
+
+    request = copy.deepcopy(REQUEST)
+    tester = 'Mont Blanc EXPLORER edp 30ml tester'
+    request['candidates'].append(tester)
+    fields = dict(concentration=dict(value='edp', evidence='edp'),
+                  tester=dict(value='tester', evidence=bad_quote))
+    provider = ScriptedProvider(request, markings={tester: fields})
+    with pytest.raises(InvalidMarkingQuote):
+        consult(provider, request, identity_first=True)
+    commands = DesktopCommands(BabyAIConfig(data_dir=tmp_path, provider="echo"), persistent=True)
+    monkeypatch.setattr(commands, "_provider", lambda: provider)
+    result = commands.execute("ginger.teach.preview", dict(request, identity_first=True))
+    assert result["ok"] and result["candidate"] is None
+    assert "цитату" in result["explanation"]
+    assert set(result) == {"ok", "command", "understanding", "explanation", "candidate"}
+
+
+def test_bad_marking_quote_does_not_hide_another_invalid_field(tmp_path, monkeypatch):
+    from babyai.config import BabyAIConfig
+    from babyai.desktop_commands import DesktopCommands
+
+    fields = dict(concentration=dict(value="edp", evidence=""), tester=dict(value="unexpected", evidence=""))
+    provider = ScriptedProvider(REQUEST, replies={"marking-extract": fields})
+    commands = DesktopCommands(BabyAIConfig(data_dir=tmp_path, provider="echo"), persistent=True)
+    monkeypatch.setattr(commands, "_provider", lambda: provider)
+    with pytest.raises(ValueError, match="Некорректный признак"):
+        commands.execute("ginger.teach.preview", dict(REQUEST, identity_first=True))
+    with pytest.raises(ValueError, match="список кандидатов"):
+        commands.execute("ginger.teach.preview", dict(REQUEST, identity_first=True, candidates=[]))

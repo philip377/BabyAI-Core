@@ -81,6 +81,10 @@ def _literal_bottle_concentration(title):
     return dict(value=code, evidence=matches[0].group())
 
 
+class InvalidMarkingQuote(ValueError):
+    """The model supplied unusable evidence for a recognized marking."""
+
+
 def _parse(raw, title, literal=None, raw_fields=None):
     if not isinstance(raw, str) or len(raw) > 4000:
         raise ValueError('Некорректный ответ проверки обозначений.')
@@ -90,7 +94,8 @@ def _parse(raw, title, literal=None, raw_fields=None):
         raise ValueError('Модель не вернула JSON проверки обозначений.') from error
     if not isinstance(fields, dict) or set(fields) != set(_VALUES):
         raise ValueError('Модель не выделила концентрацию и статус тестера.')
-    # Validate the entire response before treating grounding failures as unknown.
+    # Validate all other fields before a quote failure is eligible for manual review.
+    invalid_quote = False
     for name, allowed in _VALUES.items():
         field = fields[name]
         if (not isinstance(field, dict) or set(field) != {'value', 'evidence'}
@@ -104,7 +109,9 @@ def _parse(raw, title, literal=None, raw_fields=None):
             if name != 'tester' or value != 'regular':
                 raise ValueError('Для известного обозначения нужен фрагмент исходной строки.')
         elif not isinstance(evidence, str) or not evidence.strip() or len(evidence) > 500:
-            raise ValueError('Некорректный фрагмент обозначения.')
+            invalid_quote = True
+    if invalid_quote:
+        raise InvalidMarkingQuote('Некорректный фрагмент обозначения.')
 
     if raw_fields is not None:
         raw_fields.append({name: field.copy() for name, field in fields.items()})
