@@ -65,6 +65,8 @@ internal static class ScanRoutingTests
         await SearchFailuresNeverBecomeDeferrals();
         await RevisitSearchDeclineStaysOnItsRow();
         await ExplicitBatchCountsOnlyVerifiedPairs();
+        await BatchRejectsUnexpectedCursor();
+        await BatchStopsAfterVerifiedReceipt();
         await SupplierExclusionCountsAsVisited();
         await OrdinaryContinueRemainsPreview();
         await ExpiredCommandDoesNotFallThrough();
@@ -806,9 +808,11 @@ internal static class ScanRoutingTests
     {
         // One-row receipt also reproduces PowerShell's single-object after.json shape.
         foreach (var (count, limit) in new[] { (1, 1), (3, 1), (3, 2) })
+        foreach (var autoSelectsNext in new[] { false, true })
         {
             using var fixture = new Fixture(count);
             PrepareBatch(fixture);
+            if (autoSelectsNext) fixture.Scenario.SelectedAfterMatch = position => Math.Min(position + 1, count);
             var command = $"Сопоставь {limit} {(limit == 1 ? "позицию" : "позиции")} текущего прайса автоматически";
             Check(await fixture.Window.RouteAsync(command).WaitAsync(TimeSpan.FromSeconds(10)), "Fresh batch command was not routed");
             var authorization = ReadJson(Path.Combine(BatchRoot(fixture), "authorization.json"));
@@ -821,8 +825,12 @@ internal static class ScanRoutingTests
             Check(fixture.Scenario.MatchDeadlines.Count == limit && fixture.Scenario.MatchDeadlines.All(deadline =>
                 deadline == authorization.GetProperty("expires_utc").GetDateTimeOffset()),
                 "Writer deadline was omitted or renewed instead of preserving the exact batch permit expiry");
-            Check(fixture.Scenario.NextPositions.SequenceEqual(Enumerable.Range(2, limit - 1)),
-                "Batch skipped/replayed input or advanced after reaching its limit");
+            Check(fixture.Scenario.ContinuationReads == limit - 1 &&
+                fixture.Scenario.NextPositions.SequenceEqual(autoSelectsNext ? Array.Empty<int>() : Enumerable.Range(2, limit - 1)),
+                "Batch reselected an active row, missed a required move, or read past the verified limit");
+            Check(fixture.Scenario.MatchCalls.Select(call => call.Position).SequenceEqual(Enumerable.Range(1, limit)) &&
+                fixture.Bridge.Comparisons.Select(call => call.Source).SequenceEqual(fixture.Scenario.Rows.Take(limit).Select(row => row.Title)),
+                "Batch skipped or repeated a comparison or writer call after the first receipt");
             Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == limit &&
                 Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == limit,
                 "Verified callback was lost, double-counted or omitted durable attempt evidence");
@@ -844,6 +852,70 @@ internal static class ScanRoutingTests
                 fixture.Window.Outcomes.Single().State == GingerChatTaskState.Matched, "Success display did not use verified count");
             Check(fixture.Bridge.History.Single().Message == command && fixture.Store.Read().Count == 0,
                 "Batch changed original command or deferred successful pairs");
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task BatchRejectsUnexpectedCursor()
+    {
+        foreach (var change in new[] { "jump", "foreign-document", "changed-title", "changed-price" })
+        {
+            using var fixture = new Fixture(3);
+            PrepareBatch(fixture);
+            fixture.Scenario.SelectedAfterMatch = _ => change == "jump" ? 3 : 2;
+            fixture.Scenario.ReadCursor = cursor =>
+            {
+                if (change == "jump") return cursor;
+                var data = JsonNode.Parse(cursor.Data.GetRawText())!;
+                if (change == "foreign-document") data["source"]!["DocumentNumber"] = "Second synthetic document";
+                else if (change == "changed-title") data["source"]!["Title"] = "Replacement synthetic source";
+                else data["source"]!["PriceText"] = "200";
+                return new(cursor.Directory, JsonSerializer.SerializeToElement(data));
+            };
+            await fixture.Window.RouteAsync("Сопоставь 2 позиции текущего прайса автоматически").WaitAsync(TimeSpan.FromSeconds(10));
+            Check(fixture.Scenario.ContinuationReads == 1 && fixture.Scenario.NextPositions.Count == 0 &&
+                fixture.Scenario.GateReads == 1 && fixture.Bridge.Comparisons.Count == 1 && fixture.Store.Read().Count == 0,
+                "Unexpected cursor caused another input, comparison or deferral: " + change);
+            Check(fixture.Scenario.MatchCalls.Single().Position == 1 &&
+                Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == 1 &&
+                Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == 1 &&
+                fixture.Window.Progress.Summary.Contains("1/2", StringComparison.Ordinal) &&
+                fixture.Window.Outcomes.Single().State == GingerChatTaskState.Failed,
+                "Unexpected cursor lost the first verified match or was accepted for continuation: " + change);
+            NoCards(fixture); Released(fixture);
+        }
+    }
+
+    private static async Task BatchStopsAfterVerifiedReceipt()
+    {
+        foreach (var expire in new[] { false, true })
+        {
+            using var fixture = new Fixture(3);
+            PrepareBatch(fixture);
+            const string command = "Сопоставь 2 позиции текущего прайса автоматически";
+            var now = DateTimeOffset.UtcNow;
+            Check(GingerBatchRequest.TryParse(command, expire ? now.Subtract(GingerBatchRequest.DefaultDuration).AddSeconds(2) : now,
+                out var request), "Could not create a synthetic permit to stop after the first receipt");
+            fixture.Scenario.SelectedAfterMatch = _ => 2;
+            fixture.Scenario.AfterVerified = () =>
+            {
+                if (!expire) fixture.Window.CancelRun();
+                else
+                {
+                    var remaining = request!.DeadlineUtc - DateTimeOffset.UtcNow;
+                    if (remaining > TimeSpan.Zero) Thread.Sleep(remaining + TimeSpan.FromMilliseconds(50));
+                }
+            };
+            await fixture.Window.RunBatchAsync(request!).WaitAsync(TimeSpan.FromSeconds(10));
+            Check(fixture.Scenario.MatchCalls.Single().Position == 1 && fixture.Scenario.ContinuationReads == 0 &&
+                fixture.Scenario.NextPositions.Count == 0 && fixture.Bridge.Comparisons.Count == 1,
+                "Stop/deadline after receipt triggered more input or a cursor read");
+            Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == 1 &&
+                Directory.GetFiles(BatchRoot(fixture), "attempt-*.json").Length == 1 &&
+                fixture.Window.Progress.MatchStages.Count(stage => stage.Stage == GingerChatMatchStage.Verified) == 1 &&
+                fixture.Window.Progress.Summary.Contains("1/2", StringComparison.Ordinal) &&
+                fixture.Window.Outcomes.Single().State == (expire ? GingerChatTaskState.TimedOut : GingerChatTaskState.Cancelled),
+                "Stop/deadline erased the verified first match or misreported the interruption");
             NoCards(fixture); Released(fixture);
         }
     }
@@ -942,6 +1014,7 @@ internal static class ScanRoutingTests
                 .WaitAsync(TimeSpan.FromSeconds(10)), "Batch failure fell through to another route");
             var expectedCount = failure == "after-verified" ? 1 : 0;
             Check(fixture.Scenario.MatchCalls.Count == 1 && fixture.Scenario.NextPositions.Count == 0 &&
+                fixture.Scenario.ContinuationReads == expectedCount &&
                 fixture.Bridge.Comparisons.Count == 1 && fixture.Store.Read().Count == 0,
                 "Unknown/failed writer was retried, deferred, advanced, or compared again: " + failure);
             Check(Directory.GetFiles(BatchRoot(fixture), "verified-*.json").Length == expectedCount &&

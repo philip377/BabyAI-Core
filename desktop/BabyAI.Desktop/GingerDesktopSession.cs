@@ -8,8 +8,7 @@ internal sealed class GingerDesktopSession : IDisposable
     private readonly FileStream _lock;
     public string DirectoryPath { get; }
     public Action<string>? FilterProgress { get; set; }
-    // Called only after the writer's exact durable result is verified, before the
-    // extra observation. A later read failure must not erase an already written pair.
+    // Called after verifying the writer's full-table receipt, before any navigation.
     public Action<GingerDesktopObservation, string, string>? MatchVerified { get; set; }
     // Limits authorization to send matching input, not the later read-only proof.
     public DateTimeOffset? MatchInputDeadlineUtc { get; set; }
@@ -137,7 +136,32 @@ internal sealed class GingerDesktopSession : IDisposable
         if (observed.NeedsFilters) info.ArgumentList.Add("--filter-only");
         return await GingerDiagnostics.RunAsync(info, TimeSpan.FromSeconds(20), token, DirectoryPath);
     }
-    public async Task<GingerDesktopObservation> MatchAsync(GingerDesktopObservation before, string candidate, CancellationToken token)
+    private static GingerChatScanRow ReceiptRow(GingerDesktopObservation value) => new(
+        new(value.Supplier, value.Document, value.Position, value.Title, value.Linked,
+            value.NeedsFilters || value.SourceQueryMismatch ? [] : value.Candidates),
+        value.Count, value.ProcessId, value.TableHandle, value.Directory);
+
+    // Validate the active selection against the verified table before allowing any
+    // next-row or filter input. Ginger can select the next product by itself.
+    public async Task<GingerDesktopObservation> ReadAfterMatchAsync(GingerDesktopObservation before,
+        string receiptDirectory, CancellationToken token, bool allowScanSearchReview = false)
+    {
+        void Check(GingerDesktopObservation value) => GingerBatchPermit.RequireContinuation(
+            ReceiptRow(before), receiptDirectory, ReceiptRow(value), value.Source.GetProperty("PriceText").GetString(),
+            value.Source.GetProperty("LinkedProductText").GetString());
+        GingerDesktopObservation cursor;
+        try { cursor = await ReadOnceAsync(token, allowScanSearchReview: allowScanSearchReview); }
+        catch (GingerSearchReviewRequiredException ex)
+        {
+            Check(ex.Observation);
+            throw;
+        }
+        Check(cursor);
+        return cursor;
+    }
+
+    public async Task<(GingerChatMatchSnapshot Matched, string ReceiptDirectory)> MatchAsync(
+        GingerDesktopObservation before, string candidate, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         before.RequireComplete();
@@ -173,8 +197,14 @@ internal sealed class GingerDesktopSession : IDisposable
         }
         using var result = JsonDocument.Parse(json);
         GingerBatchPermit.RequireWriterReceipt(receipt, result.RootElement, before.Position, candidate);
+        var source = ReceiptRow(before);
+        var price = before.Source.GetProperty("PriceText").GetString()!;
+        GingerBatchPermit.VerifyReceipt(source, candidate, receipt, price);
         MatchVerified?.Invoke(before, candidate, receipt);
-        Record("Сопоставление подтверждено повторным чтением всей таблицы. Документ не закрывался.");
-        return await ObserveAsync(CancellationToken.None);
+        try { Record("Сопоставление подтверждено повторным чтением всей таблицы. Документ не закрывался."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        { StartupDiagnostics.Log("Ginger verified receipt journal failed", ex); }
+        return (new(before.ProcessId, before.TableHandle, before.Count, price, candidate,
+            source.Item with { Linked = true }), receipt);
     }
 }

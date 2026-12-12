@@ -168,30 +168,23 @@ internal sealed class GingerBatchPermit
         RequireWriterResult(persisted.RootElement, position, candidate);
     }
 
-    private static void VerifyReceipt(GingerChatScanRow row, string candidate, string directory)
+    internal static void VerifyReceipt(GingerChatScanRow row, string candidate, string receiptDirectory,
+        string? expectedPrice = null)
     {
-        using var result = ReadJson(Path.Combine(directory, "result.json"), 16_384);
+        ValidateRow(row);
+        if (!Path.IsPathFullyQualified(receiptDirectory) || string.IsNullOrWhiteSpace(candidate))
+            throw new InvalidDataException("Нет полного пути квитанции или проверяемой пары Ginger.");
+        using var result = ReadJson(Path.Combine(receiptDirectory, "result.json"), 16_384);
         RequireWriterResult(result.RootElement, row.Item.Position, candidate);
-        using var before = ReadJson(Path.Combine(directory, "before.json"), 16_000_000);
-        using var after = ReadJson(Path.Combine(directory, "after.json"), 16_000_000);
-        if (before.RootElement.GetProperty("process_id").GetInt64() != row.ProcessId)
-            throw new InvalidDataException("Квитанция относится к другому процессу Ginger.");
-        var oldRows = before.RootElement.GetProperty("rows");
-        // PowerShell's `$after | ConvertTo-Json` emits an object for exactly one
-        // row. This is valid only when the independently bound table count is one.
-        var newRows = after.RootElement.ValueKind == JsonValueKind.Array ? after.RootElement.EnumerateArray().ToArray()
-            : row.Count == 1 && after.RootElement.ValueKind == JsonValueKind.Object ? [after.RootElement] : [];
-        if (oldRows.ValueKind != JsonValueKind.Array || oldRows.GetArrayLength() != row.Count || newRows.Length != row.Count)
-            throw new InvalidDataException("Квитанция не содержит обе полные таблицы Ginger.");
+        using var before = ReadJson(Path.Combine(receiptDirectory, "before.json"), 16_000_000);
+        using var after = ReadJson(Path.Combine(receiptDirectory, "after.json"), 16_000_000);
+        var oldRows = ReadObservationRows(before.RootElement, row);
+        var newRows = ReadWriterAfterRows(after.RootElement, row.Count);
         var selected = 0;
         for (var i = 0; i < row.Count; i++)
         {
-            var old = oldRows[i].GetProperty("Observation");
+            var old = BoundSource(oldRows[i], row, i + 1);
             var fresh = newRows[i].GetProperty("Observation");
-            if (old.GetProperty("TableHandle").GetInt64() != row.TableHandle ||
-                old.GetProperty("ObservedRowPosition").GetInt32() != i + 1 ||
-                old.GetProperty("DocumentNumber").GetString() != row.Item.Document || old.GetProperty("Supplier").GetString() != row.Item.Supplier)
-                throw new InvalidDataException("Исходная таблица квитанции не относится к разрешённому прайсу.");
             foreach (var field in new[] { "TableHandle", "ObservedRowPosition", "DocumentNumber", "Supplier", "Title", "PriceText" })
                 if (old.GetProperty(field).GetRawText() != fresh.GetProperty(field).GetRawText())
                     throw new InvalidDataException("Таблица изменилась во время сопоставления: " + field);
@@ -202,6 +195,7 @@ internal sealed class GingerBatchPermit
             if (i + 1 == row.Item.Position)
             {
                 if (!wasSelected || old.GetProperty("Title").GetString() != row.Item.Title ||
+                    (expectedPrice is not null && old.GetProperty("PriceText").GetString() != expectedPrice) ||
                     oldLink is not ("<не указано" or "<не указано>") || newLink != candidate)
                     throw new InvalidDataException("Показанная пара не подтверждена квитанцией Ginger.");
             }
@@ -212,6 +206,73 @@ internal sealed class GingerBatchPermit
         var titles = products.GetProperty("Candidates").EnumerateArray().Select(c => c.GetProperty("Title").GetString()).ToArray();
         if (!titles.SequenceEqual(row.Item.Candidates, StringComparer.Ordinal) || titles.Count(value => value == candidate) != 1)
             throw new InvalidDataException("Кандидаты квитанции отличаются от проверенной пары.");
+    }
+
+    // Called after VerifyReceipt has established the writer's only permitted change.
+    internal static void RequireContinuation(GingerChatScanRow before, string receiptDirectory, GingerChatScanRow fresh,
+        string? expectedPrice = null, string? expectedLink = null)
+    {
+        ValidateRow(before);
+        ValidateRow(fresh);
+        if (!Path.IsPathFullyQualified(receiptDirectory) ||
+            before.ProcessId != fresh.ProcessId || before.TableHandle != fresh.TableHandle || before.Count != fresh.Count ||
+            before.Item.Supplier != fresh.Item.Supplier || before.Item.Document != fresh.Item.Document ||
+            fresh.Item.Position < before.Item.Position || fresh.Item.Position > before.Item.Position + 1)
+            throw new InvalidDataException("После сопоставления изменился прайс или пропущена строка.");
+
+        using var after = ReadJson(Path.Combine(receiptDirectory, "after.json"), 16_000_000);
+        using var observed = ReadJson(Path.Combine(fresh.ObservationDirectory, "before.json"), 16_000_000);
+        var postRows = ReadWriterAfterRows(after.RootElement, before.Count);
+        var observedRows = ReadObservationRows(observed.RootElement, fresh);
+        for (int i = 0; i < fresh.Count; i++)
+        {
+            var post = BoundSource(postRows[i], before, i + 1);
+            var current = BoundSource(observedRows[i], fresh, i + 1);
+            var selected = i + 1 == fresh.Item.Position;
+            if (postRows[i].GetProperty("Selected").GetBoolean() != selected ||
+                observedRows[i].GetProperty("Selected").GetBoolean() != selected)
+                throw new InvalidDataException("Выделение после сопоставления не подтверждено обеими таблицами.");
+
+            var title = current.GetProperty("Title").GetString();
+            var price = current.GetProperty("PriceText").GetString();
+            var link = current.GetProperty("LinkedProductText").GetString();
+            if (title is null || price is null || link is null || post.GetProperty("Title").GetString() != title ||
+                post.GetProperty("PriceText").GetString() != price || post.GetProperty("LinkedProductText").GetString() != link)
+                throw new InvalidDataException("Содержимое таблицы изменилось после квитанции Ginger.");
+            if (selected && (title != fresh.Item.Title || (link is not ("<не указано" or "<не указано>")) != fresh.Item.Linked ||
+                (expectedPrice is not null && price != expectedPrice) || (expectedLink is not null && link != expectedLink)))
+                throw new InvalidDataException("Свежая позиция Ginger не подтверждена таблицей.");
+        }
+    }
+
+    private static JsonElement[] ReadObservationRows(JsonElement document, GingerChatScanRow row)
+    {
+        if (document.GetProperty("process_id").GetInt64() != row.ProcessId)
+            throw new InvalidDataException("Таблица относится к другому процессу Ginger.");
+        var rows = document.GetProperty("rows");
+        if (rows.ValueKind != JsonValueKind.Array || rows.GetArrayLength() != row.Count)
+            throw new InvalidDataException("Наблюдение не содержит полную таблицу Ginger.");
+        return rows.EnumerateArray().ToArray();
+    }
+
+    private static JsonElement[] ReadWriterAfterRows(JsonElement root, int count)
+    {
+        // PowerShell pipes the writer's rows into ConvertTo-Json, unwrapping a singleton.
+        if (count == 1 && root.ValueKind == JsonValueKind.Object) return [root];
+        if (root.ValueKind != JsonValueKind.Array || root.GetArrayLength() != count)
+            throw new InvalidDataException("Квитанция не содержит полную таблицу Ginger.");
+        return root.EnumerateArray().ToArray();
+    }
+
+    private static JsonElement BoundSource(JsonElement rowData, GingerChatScanRow scope, int position)
+    {
+        var source = rowData.GetProperty("Observation");
+        if (source.GetProperty("TableHandle").GetInt64() != scope.TableHandle ||
+            source.GetProperty("ObservedRowPosition").GetInt32() != position ||
+            source.GetProperty("DocumentNumber").GetString() != scope.Item.Document ||
+            source.GetProperty("Supplier").GetString() != scope.Item.Supplier)
+            throw new InvalidDataException("Строка не относится к ожидаемой позиции прайса Ginger.");
+        return source;
     }
 
     private void WriteNew(string file, object value)

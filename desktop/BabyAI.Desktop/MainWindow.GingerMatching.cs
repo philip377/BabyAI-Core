@@ -217,7 +217,8 @@ public sealed partial class MainWindow
             if (observation!.Position >= observation.Count) { Log("Достигнут конец прайса."); return; }
             observation = await session!.ObserveAsync(token, observation, observation.Position + 1);
         }
-        async Task<GingerDesktopObservation> MatchWithoutOverlay(GingerDesktopObservation before, string candidate, CancellationToken token)
+        async Task<GingerDesktopObservation> MatchWithoutOverlay(GingerDesktopObservation before, string candidate,
+            CancellationToken token, Action? onVerified = null)
         {
             // A modal UNIX dialog must not cover or reclaim focus from Ginger while
             // the driver verifies selection and sends its single guarded double click.
@@ -225,7 +226,16 @@ public sealed partial class MainWindow
                 ?? throw new InvalidOperationException("Не удалось убрать окно UNIX перед сопоставлением.");
             Log("На время сопоставления сворачиваю UNIX. Дождись проверки результата, не переключая окна.");
             presenter.Minimize();
-            try { return await session!.MatchAsync(before, candidate, token); }
+            try
+            {
+                var matchResult = await session!.MatchAsync(before, candidate, token);
+                observation = null;
+                Log($"Строка {before.Position}: сопоставление проверено в Ginger.");
+                onVerified?.Invoke();
+                var cursor = await session.ReadAfterMatchAsync(before, matchResult.ReceiptDirectory, token);
+                cursor.RequireComplete();
+                return cursor;
+            }
             finally { presenter.Restore(false); }
         }
         async Task ReadCurrentPrice(bool prepare = true)
@@ -502,11 +512,12 @@ public sealed partial class MainWindow
             await Execute(async token =>
             {
                 session!.Record("Режим: ручное подтверждение выбранной пары пользователем.");
-                observation = await MatchWithoutOverlay(before, chosen, token);
-                Log("Сопоставление проверено в Ginger.");
-                learning.Teach(new(before.Supplier, before.Title, chosen, explanation, allow, DateTimeOffset.UtcNow));
-                pending.RemoveAll(p => p.Position == before.Position);
-                Log("Решение сохранено" + (allow ? " для повторного применения." : " без разрешения автоматического повторения."));
+                observation = await MatchWithoutOverlay(before, chosen, token, () =>
+                {
+                    learning.Teach(new(before.Supplier, before.Title, chosen, explanation, allow, DateTimeOffset.UtcNow));
+                    pending.RemoveAll(p => p.Position == before.Position);
+                    Log("Решение сохранено" + (allow ? " для повторного применения." : " без разрешения автоматического повторения."));
+                });
             }, () => GingerNotificationKind.Matched);
         };
         skip.Click += async (_, _) => { await Execute(async token => { QueueCurrent(); await Next(token); }); };
@@ -582,7 +593,6 @@ public sealed partial class MainWindow
                             session.Record("Основание выбора: " + decision.Explanation);
                             Log("Основание выбора: " + decision.Explanation);
                             observation = await MatchWithoutOverlay(observation, decision.Candidate, token);
-                            Log($"Строка {currentPosition}: автоматическое сопоставление проверено.");
                         }
                     }
                     else Log($"Строка {currentPosition} уже сопоставлена; пропускаю.");

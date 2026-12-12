@@ -410,7 +410,7 @@ public sealed partial class MainWindow
                         permit.RecordVerified(before, chosen, receipt);
                         verifiedReceipt = receipt;
                     };
-                    GingerDesktopObservation? matched = null;
+                    GingerChatMatchSnapshot? matched = null;
                     try
                     {
                         var gate = new GingerChatMatchGate(MatchSnapshot(original), chatId!, candidate);
@@ -429,8 +429,11 @@ public sealed partial class MainWindow
                             // preflight, down to its final native input boundary.
                             session.MatchInputDeadlineUtc = permit.ExpiresUtc;
                             _gingerChatReconciling = true;
-                            matched = await session.MatchAsync(original, candidate, matchToken);
-                            return MatchSnapshot(matched);
+                            var result = await session.MatchAsync(original, candidate, matchToken);
+                            if (result.ReceiptDirectory != verifiedReceipt)
+                                throw new InvalidDataException("Проверенная квитанция отличается от учтённой в проходе.");
+                            matched = result.Matched;
+                            return matched;
                         }, (stage, text) =>
                         {
                             transcript.AppendLine(text);
@@ -447,12 +450,11 @@ public sealed partial class MainWindow
                     }
                     if (matched is null || verifiedReceipt is null)
                         throw new InvalidDataException("Нет проверенного результата сопоставления. Повтор запрещён.");
-                    observation = matched;
                     review?.Invalidate();
                     review = null;
                     reviewObservationDirectory = null;
                     proposedCandidate = null;
-                    return new(Row(matched), matched.Source.GetProperty("LinkedProductText").GetString()!, verifiedReceipt);
+                    return new(before with { Item = matched.Item }, matched.LinkedProduct, verifiedReceipt);
                 });
             }
             if (revisit is not null)
@@ -472,8 +474,22 @@ public sealed partial class MainWindow
                             throw new InvalidDataException("Наблюдение изменилось до перехода к следующей строке.");
                         await RequireSearchRun(token);
                         SetGingerCaptureMode(true);
-                        return await ObserveForScan(() => session.ObserveAsync(token, observation, before.Item.Position + 1,
-                            prepareFiltersOnOverflow: true, allowScanSearchReview: true), token);
+                        return await ObserveForScan(async () =>
+                        {
+                            if (verifiedReceipt is { } receipt)
+                            {
+                                verifiedReceipt = null;
+                                var cursor = await session.ReadAfterMatchAsync(observation!, receipt, token, allowScanSearchReview: true);
+                                if (cursor.Position == before.Item.Position + 1)
+                                {
+                                    session.Record($"Ginger уже выделил строку {cursor.Position}. Проверил её по квитанции предыдущей пары.");
+                                    return cursor.NeedsFilters ? await session.PrepareFiltersAsync(cursor, token) : cursor;
+                                }
+                                observation = cursor;
+                            }
+                            return await session.ObserveAsync(token, observation, before.Item.Position + 1,
+                                prepareFiltersOnOverflow: true, allowScanSearchReview: true);
+                        }, token);
                     },
                     async (before, token) =>
                     {

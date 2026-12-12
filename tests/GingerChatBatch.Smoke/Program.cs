@@ -20,6 +20,7 @@ static class Tests
 
     internal static async Task Run()
     {
+        await CheckContinuation();
         var now = new DateTimeOffset(2026, 1, 1, 3, 9, 25, TimeSpan.Zero);
         var frequency = System.Diagnostics.Stopwatch.Frequency;
         long start = 100 * frequency;
@@ -182,9 +183,75 @@ static class Tests
             "../../../../../desktop/BabyAI.Desktop/GingerDesktopSession.cs")));
         var receiptCheck = sessionSource.IndexOf("GingerBatchPermit.RequireWriterReceipt(", StringComparison.Ordinal);
         var callback = sessionSource.IndexOf("MatchVerified?.Invoke(", StringComparison.Ordinal);
-        var reread = sessionSource.IndexOf("return await ObserveAsync(CancellationToken.None)", StringComparison.Ordinal);
-        Check(receiptCheck >= 0 && callback > receiptCheck && reread > callback, "Writer callback moved after extra observation");
+        var fullTableCheck = sessionSource.IndexOf("GingerBatchPermit.VerifyReceipt(", receiptCheck, StringComparison.Ordinal);
+        Check(receiptCheck >= 0 && fullTableCheck > receiptCheck && callback > fullTableCheck &&
+            !sessionSource[callback..].Contains("ObserveAsync(", StringComparison.Ordinal),
+            "The verified writer outcome must depend on both receipt tables and not on a later cursor read");
         Console.WriteLine($"Ginger batch: {_checks} checks PASS; pure flow/real receipt validation, temporary files only, no UI/model/driver.");
+    }
+
+    private static async Task CheckContinuation()
+    {
+        using var s = new Scenario(3, 1);
+        var before = s.Row(2);
+        var candidate = before.Item.Candidates.Single();
+        var receipt = s.WriteReceipt(before, candidate);
+        GingerBatchPermit.VerifyReceipt(before, candidate, receipt, "100.00");
+        await Reject(() => GingerBatchPermit.VerifyReceipt(before, candidate, receipt, "different"),
+            "receipt disagrees with source price");
+
+        var afterPath = Path.Combine(receipt, "after.json");
+        var after = JsonNode.Parse(File.ReadAllText(afterPath))!.AsArray();
+        foreach (var position in new[] { 2, 3 })
+        {
+            var fresh = s.Row(position);
+            fresh = fresh with { Item = fresh.Item with { Linked = position == before.Item.Position } };
+            foreach (var r in after) r!["Selected"] = false;
+            after[position - 1]!["Selected"] = true;
+            File.WriteAllText(afterPath, after.ToJsonString());
+            Directory.CreateDirectory(fresh.ObservationDirectory);
+            var path = Path.Combine(fresh.ObservationDirectory, "before.json");
+            var observation = new JsonObject { ["process_id"] = fresh.ProcessId, ["rows"] = after.DeepClone() };
+            File.WriteAllText(path, observation.ToJsonString());
+            var link = position == before.Item.Position ? candidate : "<не указано>";
+            GingerBatchPermit.RequireContinuation(before, receipt, fresh, "100.00", link);
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh, "wrong", link), "changed fresh source price");
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh, "100.00", "wrong"), "changed fresh source link");
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt,
+                fresh with { Item = fresh.Item with { Title = "Other" } }), "changed fresh source title");
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt,
+                fresh with { Item = fresh.Item with { Linked = !fresh.Item.Linked } }), "changed fresh link state");
+            if (position == 2) continue;
+
+            var wrongBase = s.Row(1);
+            await Reject(() => GingerBatchPermit.RequireContinuation(wrongBase, receipt, fresh), "jump across two positions");
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, s.Row(1)), "backwards navigation");
+            foreach (var (field, replacement) in new (string, JsonNode)[] { ("ObservedRowPosition", 2),
+                ("TableHandle", 93), ("DocumentNumber", "other"), ("Supplier", "other"),
+                ("Title", "other"), ("PriceText", "other"), ("LinkedProductText", "other") })
+            {
+                var corrupted = observation.DeepClone();
+                corrupted["rows"]![0]!["Observation"]![field] = replacement;
+                File.WriteAllText(path, corrupted.ToJsonString());
+                await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh), "fresh other row: " + field);
+            }
+            foreach (var changed in new[] { "process", "short", "extra selected", "no selected" })
+            {
+                var corrupted = observation.DeepClone();
+                if (changed == "process") corrupted["process_id"] = 91;
+                if (changed == "short") corrupted["rows"]!.AsArray().RemoveAt(0);
+                if (changed == "extra selected") corrupted["rows"]![0]!["Selected"] = true;
+                if (changed == "no selected") corrupted["rows"]![position - 1]!["Selected"] = false;
+                File.WriteAllText(path, corrupted.ToJsonString());
+                await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh), "fresh " + changed);
+            }
+            File.WriteAllText(path, observation.ToJsonString().Insert(1, "\"process_id\":17,"));
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh), "duplicate observation field");
+            File.WriteAllText(path, observation.ToJsonString());
+            after[0]!["Selected"] = true;
+            File.WriteAllText(afterPath, after.ToJsonString());
+            await Reject(() => GingerBatchPermit.RequireContinuation(before, receipt, fresh), "extra writer selection");
+        }
     }
 
     private sealed class Scenario(int count, int limit, int start = 1, bool control = false) : IDisposable
@@ -249,7 +316,7 @@ static class Tests
             return Task.FromResult(new GingerChatBatchMatchResult(after, MatchChange == "candidate" ? "Wrong" : candidate, LastReceipt));
         }
 
-        private string WriteReceipt(GingerChatScanRow row, string candidate)
+        internal string WriteReceipt(GingerChatScanRow row, string candidate)
         {
             var directory = Path.Combine(Root, "receipt-" + row.Item.Position); Directory.CreateDirectory(directory);
             var oldRows = new JsonArray();

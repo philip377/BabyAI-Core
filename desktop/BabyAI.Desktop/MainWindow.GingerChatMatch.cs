@@ -109,7 +109,7 @@ public sealed partial class MainWindow
                     _gingerChatReconciling = true;
                     // Pass the original observation: the writer also checks every table row,
                     // active blue selection, query identity and its durable one-use claim.
-                    return MatchSnapshot(await session.MatchAsync(pending.Source, pending.Gate.Candidate, token));
+                    return (await session.MatchAsync(pending.Source, pending.Gate.Candidate, token)).Matched;
                 },
                 (stage, text) =>
                 {
