@@ -368,6 +368,31 @@ def test_dispatch_rejects_before_provider_construction(tmp_path, monkeypatch, pa
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("count", [0, 15])
+@pytest.mark.parametrize("choice", ["absent", "duplicate", "checked"])
+def test_worker_defers_first_unusable_word_without_filter_input(tmp_path, monkeypatch, count, choice):
+    request = copy.deepcopy(REQUEST)
+    request["candidate_count"] = count
+    request["words"].append(dict(word="MEADOW", search="", checked=False))
+    word = {"absent": "OTHER", "duplicate": "NOCTURNE", "checked": "ARVENA"}[choice]
+    if choice == "duplicate":
+        request["words"].append(dict(request["words"][1]))
+    model = model_reply(word=word)
+    result = setup_commands(tmp_path, monkeypatch, model).execute(COMMAND, request)
+    assert result["ok"] and not result["can_match"] and result["word"] is None
+    evidence = result["search_evidence"]
+    assert result["reason"] == evidence["blocked_reason"]
+    assert (evidence["proposal"] is None) == (evidence["source_evidence"] is None) == (choice == "absent")
+    assert len(model.calls) == 1
+
+
+@pytest.mark.parametrize("overrides", [{"request_id": "0"*32}, {"role": "mistake"}])
+def test_first_unusable_word_with_invalid_envelope_still_fails(tmp_path, monkeypatch, overrides):
+    model = model_reply(word="OTHER", **overrides)
+    with pytest.raises(ValueError):
+        setup_commands(tmp_path, monkeypatch, model).execute(COMMAND, REQUEST | {"candidate_count": 15})
+
+
 def test_actual_worker_dispatch_chain_is_readonly_and_returns_only_transport_envelope(tmp_path, monkeypatch):
     from babyai.desktop_worker import DesktopCommands as WorkerCommands
 

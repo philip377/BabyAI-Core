@@ -151,7 +151,9 @@ internal sealed class GingerSearchWordPlanner(
             if (proposedRole == "packaging")
             {
                 if (candidateCount <= GingerReasonedFilterFlow.MaxCandidates ||
-                    !(word.Equals("ПРОБИРКА", StringComparison.OrdinalIgnoreCase) || word.Equals("vial", StringComparison.OrdinalIgnoreCase)))
+                    !(word.Equals("ПРОБИРКА", StringComparison.OrdinalIgnoreCase) ||
+                      word.Equals("vial", StringComparison.OrdinalIgnoreCase) ||
+                      word.Equals("tube", StringComparison.OrdinalIgnoreCase)))
                     throw Invalid();
             }
             else if (proposedRole is not ("brand" or "name" or "variant" or "volume" or "concentration")) throw Invalid();

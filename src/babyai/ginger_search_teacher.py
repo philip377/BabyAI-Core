@@ -344,6 +344,14 @@ def _review_grouped_removal(provider, request, definitions, checked):
     return options[index], True
 
 
+class FirstSearchWordUnavailable(ValueError):
+    """A valid first proposal cannot change this observed filter list."""
+
+    def __init__(self, decision):
+        super().__init__("Слово отсутствует, неоднозначно или звёздочка уже включена.")
+        self.decision = decision
+
+
 def consult_search_word(provider, payload):
     """Interpret words with cited lessons, then veto unsafe proposals.
 
@@ -447,6 +455,11 @@ def consult_search_word(provider, payload):
         elif any(row["word"] == word for row in request["history"]):
             issue = "Повтор выполненного шага поиска запрещён."
         if issue is not None:
+            if not request["history"] and (request["candidate_count"] == 0 or request["candidate_count"] > 10):
+                # The desktop filter flow can defer this row after a fresh read.
+                # Preserve an ungrounded proposal only as a host refusal, never as input.
+                evidence["blocked_reason"] = issue
+                raise FirstSearchWordUnavailable(response(None, issue))
             # Only a completed filter transition enters this history. A failure
             # of the preceding UI input or of the fresh read never gets here.
             if request["candidate_count"] != 0 or not request["history"] or request["history"][-1]["after_count"] != 0:

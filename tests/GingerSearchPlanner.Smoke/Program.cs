@@ -296,10 +296,10 @@ internal static class Program
     }
     private static async Task AttributeRoleCases(string root)
     {
-        const string source = "Oria Bloom 2ml edt пробирка";
-        foreach (var (word, role, quote) in new[] { ("2", "volume", "2"), ("EDT", "concentration", "edt"), ("ПРОБИРКА", "packaging", "пробирка") })
+        foreach (var (word, role, quote) in new[] { ("2", "volume", "2"), ("EDT", "concentration", "edt"), ("ПРОБИРКА", "packaging", "пробирка"), ("TUBE", "packaging", "tube") })
         {
-            var directory = Path.Combine(root, "attribute-" + role);
+            var source = "Oria Bloom 2ml edt " + (role == "packaging" ? quote : "пробирка");
+            var directory = Path.Combine(root, "attribute-" + role + "-" + word);
             Directory.CreateDirectory(directory);
             var observed = Observation(directory, word: word, sourceTitle: source);
             IReadOnlyList<GingerLearning.LanguageLesson> lessons = [];
