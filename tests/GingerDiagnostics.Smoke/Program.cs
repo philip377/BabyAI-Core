@@ -155,16 +155,185 @@ async Task MustFail(string command, TimeSpan timeout, CancellationToken token)
     var failed = false;
     var watch = Stopwatch.StartNew();
     try { await GingerDiagnostics.RunAsync(Command(command), timeout, token); }
-    catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException)
+    catch (Exception ex) when (ex is InvalidOperationException or IOException or InvalidDataException or OperationCanceledException or TimeoutException)
     { failed = true; }
     if (!failed) throw new Exception("Expected failure");
     if (watch.Elapsed > TimeSpan.FromSeconds(15)) throw new Exception("Process cleanup hung");
 }
 
 await MustFail("exit 7", TimeSpan.FromSeconds(10), CancellationToken.None);
-await MustFail("Start-Sleep -Seconds 60", TimeSpan.FromMilliseconds(500), CancellationToken.None);
-using var cancel = new CancellationTokenSource(500);
-await MustFail("Start-Sleep -Seconds 60", TimeSpan.FromSeconds(30), cancel.Token);
+var failureFolder = Path.Combine(Path.GetTempPath(), "ginger-error-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    try
+    {
+        await GingerDiagnostics.RunAsync(Command("[Console]::Error.Write('synthetic-driver-reason'); exit 7"),
+            TimeSpan.FromSeconds(10), CancellationToken.None, failureFolder);
+        throw new Exception("Failed subprocess accepted");
+    }
+    catch (InvalidOperationException ex)
+    {
+        if (!ex.Message.Contains("Драйвер Ginger завершился с кодом 7"))
+            throw new Exception("Unrecognized failures lost the generic exit diagnostic", ex);
+        var reports = Directory.GetFiles(failureFolder, "subprocess-failure-*.json");
+        if (reports.Length != 1) throw new Exception("Missing failure report");
+        using var report = JsonDocument.Parse(File.ReadAllText(reports[0]));
+        if (report.RootElement.GetProperty("exit_code").GetInt32() != 7 ||
+            report.RootElement.GetProperty("stderr").GetString() != "synthetic-driver-reason")
+            throw new Exception("Original diagnostic lost");
+    }
+}
+finally { if (Directory.Exists(failureFolder)) Directory.Delete(failureFolder, true); }
+Console.WriteLine("PASS: original subprocess error and exit code retained locally");
+
+// Same PowerShell method-invocation wrapper and mid-word break as the installed
+// initial ReadProductRows failure; only the machine-specific path is replaced.
+var tableError = "C:\\fixture\\app\\Ginger\\ging\r\n" +
+    "er-desktop-step.ps1 : Исключение при вызове \"ReadProductRows\" с \"2\" аргументами: \"Supplier price document table not ver\r\n" +
+    "ified\"\r\n" +
+    "    + CategoryInfo          : NotSpecified: (:) [ginger-desktop-step.ps1], MethodInvocationException\r\n" +
+    "    + FullyQualifiedErrorId : InvalidOperationException,ginger-desktop-step.ps1\r\n \r\n";
+var temporaryRoot = Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar);
+var tableFailureFolder = Path.Combine(temporaryRoot, "ginger-table-error-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    async Task CheckTableFailure(string command, string caseName, string? exactError = null, int? expectedTableCount = null)
+    {
+        var folder = Path.Combine(tableFailureFolder, caseName);
+        try
+        {
+            await GingerDiagnostics.RunAsync(Command("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " + command),
+                TimeSpan.FromSeconds(10), CancellationToken.None, folder);
+            throw new Exception("Unverified supplier table accepted");
+        }
+        catch (InvalidOperationException ex)
+        {
+            if (!ex.Message.StartsWith("Не удалось подтвердить единственную таблицу товаров открытого прайса Ginger.", StringComparison.Ordinal) ||
+                !ex.Message.Contains("дождись загрузки и повтори чтение") ||
+                ex.Message.Contains("прайс закрыт") || ex.Message.Contains("действий не было"))
+                throw new Exception("Supplier-table diagnostic is missing or overstates the cause/outcome", ex);
+            var reports = Directory.GetFiles(folder, "subprocess-failure-*.json");
+            if (reports.Length != 1) throw new Exception("Supplier-table failure did not save exactly one report");
+            using var report = JsonDocument.Parse(File.ReadAllText(reports[0]));
+            var original = report.RootElement.GetProperty("stderr").GetString()!;
+            var unwrapped = original.Replace("\r", "").Replace("\n", "");
+            if (report.RootElement.GetProperty("exit_code").GetInt32() != 1 ||
+                (exactError is not null && original != exactError) ||
+                !unwrapped.Contains("Supplier price document table not verified") ||
+                (expectedTableCount.HasValue && !unwrapped.Contains("matching_tables=" + expectedTableCount)) ||
+                !original.Contains("MethodInvocationException") ||
+                report.RootElement.GetProperty("stdout").GetString() != "")
+                throw new Exception("Original supplier-table PowerShell failure was altered or lost");
+        }
+    }
+
+    var encodedError = Convert.ToBase64String(Encoding.UTF8.GetBytes(tableError));
+    await CheckTableFailure($"[Console]::Error.Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encodedError}'))); exit 1",
+        "wrapped-initial-read", tableError);
+
+    // Both diagnostic counts must retain the same cautious message. The native
+    // table-count predicate itself is covered by ginger-navigation-smoke.ps1.
+    foreach (var count in new[] { 0, 2 })
+    {
+        var countedError = tableError.Replace("Supplier price document table not ver\r\nified",
+            $"matching_tables={count}; Supplier price document table not verified; header_groups={count}; headers=[]");
+        var encodedCountedError = Convert.ToBase64String(Encoding.UTF8.GetBytes(countedError));
+        await CheckTableFailure($"[Console]::Error.Write([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{encodedCountedError}'))); exit 1",
+            "table-count-" + count, countedError, count);
+    }
+}
+finally
+{
+    var cleanup = Path.GetFullPath(tableFailureFolder);
+    if (Path.GetDirectoryName(cleanup) != temporaryRoot || !Path.GetFileName(cleanup).StartsWith("ginger-table-error-test-", StringComparison.Ordinal))
+        throw new Exception("Unexpected table-error fixture cleanup path");
+    if (Directory.Exists(cleanup))
+    {
+        if ((File.GetAttributes(cleanup) & FileAttributes.ReparsePoint) != 0)
+            throw new Exception("Unexpected table-error fixture reparse point");
+        Directory.Delete(cleanup, true);
+    }
+}
+Console.WriteLine("PASS: wrapped PowerShell table error, zero/ambiguous count diagnostics, original failure reports");
+
+foreach (var (diagnostic, expected) in new[] {
+    ("Matching input deadline expired before dispatch; no matching input sent", "перед сопоставлением. Двойной щелчок не отправлен"),
+    ("Matching authorization expired before preparation; no matching input sent", "Истёк срок разрешения"),
+    ("Matching authorization expired before dispatch; no matching input sent", "Истёк срок разрешения"),
+    ("Incomplete matching double click; outcome unknown, no retry", "Не удалось подтвердить результат ввода"),
+    ("Matching dispatched once; result unresolved", "Не удалось подтвердить результат ввода"),
+    ("Matching dispatched once; result\r\n    unre\r\nsolved", "Не удалось подтвердить результат ввода"),
+    ("Incomplete matching double\r\nclick", "Не удалось подтвердить результат ввода"),
+    ("Matching input dead\r\nline\r\nexpired", "Двойной щелчок не отправлен"),
+    ("Matching stopped before dispatch; no matching input sent", "Получена команда «Стоп»"),
+    ("Matching stop signal unavailable before dispatch", "Связь с UNIX для проверки команды «Стоп» недоступна"),
+    ("Product selection changed", "Выделение товара в Ginger изменилось"),
+    ("Document identity unavailable", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Document identity field unavailable", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Ambiguous document supplier", "Не удалось однозначно прочитать номер и поставщика"),
+    ("Local Windows OCR timed out during recognize-text; shared budget 15000ms exhausted; no retry", "Распознавание вкладки Ginger не завершилось вовремя"),
+    ("Exact new matching tab label not uniquely recognized; no click", "Не удалось однозначно распознать вкладку"),
+    ("Tab pixels changed after OCR; no click", "Во время проверки изображение вкладок Ginger изменилось"),
+    ("Selected-tab appearance not verified; no retry", "Не удалось подтвердить, что вкладка"),
+    ("Supplier price document changed after tab selection; no retry", "Документ Ginger изменился или результат подготовки"),
+    ("New matching tab returned a different context; no further input", "Документ Ginger изменился или результат подготовки"),
+    ("Search query differs from source after one additional observation; no input retry", "после повторного чтения"),
+    ("Ginger UI is not responding; further input blocked", "Интерфейс Ginger не ответил вовремя") })
+{
+    try
+    {
+        await GingerDiagnostics.RunAsync(Command($"[Console]::Error.Write('{diagnostic}'); exit 1"),
+            TimeSpan.FromSeconds(10), CancellationToken.None);
+        throw new Exception("Failed driver accepted");
+    }
+    catch (OperationCanceledException ex) when (diagnostic.StartsWith("Matching stopped", StringComparison.Ordinal))
+    {
+        if (!ex.Message.Contains(expected)) throw new Exception("Stop was not explained", ex);
+    }
+    catch (InvalidOperationException ex)
+    {
+        if (diagnostic.StartsWith("Matching stopped", StringComparison.Ordinal) || !ex.Message.Contains(expected))
+            throw new Exception("Specific driver reason lost", ex);
+    }
+}
+
+var timeoutFolder = Path.Combine(Path.GetTempPath(), "ginger-timeout-test-" + Guid.NewGuid().ToString("N"));
+try
+{
+    try
+    {
+        await GingerDiagnostics.RunAsync(Command("Start-Sleep -Seconds 60"),
+            TimeSpan.FromMilliseconds(500), CancellationToken.None, timeoutFolder);
+        throw new Exception("Deadline accepted as completed output");
+    }
+    catch (TimeoutException ex)
+    {
+        if (!ex.Message.Contains("Результат не подтверждён")) throw new Exception("Missing unknown-outcome warning", ex);
+        var reports = Directory.GetFiles(timeoutFolder, "subprocess-failure-*.json");
+        if (reports.Length != 1) throw new Exception("Missing deadline diagnostic");
+        using var report = JsonDocument.Parse(File.ReadAllText(reports[0]));
+        if (report.RootElement.GetProperty("status").GetString() != "timeout" ||
+            report.RootElement.GetProperty("timeout_ms").GetDouble() != 500)
+            throw new Exception("Deadline diagnostic is incorrect");
+        try
+        {
+            using var child = Process.GetProcessById(report.RootElement.GetProperty("process_id").GetInt32());
+            if (!child.HasExited) throw new Exception("Timed-out child survived cleanup");
+        }
+        catch (ArgumentException) { } // The child no longer exists, as required.
+    }
+    using var cancel = new CancellationTokenSource(500);
+    try
+    {
+        await GingerDiagnostics.RunAsync(Command("Start-Sleep -Seconds 60"),
+            TimeSpan.FromSeconds(30), cancel.Token, timeoutFolder);
+        throw new Exception("User cancellation accepted as completed output");
+    }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+    if (Directory.GetFiles(timeoutFolder, "subprocess-failure-*.json").Length != 1)
+        throw new Exception("User Stop incorrectly reported as a timeout");
+}
+finally { if (Directory.Exists(timeoutFolder)) Directory.Delete(timeoutFolder, true); }
 await MustFail("[Console]::Out.Write(('x' * 4100000)); Start-Sleep -Seconds 60",
     TimeSpan.FromSeconds(10), CancellationToken.None);
 await MustFail("[Console]::Error.Write(('x' * 4100000)); Start-Sleep -Seconds 60",

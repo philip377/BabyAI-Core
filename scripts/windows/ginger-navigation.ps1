@@ -1,4 +1,4 @@
-# Guarded UI navigation. No guessed coordinates, text entry or direct server writes.
+﻿# Guarded UI navigation. No guessed coordinates, text entry or direct server writes.
 [CmdletBinding()]
 param(
     [ValidateSet('Inspect', 'OpenPrices', 'ReadPrices', 'SelectFirstIncluded', 'OpenMatching', 'InspectMatching', 'OpenSelectedPrice', 'ReadSelectedProduct', 'ReadMatchingCandidates', 'SelectNextIncluded', 'SelectNextProduct')][string]$Mode = 'Inspect',
@@ -10,7 +10,10 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName Accessibility
 Add-Type -AssemblyName Microsoft.VisualBasic
-Add-Type -ReferencedAssemblies @([Accessibility.IAccessible].Assembly.Location, [Microsoft.VisualBasic.Interaction].Assembly.Location) -TypeDefinition @'
+# Resolve framework references absolutely: the installed self-contained .NET app
+# contains System*.dll facades incompatible with the Windows PowerShell compiler.
+$frameworkDirectory = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
+Add-Type -ReferencedAssemblies @((Join-Path $frameworkDirectory 'System.dll'), (Join-Path $frameworkDirectory 'System.Core.dll'), [Accessibility.IAccessible].Assembly.Location, [Microsoft.VisualBasic.Interaction].Assembly.Location) -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -19,6 +22,18 @@ using Accessibility;
 
 public sealed class GingerUiBusyException : InvalidOperationException {
     public GingerUiBusyException() : base("Ginger UI is not responding; further input blocked") { }
+    public GingerUiBusyException(int error,long elapsed) : base("Ginger UI is not responding; further input blocked (WM_NULL, win32="+error+", elapsed_ms="+elapsed+")") { }
+}
+public sealed class GingerCandidateLimitException : InvalidOperationException {
+    public long ObservedCount { get; private set; }
+    public GingerCandidateLimitException(long count)
+        : base("Candidate read limit exceeded: observed "+count+", maximum 256") {
+        ObservedCount=count;
+    }
+}
+// A transient read state, never evidence of an empty list or permission to replay input.
+public sealed class GingerSearchPendingException : InvalidOperationException {
+    public GingerSearchPendingException(string message) : base(message) { }
 }
 public sealed class GingerMenuNode {
     public IAccessible Owner;
@@ -80,6 +95,13 @@ public sealed class GingerSearchContext {
     public bool QueryWordsMatchSource; // Lexical evidence only, not completion or identity.
     public bool CanMatch=false, SearchCompletionVerified=false;
 }
+public sealed class GingerFilterOnlyContext {
+    // No product contents are observed here. This can only prepare additive filters.
+    public GingerCandidateSnapshot SearchWords;
+    public long ProductPanelHandle, ProductRows;
+    public bool QueryWordsMatchSource;
+    public bool CanMatch=false, SearchCompletionVerified=false;
+}
 public sealed class GingerSelectionEvidence {
     public long TableHandle;
     public int Position, RowState;
@@ -132,7 +154,7 @@ public static class GingerMenuAccess {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetClassNameW(IntPtr hwnd, StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern IntPtr GetLastActivePopup(IntPtr root);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr SendMessageTimeoutW(
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, SetLastError=true)] private static extern IntPtr SendMessageTimeoutW(
         IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam,uint flags,uint timeout,out IntPtr result);
     [DllImport("oleacc.dll")] private static extern int AccessibleObjectFromWindow(IntPtr hwnd, uint id, ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IAccessible accessible);
     [DllImport("oleacc.dll")] private static extern int WindowFromAccessibleObject(IAccessible accessible, out IntPtr hwnd);
@@ -143,14 +165,20 @@ public static class GingerMenuAccess {
         return (value ?? "").Replace("&", "").Trim().ToLowerInvariant();
     }
     public static void RequireWindow(IntPtr root, uint process) {
-        uint owner;
-        if (root == IntPtr.Zero || process == 0 || GetWindowThreadProcessId(root, out owner) == 0 || owner != process)
-            throw new InvalidOperationException("Ginger window changed");
-        // Avoid entering MSAA while Ginger's UI thread is already unresponsive.
-        // This is a preflight observation, not proof that a later COM call cannot block.
-        IntPtr response;
-        if(SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,200,out response)==IntPtr.Zero)
-            throw new GingerUiBusyException();
+        // Retry only WM_NULL. Never replay a navigation or matching action.
+        var elapsed=System.Diagnostics.Stopwatch.StartNew();
+        for (int attempt = 0; ; attempt++) {
+            uint owner;
+            if (root == IntPtr.Zero || process == 0 || GetWindowThreadProcessId(root, out owner) == 0 || owner != process)
+                throw new InvalidOperationException("Ginger window changed");
+            IntPtr response;
+            uint timeout=attempt==0 ? 200u : (attempt==1 ? 600u : 1500u);
+            if (SendMessageTimeoutW(root,0,IntPtr.Zero,IntPtr.Zero,2,timeout,out response) != IntPtr.Zero)
+                break;
+            if (attempt == 2)
+                throw new GingerUiBusyException(Marshal.GetLastWin32Error(),elapsed.ElapsedMilliseconds);
+            System.Threading.Thread.Sleep(100);
+        }
         IntPtr popup = GetLastActivePopup(root);
         if (popup != root && popup != IntPtr.Zero && IsWindowVisible(popup))
             throw new InvalidOperationException("A modal or owned window requires attention");
@@ -516,8 +544,20 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Incomplete price double click; outcome unknown, no retry");
         // Dispatch alone does not establish which document opened. Read the resulting UI.
     }
+    public static void WaitForReadableWindow(IntPtr root,uint process) {
+        // A selected row can remain visible while Ginger is busy loading its panel.
+        // Wait only on the owner and responsiveness probe, before sending any input.
+        var readiness=System.Diagnostics.Stopwatch.StartNew();
+        while(true) {
+            try { RequireWindow(root,process); break; }
+            catch(GingerUiBusyException) {
+                if(readiness.ElapsedMilliseconds>=10000) throw;
+                System.Threading.Thread.Sleep(200);
+            }
+        }
+    }
     public static void ActivateForRead(IntPtr root,uint process) {
-        RequireWindow(root,process);
+        WaitForReadableWindow(root,process);
         if(IsIconic(root)) {
             ShowWindowAsync(root,9); // SW_RESTORE, only the verified owner window.
             var restore=System.Diagnostics.Stopwatch.StartNew();
@@ -531,13 +571,24 @@ public static class GingerMenuAccess {
         SetForegroundWindow(root);
         if(GetForegroundWindow()!=root) {
             // Standard process activation; never sends a synthetic Alt key or clicks a taskbar position.
-            Microsoft.VisualBasic.Interaction.AppActivate(checked((int)process));
+            try {
+                Microsoft.VisualBasic.Interaction.AppActivate(checked((int)process));
+            } catch (ArgumentException) {
+                // AppActivate may miss a live process while foreground activation is pending.
+                // Verify the exact HWND and PID before allowing the observation loop below.
+                RequireWindow(root,process);
+            }
         }
         // Activation can complete asynchronously; wait only for observation, never retry input.
         var activation=System.Diagnostics.Stopwatch.StartNew();
         while(GetForegroundWindow()!=root && activation.ElapsedMilliseconds<1500) {
             RequireWindow(root,process);
             System.Threading.Thread.Sleep(50);
+        }
+        IntPtr active=GetForegroundWindow();
+        if(active!=root) {
+            uint activeProcess; GetWindowThreadProcessId(active,out activeProcess);
+            throw new InvalidOperationException("Ginger activation blocked before observation; expected="+root.ToInt64()+", observed="+active.ToInt64()+", owner="+activeProcess);
         }
         RequireForeground(root,process);
     }
@@ -550,15 +601,52 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Foreground changed during observation; expected="+root.ToInt64()+", observed="+foreground.ToInt64()+", owner="+foregroundProcess);
         }
     }
+    private static string DocumentTableFailure(int tables,List<string[]> observedHeaders) {
+        // Diagnostics reuse the completed header read, never row contents or a
+        // second native observation. Bound every dimension and mark truncation.
+        List<string> groups=new List<string>();
+        for(int group=0;group<Math.Min(observedHeaders.Count,6);group++) {
+            string[] headers=observedHeaders[group];
+            List<string> columns=new List<string>();
+            for(int column=0;column<Math.Min(headers.Length,16);column++) {
+                string header=headers[column] ?? "";
+                StringBuilder text=new StringBuilder();
+                for(int i=0;i<Math.Min(header.Length,64);i++) text.Append(Char.IsControl(header[i]) ? ' ' : header[i]);
+                if(header.Length>64) text.Append("...");
+                columns.Add(text.ToString());
+            }
+            if(headers.Length>16) columns.Add("... +"+(headers.Length-16)+" columns");
+            groups.Add("["+String.Join(" | ",columns.ToArray())+"]");
+        }
+        if(observedHeaders.Count>6) groups.Add("... +"+(observedHeaders.Count-6)+" header groups");
+        return "matching_tables="+tables+"; Supplier price document table not verified; header_groups="+
+            observedHeaders.Count+"; headers="+String.Join("; ",groups.ToArray());
+    }
     public static GingerPriceDocument ReadPriceDocument(IntPtr root,uint process) {
-        string number=null,supplier=null;
         int tables=0;
-        foreach(string[] headers in Headers(root,process)) {
-            bool records=Column(headers,"название у поставщика")>=0 && Column(headers,"цена в прайсе")>=0 && Column(headers,"новый")>=0;
+        List<string[]> observedHeaders=Headers(root,process);
+        foreach(string[] headers in observedHeaders) {
+            // "Новый" is optional metadata; row reading uses only these columns
+            // plus "Товар". Document identity and table uniqueness stay required.
+            bool records=Column(headers,"название у поставщика")>=0 && Column(headers,"цена в прайсе")>=0;
             bool matching=Column(headers,"название в прайсе")>=0 && Column(headers,"цена")>=0;
             if((records || matching) && Column(headers,"товар")>=0) tables++;
         }
-        if(tables!=1) throw new InvalidOperationException("Supplier price document table not verified");
+        if(tables!=1) throw new InvalidOperationException(DocumentTableFailure(tables,observedHeaders));
+        return ReadDocumentIdentity(root,process);
+    }
+    // Identity fields can bind tab preparation before a product table is visible.
+    // They do not verify a product table, selected row or permission to write.
+    public static GingerPriceDocument ReadDocumentIdentity(IntPtr root,uint process) {
+        try { return ReadDocumentIdentityOnce(root,process); }
+        catch(GingerUiBusyException) {
+            // Discard both fields and observe the same window again. No input is replayed.
+            System.Threading.Thread.Sleep(400);
+            return ReadDocumentIdentityOnce(root,process);
+        }
+    }
+    private static GingerPriceDocument ReadDocumentIdentityOnce(IntPtr root,uint process) {
+        string number=null,supplier=null;
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
             IAccessible value=Client(hwnd);
@@ -575,14 +663,21 @@ public static class GingerMenuAccess {
         return new GingerPriceDocument { Number=number,Supplier=supplier };
     }
     public static void OpenDocumentMatching(IntPtr root,uint process,GingerPriceDocument expected,bool confirmed) {
+        EnsureDocumentMatchingOpen(root,process,expected,confirmed);
+    }
+    // Return true only if this invocation sent navigation input.
+    public static bool EnsureDocumentMatchingOpen(IntPtr root,uint process,GingerPriceDocument expected,bool confirmed) {
         if(!confirmed || expected==null) throw new InvalidOperationException("Document navigation confirmation required");
         GingerPriceDocument current=ReadPriceDocument(root,process);
         if(current.Number!=expected.Number || current.Supplier!=expected.Supplier) throw new InvalidOperationException("Price document changed");
-        if(InspectMatching(root,process).Status!="panels_not_verified") return; // Already open: never toggle closed.
+        string status=InspectMatching(root,process).Status;
+        if(status=="panels_visible_empty" || status=="rows_observed_identity_unverified") return false;
+        if(status!="panels_not_verified") throw new InvalidOperationException("Unknown matching panel status");
         InvokeResolved(root,process,"дополнительно");
         current=ReadPriceDocument(root,process);
         if(current.Number!=expected.Number || current.Supplier!=expected.Supplier) throw new InvalidOperationException("Price document changed while opening menu");
         InvokeResolved(root,process,"дополнительно/сопоставление снизу");
+        return true;
     }
     public static GingerTabCandidate[] TabCandidates(IntPtr root,uint process) {
         List<GingerTabCandidate> candidates=new List<GingerTabCandidate>(), result=new List<GingerTabCandidate>();
@@ -603,15 +698,22 @@ public static class GingerMenuAccess {
         }
         return result.ToArray();
     }
-    public static void ClickVerifiedTab(IntPtr root,uint process,GingerTabCandidate expected,bool confirmed) {
-        if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
-        RequireWindow(root,process);
+    public static void RequireTabTarget(IntPtr root,uint process,GingerTabCandidate expected) {
+        if(expected==null) throw new InvalidOperationException("Tab target missing");
+        RequireForeground(root,process);
         RequireInputScale(root);
         GingerTabCandidate[] matches=Array.FindAll(TabCandidates(root,process),c=>c.Handle==expected.Handle && c.Parent==expected.Parent &&
             c.X==expected.X && c.Y==expected.Y && c.Width==expected.Width && c.Height==expected.Height);
         if(matches.Length!=1 || GetForegroundWindow()!=root) throw new InvalidOperationException("Tab target changed");
         Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         if(WindowFromPoint(point)!=new IntPtr(expected.Handle)) throw new InvalidOperationException("Tab is covered");
+        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
+        if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height) throw new InvalidOperationException("Tab outside desktop");
+    }
+    public static void ClickVerifiedTab(IntPtr root,uint process,GingerTabCandidate expected,bool confirmed) {
+        if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
+        RequireTabTarget(root,process,expected);
+        Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
         if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height) throw new InvalidOperationException("Tab outside desktop");
         int x=(int)(((long)(point.X-left)*65536+32768)/width),y=(int)(((long)(point.Y-top)*65536+32768)/height);
@@ -644,7 +746,13 @@ public static class GingerMenuAccess {
                 if(role==3) continue;
                 if(role!=28 || row.accChildCount!=headers.Length)
                     throw new InvalidOperationException("Unexpected product row structure");
-                object[] cells=FirstChildren(row,64);
+                // Request one extra slot so a row growing after the count check
+                // cannot masquerade as an exact prefix. S_FALSE is the documented
+                // partial result when the row has exactly the expected width.
+                object[] cells=new object[headers.Length+1];
+                int obtained;
+                if(AccessibleChildren(row,0,cells.Length,cells,out obtained)!=1 || obtained!=headers.Length)
+                    throw new InvalidOperationException("Product row width changed or cells unavailable");
                 IAccessible nameCell=cells[title] as IAccessible;
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
                 if(Convert.ToInt32(nameCell.get_accRole(0))==25) {
@@ -656,8 +764,8 @@ public static class GingerMenuAccess {
                 int rowState=Convert.ToInt32(row.get_accState(0));
                 List<int> cellStates=new List<int>();
                 bool selected=(rowState & 2)!=0;
-                foreach(object cell in cells) {
-                    IAccessible accessible=cell as IAccessible;
+                for(int i=0;i<obtained;i++) {
+                    IAccessible accessible=cells[i] as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
                     int cellState=Convert.ToInt32(accessible.get_accState(0));
                     cellStates.Add(cellState);
@@ -737,7 +845,13 @@ public static class GingerMenuAccess {
         }
     }
     public static GingerProductRow[] ReadProductRows(IntPtr root,uint process) {
-        GingerProductRow[] first=ReadProductRowsOnce(root,process),second=ReadProductRowsOnce(root,process);
+        return ReadStableProductRows(root,process,false);
+    }
+    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput) {
+        GingerProductRow[] first=ReadProductRowsOnce(root,process);
+        // For desktop Select the two complete snapshots must agree across the settling pause.
+        if(settleAfterInput) System.Threading.Thread.Sleep(600);
+        GingerProductRow[] second=ReadProductRowsOnce(root,process);
         RequireSameProductRows(first,second,true);
         return second;
     }
@@ -748,7 +862,14 @@ public static class GingerMenuAccess {
     }
     // The controller must persist and validate a checkpoint recovery intent before this call.
     public static GingerSelectedProduct RestoreProductSelection(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed) {
+        return RestoreProductSelectionRows(root,process,expected,position,confirmed,false)[position-1].Observation;
+    }
+    public static GingerProductRow[] RestoreProductSelectionRows(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput) {
+        return RestoreProductSelectionRowsWithProgress(root,process,expected,position,confirmed,settleAfterInput,null);
+    }
+    public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput,Action<string> progress) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
+        if(progress!=null) progress("select_recheck_table");
         GingerProductRow[] fresh=ReadProductRowsForRecovery(root,process);
         RequireSameProductRows(expected,fresh,true);
         if(position<1 || position>fresh.Length) throw new InvalidOperationException("Recovery position outside table");
@@ -757,6 +878,7 @@ public static class GingerMenuAccess {
             if(IsWindowVisible(child) && cls.ToString().IndexOf("EDIT",StringComparison.OrdinalIgnoreCase)>=0)
                 throw new InvalidOperationException("Finish the active table edit before recovery");
         }
+        if(progress!=null) progress("select_read_target");
         GingerProductRow[] last=ReadProductRowsOnce(root,process,true);
         RequireSameProductRows(fresh,last,true);
         GingerProductRow target=last[position-1];
@@ -764,12 +886,14 @@ public static class GingerMenuAccess {
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Recovery row is not visibly selectable");
         RequireWindow(root,process);
+        if(progress!=null) progress("select_dispatching");
         target.Target.accSelect(3,0);
-        GingerProductRow[] after=ReadProductRows(root,process);
+        if(progress!=null) progress("select_verify_table");
+        GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput);
         RequireSameProductRows(fresh,after,false);
         if(!after[position-1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Recovery selection unverified; no automatic retry");
-        return after[position-1].Observation;
+        return after;
     }
     // One explicit navigation step only. It does not certify candidate freshness.
     public static GingerSelectedProduct SelectNextProduct(IntPtr root,uint process,GingerProductRow[] expected,bool confirmed) {
@@ -806,8 +930,9 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Candidate count unavailable");
         return count.ToInt64();
     }
-    private static GingerCandidateSnapshot ReadCandidatesOnce(IntPtr root,uint process,bool searchWords=false) {
-        GingerSelectedProduct source=ReadSelectedProductOnce(root,process);
+    private static GingerCandidateSnapshot ReadCandidatesOnce(IntPtr root,uint process,bool searchWords=false,GingerSelectedProduct adjacentSource=null) {
+        // Only the immediately preceding panel read may supply its verified end observation.
+        GingerSelectedProduct source=adjacentSource??ReadSelectedProductOnce(root,process);
         GingerCandidateSnapshot result=null;
         foreach(IntPtr hwnd in Windows(root,process)) {
             StringBuilder cls=new StringBuilder(256); GetClassNameW(hwnd,cls,cls.Capacity);
@@ -818,7 +943,10 @@ public static class GingerMenuAccess {
             if(!products) continue;
             if(result!=null) throw new InvalidOperationException("Ambiguous candidate panels");
             long count=ListCount(hwnd,process);
-            if(count>256) throw new InvalidOperationException((searchWords ? "Search word" : "Candidate")+" read limit exceeded: observed "+count+", maximum 256");
+            if(count>256) {
+                if(!searchWords) throw new GingerCandidateLimitException(count);
+                throw new InvalidOperationException("Search word read limit exceeded: observed "+count+", maximum 256");
+            }
             IAccessible list=Client(hwnd);
             if(list==null || Convert.ToInt32(list.get_accRole(0))!=33 || list.accChildCount>260)
                 throw new InvalidOperationException("Unsupported candidate list");
@@ -843,11 +971,11 @@ public static class GingerMenuAccess {
                 if(searchWords && SendMessageTimeoutW(hwnd,0x102C,new IntPtr(candidates.Count),new IntPtr(0xF000),2,100,out imageState)==IntPtr.Zero)
                     throw new InvalidOperationException("Search state image unavailable");
                 int bx=0,by=0,bw=0,bh=0;
-                if(searchWords)owner.accLocation(out bx,out by,out bw,out bh,id);
+                owner.accLocation(out bx,out by,out bw,out bh,id);
                 candidates.Add(new GingerCatalogueCandidate {
                     ObservedPosition=candidates.Count+1,Title=title,DescriptionText=description,
-                    DefaultAction=searchWords ? owner.get_accDefaultAction(id) : null,
-                    StateImage=(int)((imageState.ToInt64() & 0xF000)>>12),Bounds=searchWords ? new int[]{bx,by,bw,bh} : null,ActionOwner=owner,ActionChild=id,
+                    DefaultAction=owner.get_accDefaultAction(id),
+                    StateImage=(int)((imageState.ToInt64() & 0xF000)>>12),Bounds=new int[]{bx,by,bw,bh},ActionOwner=owner,ActionChild=id,
                     Selected=(itemState & 2)!=0, Checked=searchWords && role==44 ? (bool?)((itemState & 16)!=0) : null
                 });
             }
@@ -856,7 +984,9 @@ public static class GingerMenuAccess {
             result=new GingerCandidateSnapshot {Source=source,PanelHandle=hwnd.ToInt64(),Candidates=candidates.ToArray()};
         }
         if(result==null) throw new InvalidOperationException("Candidate panel missing");
-        RequireSameSelectedProduct(source,ReadSelectedProductOnce(root,process));
+        GingerSelectedProduct afterSource=ReadSelectedProductOnce(root,process);
+        RequireSameSelectedProduct(source,afterSource);
+        result.Source=afterSource;
         RequireWindow(root,process);
         return result;
     }
@@ -883,8 +1013,134 @@ public static class GingerMenuAccess {
         RequireSameCandidates(first,second);
         return second;
     }
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern uint GetPixel(IntPtr dc,int x,int y);
+    public static bool IsActiveSelectionRgb(int r,int g,int b) {
+        return r>=0 && r<=90 && g>=35 && g<=180 && b>=110 && b<=255 && b>=g+25;
+    }
+    public static void RequireActiveBlueSource(IntPtr root,uint process,GingerProductRow[] expected,int position) {
+        RequireForeground(root,process);
+        RequireInputScale(root);
+        GingerProductRow[] rows=ReadProductRows(root,process);
+        RequireSameProductRows(expected,rows,true);
+        if(position<1 || position>rows.Length || !rows[position-1].Selected || Array.FindAll(rows,r=>r.Selected).Length!=1)
+            throw new InvalidOperationException("Exact selected source required for blue verification");
+        GingerProductRow row=rows[position-1];
+        int x,y,w,h;row.Target.accLocation(out x,out y,out w,out h,0);
+        if(w<24 || h<8 || w>10000 || h>1000)throw new InvalidOperationException("Source geometry unavailable");
+        IntPtr table=new IntPtr(row.Observation.TableHandle),dc=GetDC(IntPtr.Zero);
+        if(dc==IntPtr.Zero)throw new InvalidOperationException("Selection pixels unavailable");
+        int blue=0,total=0;
+        try {
+            for(int band=0;band<2;band++)for(int n=1;n<=16;n++) {
+                Point point=new Point {X=x+(w*n/17),Y=band==0?y+2:y+h-3};
+                if(WindowFromPoint(point)!=table)throw new InvalidOperationException("Source is covered; color unverified");
+                uint pixel=GetPixel(dc,point.X,point.Y);
+                if(pixel==0xffffffff)throw new InvalidOperationException("Selection pixel read failed");
+                if(IsActiveSelectionRgb((int)(pixel&255),(int)((pixel>>8)&255),(int)((pixel>>16)&255)))blue++;
+                total++;
+            }
+        } finally {ReleaseDC(IntPtr.Zero,dc);}
+        RequireForeground(root,process);
+        RequireSameProductRows(rows,ReadProductRows(root,process),true);
+        if(blue*100<total*70)throw new InvalidOperationException("Source must be actively blue, not light blue; matching blocked");
+    }
+    private static Point CandidatePoint(IntPtr root,uint process,GingerCandidateSnapshot snapshot,GingerCatalogueCandidate target) {
+        RequireForeground(root,process);
+        RequireInputScale(root);
+        IntPtr panel=new IntPtr(snapshot.PanelHandle); uint owner;
+        if(GetWindowThreadProcessId(panel,out owner)==0 || owner!=process || !IsWindowVisible(panel))
+            throw new InvalidOperationException("Candidate panel owner changed");
+        int x,y,w,h;
+        target.ActionOwner.accLocation(out x,out y,out w,out h,target.ActionChild);
+        if(!SameBounds(target.Bounds,new int[]{x,y,w,h}) || w<4 || h<4)
+            throw new InvalidOperationException("Candidate geometry changed");
+        Point point=new Point {X=checked(x+Math.Min(12,w/2)),Y=checked(y+h/2)};
+        if(WindowFromPoint(point)!=panel)throw new InvalidOperationException("Candidate covered by another window");
+        IAccessible list=Client(panel);
+        object hit=list.accHitTest(point.X,point.Y);
+        IAccessible hitOwner=hit as IAccessible ?? list;
+        object child=hit is IAccessible ? (object)0 : hit;
+        if(!(child is int) || (hit is int && (int)hit<=0) ||
+           hitOwner.get_accName(child)!=target.Title)
+            throw new InvalidOperationException("Candidate hit-test identity mismatch");
+        int hx,hy,hw,hh;hitOwner.accLocation(out hx,out hy,out hw,out hh,child);
+        if(!SameBounds(target.Bounds,new int[]{hx,hy,hw,hh}))
+            throw new InvalidOperationException("Candidate hit-test geometry mismatch");
+        return point;
+    }
+    // One explicitly authorized dispatch. Caller must durably record intent before invocation
+    // and reconcile the resulting product table; exceptions never authorize a retry.
+    public static void InvokeMatchingCandidate(IntPtr root,uint process,GingerProductRow[] expectedRows,
+            GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed) {
+        InvokeMatchingCandidate(root,process,expectedRows,expected,position,exactTitle,confirmed,
+            System.Diagnostics.Stopwatch.GetTimestamp()+150L*System.Diagnostics.Stopwatch.Frequency,0);
+    }
+    public static void RequireMatchingInputDeadline(long deadlineTimestamp,long deadlineUtcTicks,string stopEventName=null) {
+        if(!String.IsNullOrEmpty(stopEventName)) {
+            // Only the parent keeps a persistent handle. Its disappearance revokes
+            // permission even if the child survives; the event stays set after Stop.
+            try {
+                using(var signal=System.Threading.EventWaitHandle.OpenExisting(stopEventName,System.Security.AccessControl.EventWaitHandleRights.Synchronize)) {
+                    if(signal.WaitOne(0)) throw new OperationCanceledException("Matching stopped before dispatch; no matching input sent");
+                }
+            } catch(System.Threading.WaitHandleCannotBeOpenedException) {
+                throw new InvalidOperationException("Matching stop signal unavailable before dispatch; no matching input sent");
+            } catch(UnauthorizedAccessException) {
+                throw new InvalidOperationException("Matching stop signal unavailable before dispatch; no matching input sent");
+            }
+        }
+        if(deadlineUtcTicks!=0 && DateTime.UtcNow.Ticks>=deadlineUtcTicks)
+            throw new TimeoutException("Matching authorization expired before dispatch; no matching input sent");
+        if(deadlineTimestamp<=0 || System.Diagnostics.Stopwatch.GetTimestamp()>=deadlineTimestamp)
+            throw new TimeoutException("Matching input deadline expired before dispatch; no matching input sent");
+    }
+    public static void InvokeMatchingCandidate(IntPtr root,uint process,GingerProductRow[] expectedRows,
+            GingerCandidateSnapshot expected,int position,string exactTitle,bool confirmed,long deadlineTimestamp,long deadlineUtcTicks,string stopEventName=null) {
+        if(!confirmed)throw new InvalidOperationException("Explicit matching confirmation required");
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks,stopEventName);
+        if(expected==null || expected.Candidates==null || position<1 || position>expected.Candidates.Length ||
+           String.IsNullOrWhiteSpace(exactTitle))throw new InvalidOperationException("Explicit candidate required");
+        GingerProductRow[] rows=ReadProductRows(root,process);
+        RequireSameProductRows(expectedRows,rows,true);
+        GingerCandidateSnapshot fresh=ReadMatchingCandidates(root,process);
+        RequireSameCandidates(expected,fresh);
+        GingerCatalogueCandidate target=fresh.Candidates[position-1];
+        if(target.Title!=exactTitle || Array.FindAll(fresh.Candidates,c=>c.Title==exactTitle).Length!=1)
+            throw new InvalidOperationException("Candidate identity ambiguous or changed");
+        if(fresh.Source.LinkedProductText!="<не указано" && fresh.Source.LinkedProductText!="<не указано>")
+            throw new InvalidOperationException("Source already linked; replacement is not permitted");
+        int state=Convert.ToInt32(target.ActionOwner.get_accState(target.ActionChild));
+        if((state & (1|0x8000|0x10000))!=0 || target.Bounds==null || target.Bounds.Length!=4 ||
+           target.Bounds[2]<4 || target.Bounds[3]<4 || Normalize(target.DefaultAction)!="двойной щелчок")
+            throw new InvalidOperationException("Candidate is not visibly actionable");
+        RequireForeground(root,process);
+        RequireSameProductRows(rows,ReadProductRows(root,process),true);
+        RequireSameCandidates(fresh,ReadMatchingCandidates(root,process));
+        RequireForeground(root,process);
+        Point point=CandidatePoint(root,process,fresh,target);
+        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
+        if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height)
+            throw new InvalidOperationException("Candidate outside desktop");
+        int x=(int)(((long)(point.X-left)*65536+32768)/width),y=(int)(((long)(point.Y-top)*65536+32768)/height);
+        Input[] input=new Input[4];
+        for(int i=0;i<4;i++)input[i]=new Input {Type=0,Mouse=new MouseInput {X=x,Y=y,Flags=(uint)(0xC001|(i%2==0?2:4))}};
+        RequireActiveBlueSource(root,process,rows,fresh.Source.ObservedRowPosition);
+        Point last=CandidatePoint(root,process,fresh,target);
+        if(last.X!=point.X || last.Y!=point.Y)throw new InvalidOperationException("Candidate moved before input");
+        // No callback, logging, sleep or input may separate this authorization
+        // check from dispatch. All fresh source/blue/candidate/hit guards above stay.
+        RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks,stopEventName);
+        if(SendInput(4,input,Marshal.SizeOf(typeof(Input)))!=4)
+            throw new InvalidOperationException("Incomplete matching double click; outcome unknown, no retry");
+    }
     public static GingerCandidateSnapshot ReadSearchWords(IntPtr root,uint process) {
-        GingerCandidateSnapshot first=ReadCandidatesOnce(root,process,true),second=ReadCandidatesOnce(root,process,true);
+        GingerCandidateSnapshot first=ReadCandidatesOnce(root,process,true);
+        // These full panel reads are adjacent: no input, sleep or external callback
+        // intervenes. Reuse only the first read's verified end source as the next
+        // read's start; its own fresh end source and the complete panel comparison stay.
+        GingerCandidateSnapshot second=ReadCandidatesOnce(root,process,true,first.Source);
         RequireSameCandidates(first,second);
         return second;
     }
@@ -897,17 +1153,70 @@ public static class GingerMenuAccess {
         var expected=System.Text.RegularExpressions.Regex.Matches(source.ToLowerInvariant(),pattern);
         var actual=System.Text.RegularExpressions.Regex.Matches(String.Join(" ",words).ToLowerInvariant(),pattern);
         List<string> collapsed=new List<string>();
+        List<string> collapsedPeriods=new List<string>();
         HashSet<string> seenLetters=new HashSet<string>();
-        foreach(System.Text.RegularExpressions.Match token in expected) {
-            bool letters=System.Text.RegularExpressions.Regex.IsMatch(token.Value,@"^\p{L}+$");
-            if(!letters || seenLetters.Add(token.Value))collapsed.Add(token.Value);
+        bool seenNonNumericPeriod=false;
+        for(int i=0;i<expected.Count;i++) {
+            string token=expected[i].Value;
+            bool letters=System.Text.RegularExpressions.Regex.IsMatch(token,@"^\p{L}+$");
+            if(letters && !seenLetters.Add(token))continue;
+            collapsed.Add(token);
+            // Ginger's word panel can list a repeated abbreviation period once:
+            // Giv.Songe ... (L) ... L.E. -> Giv . Songe ... ( L ) ... E.
+            // Keep the first period and its position. A period beside any numeric
+            // token (including .5, 5. and No.5) is never removed. Other punctuation,
+            // quantities and the original full source remain unchanged.
+            bool nonNumericPeriod=token=="." &&
+                (i==0 || !System.Text.RegularExpressions.Regex.IsMatch(expected[i-1].Value,@"^\p{N}+$")) &&
+                (i+1==expected.Count || !System.Text.RegularExpressions.Regex.IsMatch(expected[i+1].Value,@"^\p{N}+$"));
+            if(!nonNumericPeriod || !seenNonNumericPeriod)collapsedPeriods.Add(token);
+            if(nonNumericPeriod)seenNonNumericPeriod=true;
+        }
+        // A trailing word or edition year may reuse the panel's earlier pair of
+        // delimiters. Keep the edition itself and every preceding token.
+        if(expected.Count>=6 && expected[expected.Count-3].Value=="(" &&
+           expected[expected.Count-1].Value==")" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[expected.Count-2].Value,@"^(?:\p{L}+|(?:19|20)[0-9]{2})$") &&
+           actual.Count==expected.Count-2) {
+            bool earlier=false, same=true;
+            for(int i=0;i<expected.Count-3;i++) {
+                if(expected[i].Value!=actual[i].Value)same=false;
+                if(i+2<expected.Count-3 && expected[i].Value=="(" && expected[i+2].Value==")" &&
+                   System.Text.RegularExpressions.Regex.IsMatch(expected[i+1].Value,@"^\p{L}+$"))earlier=true;
+            }
+            if(earlier && same && actual[actual.Count-1].Value==expected[expected.Count-2].Value)return true;
+        }
+        // Some supplier set titles end with "(L) (30ml EDP + 5ml" (no closing
+        // bracket in the source). Ginger can list the reused "(" and "ml" only
+        // once. Prove this exact suffix, including both amounts and the plus.
+        int pack=expected.Count-7;
+        if(pack>=3 && expected[pack-3].Value=="(" && expected[pack-1].Value==")" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack-2].Value,@"^(?:l|m|u)$") &&
+           expected[pack].Value=="(" && expected[pack+4].Value=="+" &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+1].Value,@"^[0-9]+$") &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+5].Value,@"^[0-9]+$") &&
+           (expected[pack+2].Value=="ml" || expected[pack+2].Value=="мл") &&
+           expected[pack+6].Value==expected[pack+2].Value &&
+           System.Text.RegularExpressions.Regex.IsMatch(expected[pack+3].Value,@"^(?:edp|edt|тв|пв)$") &&
+           actual.Count==expected.Count-2) {
+            bool same=true;
+            for(int i=0;i<actual.Count;i++) {
+                if(actual[i].Value!=expected[i<pack ? i : i+1].Value){same=false;break;}
+            }
+            if(same)return true;
         }
         bool exact=expected.Count==actual.Count;
         if(exact)for(int i=0;i<expected.Count;i++)if(expected[i].Value!=actual[i].Value){exact=false;break;}
         if(exact)return true;
-        if(collapsed.Count!=actual.Count)return false;
-        for(int i=0;i<actual.Count;i++)if(collapsed[i]!=actual[i].Value)return false;
-        return true;
+        // Preserve both existing exact and letters-only forms. This is lexical
+        // panel/source evidence, not product identity or permission to match.
+        foreach(List<string> form in new[] {collapsed,collapsedPeriods}) {
+            if(form.Count!=actual.Count)continue;
+            bool same=true;
+            for(int i=0;i<actual.Count;i++)if(form[i]!=actual[i].Value){same=false;break;}
+            if(same)return true;
+        }
+        return false;
     }
     private static bool SearchWordState(GingerCatalogueCandidate row,bool enabled) {
         if(enabled)return row.StateImage==2 && row.Checked==true;
@@ -968,7 +1277,9 @@ public static class GingerMenuAccess {
         int hx,hy,hw,hh;hitOwner.accLocation(out hx,out hy,out hw,out hh,hitId);
         if(hx!=b[0] || hy!=b[1] || hw!=b[2] || hh!=b[3] || WindowFromPoint(point)!=panel)
             throw new InvalidOperationException("Search star covered or moved");
-        RequireSameSelectedProduct(fresh.Source,ReadSelectedProduct(root,process));
+        // This fresh double panel read checks the source before/between/after its
+        // reads; RequireSameCandidates also binds that source to fresh. A separate
+        // immediate double source read adds no input boundary or independent guard.
         RequireSameCandidates(fresh,ReadSearchWords(root,process));
         RequireForeground(root,process);
         if(WindowFromPoint(point)!=panel) throw new InvalidOperationException("Search target changed");
@@ -995,7 +1306,7 @@ public static class GingerMenuAccess {
     }
     private static GingerSearchContext ReadSearchContextOnce(IntPtr root,uint process) {
         GingerCandidateSnapshot words=ReadCandidatesOnce(root,process,true);
-        GingerCandidateSnapshot products=ReadCandidatesOnce(root,process);
+        GingerCandidateSnapshot products=ReadCandidatesOnce(root,process,false,words.Source);
         RequireSameSelectedProduct(words.Source,products.Source);
         if(words.PanelHandle==products.PanelHandle)
             throw new InvalidOperationException("Search and product panels must be distinct");
@@ -1013,9 +1324,70 @@ public static class GingerMenuAccess {
         RequireSameSelectedProduct(second.SearchWords.Source,second.Products.Source);
     }
     public static GingerSearchContext ReadSearchContext(IntPtr root,uint process) {
-        GingerSearchContext first=ReadSearchContextOnce(root,process),second=ReadSearchContextOnce(root,process);
+        return ReadSearchContext(root,process,0);
+    }
+    public static GingerSearchContext ReadSearchContext(IntPtr root,uint process,int settleMilliseconds) {
+        if(settleMilliseconds<0 || settleMilliseconds>1000) throw new ArgumentOutOfRangeException("settleMilliseconds");
+        GingerSearchContext first=ReadSearchContextOnce(root,process);
+        if(settleMilliseconds>0) System.Threading.Thread.Sleep(settleMilliseconds);
+        GingerSearchContext second=ReadSearchContextOnce(root,process);
         RequireSameSearchContext(first,second);
         return second; // A stable query and result list still cannot certify search completion.
+    }
+    private static GingerFilterOnlyContext ReadFilterOnlyContextOnce(IntPtr root,uint process) {
+        GingerCandidateSnapshot words=ReadCandidatesOnce(root,process,true);
+        long productPanel=0,productRows=-1;
+        foreach(IntPtr hwnd in Windows(root,process)) {
+            StringBuilder cls=new StringBuilder(256); GetClassNameW(hwnd,cls,cls.Capacity);
+            if(!IsWindowVisible(hwnd) || !cls.ToString().Contains("SysListView32")) continue;
+            bool isSearch=false,isProduct=false;
+            foreach(string[] columns in Headers(hwnd,process)) {
+                isSearch |= Column(columns,"слово")>=0 && Column(columns,"поиск")>=0;
+                isProduct |= Column(columns,"товар")>=0 && Column(columns,"цена")>=0;
+            }
+            if(!isProduct) continue;
+            if(isSearch) throw new InvalidOperationException("Ambiguous matching panel");
+            if(productPanel!=0) throw new InvalidOperationException("Ambiguous candidate panels");
+            productPanel=hwnd.ToInt64();
+            productRows=ListCount(hwnd,process);
+            // Continue the entire window enumeration: an overflow does not prove uniqueness.
+        }
+        if(productPanel==0) throw new InvalidOperationException("Candidate panel missing");
+        if(productPanel==words.PanelHandle) throw new InvalidOperationException("Search and product panels must be distinct");
+        GingerSelectedProduct afterSource=ReadSelectedProductOnce(root,process);
+        RequireSameSelectedProduct(words.Source,afterSource);
+        if(ListCount(new IntPtr(productPanel),process)!=productRows)
+            throw new InvalidOperationException("Candidate count changed during filter-only observation");
+        RequireWindow(root,process);
+        words.Source=afterSource;
+        // The list can shrink after the full reader reports overflow. Validate the
+        // source/count/window first, then request a fresh full read, not a filter.
+        if(productRows<=256) throw new GingerSearchPendingException("Candidate list is within the read limit; complete observation required");
+        bool lexical=SearchWordsDescribeSource(Array.ConvertAll(words.Candidates,row=>row.Title),afterSource.Title);
+        if(!lexical) throw new GingerSearchPendingException("Search words do not describe selected source");
+        return new GingerFilterOnlyContext {SearchWords=words,ProductPanelHandle=productPanel,
+            ProductRows=productRows,QueryWordsMatchSource=lexical};
+    }
+    private static void RequireSameFilterOnlyContext(GingerFilterOnlyContext first,GingerFilterOnlyContext second) {
+        foreach(GingerFilterOnlyContext context in new[] {first,second}) {
+            if(context==null || context.CanMatch || context.SearchCompletionVerified || !context.QueryWordsMatchSource ||
+               context.ProductRows<=256 || context.ProductPanelHandle<=0 || context.SearchWords==null ||
+               context.SearchWords.PanelHandle<=0 || context.ProductPanelHandle==context.SearchWords.PanelHandle ||
+               context.SearchWords.CanMatch || context.SearchWords.IdentityVerified || context.SearchWords.SearchCompletionVerified ||
+               context.SearchWords.Source==null || context.SearchWords.Source.CanMatch || context.SearchWords.Source.IdentityVerified)
+                throw new InvalidOperationException("Invalid filter-only context");
+        }
+        if(first.ProductPanelHandle!=second.ProductPanelHandle || first.ProductRows!=second.ProductRows)
+            throw new InvalidOperationException("Candidate metadata changed between filter-only observations");
+        RequireSameCandidates(first.SearchWords,second.SearchWords);
+    }
+    public static GingerFilterOnlyContext ReadFilterOnlyContext(IntPtr root,uint process,int settleMilliseconds) {
+        if(settleMilliseconds<0 || settleMilliseconds>1000) throw new ArgumentOutOfRangeException("settleMilliseconds");
+        GingerFilterOnlyContext first=ReadFilterOnlyContextOnce(root,process);
+        if(settleMilliseconds>0) System.Threading.Thread.Sleep(settleMilliseconds);
+        GingerFilterOnlyContext second=ReadFilterOnlyContextOnce(root,process);
+        RequireSameFilterOnlyContext(first,second);
+        return second;
     }
     public static GingerMatchingView InspectMatching(IntPtr root,uint process) {
         GingerMatchingView result=new GingerMatchingView();
@@ -1046,6 +1418,27 @@ public static class GingerMenuAccess {
 }
 '@
 
+function Open-GingerPriceList($window,$processId,$actions) {
+    if ([GingerMenuAccess]::PricesVisible($window,$processId)) { return }
+
+    [GingerMenuAccess]::Invoke($window, $processId, 'журналы')
+    $actions.Add('Журналы')
+    # Re-resolve the leaf from a fresh tree. Never reuse a cached element index.
+    [GingerMenuAccess]::Invoke($window, $processId, 'журналы/текущие прайс-листы')
+    $actions.Add('Текущие прайс-листы')
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $visible=$false
+        try { $visible=[GingerMenuAccess]::PricesVisible($window, $processId) }
+        catch {
+            if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
+            # Only observe the loading window; never repeat the menu action.
+        }
+        if($visible){break}
+        if ($deadline.Elapsed.TotalSeconds -ge 30) { throw 'Price table not verified after navigation; do not retry automatically' }
+        Start-Sleep -Milliseconds 200
+    } while($true)
+}
 $processes = @(Get-Process -Name Ginger4 -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero })
 if ($processes.Count -ne 1) { throw 'Exactly one visible Ginger4 process is required' }
 $target = $processes[0]
@@ -1094,32 +1487,21 @@ if ($Mode -eq 'OpenMatching') {
     $actions.Add('Ensure bottom matching view for verified supplier document')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $matchingView = [GingerMenuAccess]::InspectMatching($window, $processId)
+        try {
+            $matchingView = [GingerMenuAccess]::InspectMatching($window, $processId)
+        } catch {
+            if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
+            if ($timer.Elapsed.TotalSeconds -ge 10) { throw }
+            Start-Sleep -Milliseconds 200
+            continue # Observe loading only; never invoke the menu again.
+        }
         if ($matchingView.Status -ne 'panels_not_verified') { break }
         Start-Sleep -Milliseconds 200
     } while ($timer.Elapsed.TotalSeconds -lt 10)
     $matchingStatus = $matchingView.Status
 }
 if ($Mode -eq 'OpenPrices' -and -not $ConfirmNavigation) { throw 'Navigation confirmation required' }
-if ($Mode -eq 'OpenPrices' -and -not [GingerMenuAccess]::PricesVisible($window, $processId)) {
-    [GingerMenuAccess]::Invoke($window, $processId, 'журналы')
-    $actions.Add('Журналы')
-    # Re-resolve the leaf from a fresh tree. Never reuse a cached element index.
-    [GingerMenuAccess]::Invoke($window, $processId, 'журналы/текущие прайс-листы')
-    $actions.Add('Текущие прайс-листы')
-    $deadline = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $visible=$false
-        try { $visible=[GingerMenuAccess]::PricesVisible($window, $processId) }
-        catch {
-            if ($_.Exception.GetBaseException() -isnot [GingerUiBusyException]) { throw }
-            # Only observe the loading window; never repeat the menu action.
-        }
-        if($visible){break}
-        if ($deadline.Elapsed.TotalSeconds -ge 30) { throw 'Price table not verified after navigation; do not retry automatically' }
-        Start-Sleep -Milliseconds 200
-    } while($true)
-}
+if ($Mode -eq 'OpenPrices') { Open-GingerPriceList $window $processId $actions }
 if ($Mode -eq 'OpenSelectedPrice') {
     if (-not $ConfirmNavigation) { throw 'Navigation confirmation required' }
     [GingerMenuAccess]::ActivateForRead($window, $processId)
