@@ -1,7 +1,7 @@
 """Literal secondary search attributes; no inferred codes or product selection."""
 import re
 
-from .ginger_marking_evidence import _CANONICAL_CONCENTRATION, _negated_at
+from .ginger_marking_evidence import _CANONICAL_CONCENTRATION, _LITERAL_TESTER, _negated_at
 from .ginger_volume_evidence import _COMPOSITE, _MEASURE, _read
 
 
@@ -16,7 +16,11 @@ _NEGATED_ATTRIBUTE_PREFIX = re.compile(
     r"(?:объ[её]м|volume|концентрация|concentration)\s*[:=]?\s*[([]?\s*$",
     re.IGNORECASE,
 )
-_NUMBERED = re.compile(r"(?<![\w#])#[^\S\r\n]*(?P<number>[0-9]+)")
+_NUMBERED = re.compile(r"(?<![\w#])(?:#[^\S\r\n]*|(?P<n_prefix>[Nn]))(?P<number>[0-9]+)")
+_CODE_OR_YEAR = re.compile(
+    r"(?<!\w)(?:id|ref\.?|item|lot|batch|ean|barcode|serial|year|год|партия|штрихкод)\s*[:#№=]?\s*[([]?\s*$",
+    re.IGNORECASE,
+)
 _NUMBERED_BEFORE = re.compile(r"(?:[/\\+*=×−\-–—.,:~≈±]|(?<!\w)[xх]|(?<!\w)[0-9]+\s+)\s*$", re.I)
 _NUMBERED_AFTER = re.compile(
     r"^\s*(?:[/\\+*=×−\-–—.,:~≈±]|[xх](?!\w)|"
@@ -26,7 +30,8 @@ _NUMBERED_AFTER = re.compile(
 
 def literal_attribute(word):
     """Known metadata cannot become identity even when no safe attribute exists."""
-    return bool(_CANONICAL_CONCENTRATION.fullmatch(word) or _VIAL.fullmatch(word) or re.fullmatch(
+    return bool(_CANONICAL_CONCENTRATION.fullmatch(word) or _VIAL.fullmatch(word)
+                or _LITERAL_TESTER.fullmatch(word) or re.fullmatch(
         r"(?:ml|мл|oz|g|гр|г|\d+(?:[.,]\d+)?\s*(?:ml|мл|l|л|oz|g|гр|г)?)",
         word, re.IGNORECASE))
 
@@ -43,6 +48,14 @@ def volume_amount_spans(word, source):
             if match["amount"] == word]
 
 
+def compact_number_spans(word, source):
+    """Literal citations only, including compact codes that cannot be chosen."""
+    if not word.isascii() or not word.isdigit():
+        return []
+    return [match.span("number") for match in _NUMBERED.finditer(source)
+            if match["n_prefix"] and match["number"] == word]
+
+
 def _blocked_prefix(source, start):
     return (_negated_at(source, start) or _METADATA_PREFIX.search(source[:start])
             or _NEGATED_ATTRIBUTE_PREFIX.search(source[:start]))
@@ -55,11 +68,11 @@ def _only_occurrence(word, source, span):
 
 
 def numbered_name_spans(word, source):
-    """Admit one explicit #integer for model assessment, not semantic proof.
+    """Admit one explicitly marked number for model assessment.
 
     Ordinary numbers remain attributes. This narrow spelling exception neither
     names a fragrance nor interprets search aliases; an unlabelled stock number
-    can still look like #5, so the model must assess the role or abstain.
+    can still look like #5 or N26, so the model must assess the role or abstain.
     """
     if not re.fullmatch(r"[1-9][0-9]*", word):
         return []  # No fractional/negative numbers, leading zeroes, or conversion.
@@ -68,6 +81,8 @@ def numbered_name_spans(word, source):
         return []
     match = marked[0]
     span = match.span('number')
+    if match['n_prefix'] and (len(word) > 3 or _CODE_OR_YEAR.search(source[:match.start()])):
+        return []  # Compact N-codes can also be identifiers or abbreviated years.
     if (re.match(r"\w", source[span[1]:]) or not _only_occurrence(word, source, span)
             or _blocked_prefix(source, match.start()) or _blocked_prefix(source, span[0])
             or _COMPOSITE.search(source) or _NUMBERED_BEFORE.search(source[:match.start()])

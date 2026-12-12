@@ -110,6 +110,41 @@ def test_numbered_admission_is_generic_literal_and_not_a_global_numeric_exceptio
     assert len(spans) == 1 and source[slice(*spans[0])] == word
 
 
+def test_split_compact_designation_offers_digits_with_exact_source_citation():
+    payload = request('Oria N26 (L) 80ml edt ТЕСТЕР', 'Oria', 'N', '26', '(', 'L', ')',
+                      '80', 'ml', 'edt', 'ТЕСТЕР')
+    for row in payload['words']:
+        row['checked'] = True if row['word'] in {'Oria', '80', 'edt'} else None
+    model = Script(choice('26'))
+    result = consult_search_word(model, payload)
+    assert model.calls[0]['eligible_words'] == model.calls[0]['numbered_name_words'] == ['26']
+    assert result['word'] == result['search_evidence']['source_evidence']['quote'] == '26'
+    assert not result['can_match']
+
+
+@pytest.mark.parametrize('term', ['26', 'N26', 'N'])
+def test_cited_nonidentity_role_blocks_number_inside_compact_designation(term):
+    quote = f'{term} — складской код.'
+    model = Script(dict(rules=[dict(term=term, role='service', quote=quote)]))
+    result = consult_search_word(model, request('Oria N26 edt 80ml', '26', lesson=quote))
+    assert result['word'] is None and len(model.calls) == 1
+
+
+def test_compact_designation_does_not_override_model_abstention_or_tester_status():
+    payload = request('Oria N26 ТЕСТЕР 80ml', '26', 'ТЕСТЕР')
+    for reply in [choice(None, 'unknown'), choice('ТЕСТЕР', 'name')]:
+        model = Script(reply)
+        assert consult_search_word(model, payload)['word'] is None
+        assert model.calls[0]['eligible_words'] == ['26']
+
+
+def test_model_cannot_reclassify_digits_in_compact_sku_even_if_another_word_is_available():
+    model = Script(choice('26'))
+    result = consult_search_word(model, request('Oria Bloom SKU N26 80ml', 'Bloom', '26'))
+    assert model.calls[0]['eligible_words'] == ['Bloom']
+    assert result['word'] is None and result['search_evidence']['source_evidence']['quote'] == '26'
+
+
 @pytest.mark.parametrize('source,word', [
     ('Oria 5 100ml', '5'), ('Oria No.5 100ml', '5'), ('Oria №5 100ml', '5'),
     ('Oria #05 100ml', '05'), ('Oria #0 100ml', '0'), ('Oria #５ 100ml', '５'),
@@ -128,6 +163,11 @@ def test_numbered_admission_is_generic_literal_and_not_a_global_numeric_exceptio
     ('Oria code #5 100ml', '5'), ('Oria No #5 100ml', '5'), ('Oria № #5 100ml', '5'),
     ('Oria не #5 100ml', '5'), ('Oria not #5 100ml', '5'), ('Oria без #5 100ml', '5'),
     ('Oria without #5 100ml', '5'), ('Oria not volume #5 100ml', '5'),
+    ('Oria N2020 80ml', '2020'), ('Oria год N26 80ml', '26'), ('Oria SKU N26 80ml', '26'),
+    ('Oria код N26 80ml', '26'), ('Oria REF: N26 80ml', '26'), ('Oria XN26 80ml', '26'),
+    ('Oria N26-B 80ml', '26'), ('Oria N26/27 80ml', '26'), ('Oria N26 N27 80ml', '26'),
+    ('Oria N26 26ml', '26'), ('Oria N26ml', '26'), ('Oria N26-80ml', '26'),
+    ('Oria #5 N26 80ml', '26'),
 ])
 def test_ambiguous_or_metadata_number_is_not_offered_to_model(source, word):
     model = Script()
