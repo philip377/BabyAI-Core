@@ -10,6 +10,7 @@
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerProgressTranscript.cs" Link="GingerProgressTranscript.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerDeferredRows.cs" Link="GingerDeferredRows.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerDeferredSelection.cs" Link="GingerDeferredSelection.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerSavedCandidates.cs" Link="GingerSavedCandidates.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerChatIntent.cs" Link="GingerChatIntent.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerBottleResearch.cs" Link="GingerBottleResearch.cs" /></ItemGroup>
   <ItemGroup><Compile Include="../../desktop/BabyAI.Desktop/GingerChatMatchGate.cs" Link="GingerChatMatchGate.cs" /></ItemGroup>

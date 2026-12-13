@@ -35,6 +35,12 @@ namespace Microsoft.UI.Xaml.Controls
     public enum ContentDialogButton { None, Primary, Secondary, Close }
     public enum ContentDialogResult { None, Primary, Secondary }
     public sealed class SelectionChangedEventArgs : EventArgs { }
+    public sealed class Button : FrameworkElement
+    {
+        public object? Content { get; set; }
+        public event EventHandler<RoutedEventArgs>? Click;
+        internal Task PressAsync() => BabyAI.Desktop.AsyncVoidCompletion.Run(() => Click?.Invoke(this, new()));
+    }
     public sealed class ContentDialogButtonClickEventArgs : EventArgs { public bool Cancel { get; set; } }
     public sealed class TextBlock : FrameworkElement
     {
@@ -145,6 +151,11 @@ namespace BabyAI.Desktop
         internal readonly Queue<Func<Task<JsonElement>>> Replies = [];
         internal readonly List<string> Calls = [];
         internal string Chat = "current-chat";
+        internal Task<JsonElement> ReadSavedGingerVolumesAsync(string source, string[] titles, CancellationToken token)
+        {
+            Calls.Add("ginger.snapshot.volumes");
+            return Task.FromResult(JsonSerializer.SerializeToElement(new { source }));
+        }
         internal Task<JsonElement> NavigationAsync(string command)
         {
             Calls.Add(command);
@@ -152,6 +163,11 @@ namespace BabyAI.Desktop
             return Replies.Count == 0 ? Task.FromResult(Current(Chat)) : Replies.Dequeue()();
         }
         internal static JsonElement Current(string chat) => JsonSerializer.SerializeToElement(new { active_chat_id = chat });
+    }
+    internal static class GingerSavedCandidates
+    {
+        internal static string[] Read(GingerDeferredRow row) => ["Synthetic 30ml"];
+        internal static string Format(string source, string[] titles, JsonElement report) => titles.Single();
     }
     internal sealed class GingerDesktopObservation
     {

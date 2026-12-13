@@ -20,7 +20,8 @@ public class PrepareObservation { public string DocumentNumber="document"; publi
 public class GingerCandidateSnapshot { public string Marker { get; set; } }
 public class PrepareDocument { public string Number="document"; public string Supplier="supplier"; }
 public class PrepareView { public string Status="rows_observed_identity_unverified"; }
-public class PrepareSearchContext { public bool QueryWordsMatchSource=true; }
+public class PrepareSearchProducts { public object[] Candidates=new object[17]; }
+public class PrepareSearchContext { public bool QueryWordsMatchSource=true; public PrepareSearchProducts Products=new PrepareSearchProducts(); }
 public class PrepareFilterContext { public bool QueryWordsMatchSource=true; public long ProductRows=278; }
 public static class GingerMenuAccess {
  public static int RowReads, DocumentReads, SearchReads, OpenInputs, SelectInputs, FilterInputs;
@@ -203,6 +204,8 @@ function Invoke-PrepareFixture {
   Require ($saved.process_id -eq $ownerId) 'Saved snapshot process changed'
   Require ($stages.Contains('verified')) 'Final verification did not run'
   $finalOverflow=$Overflow -or $PendingThenOverflow
+  if($finalOverflow){Require (-not $saved.PSObject.Properties['saved_candidate_count']) 'Filter-only snapshot claimed a full list'}
+  else{Require ($saved.saved_candidate_count -eq 17) 'Saved full-list count missing or incorrect'}
   Require ((Test-Path -LiteralPath (Join-Path $OutputDirectory 'search-context.json')) -eq (-not $finalOverflow)) 'Only a complete final observation may publish a full search context'
   Require ((Test-Path -LiteralPath (Join-Path $OutputDirectory 'filter-context.json')) -eq $finalOverflow) 'Filter-only context not published separately'
  }

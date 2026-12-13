@@ -300,7 +300,9 @@ do {
  Start-Sleep -Milliseconds 200
 } while($true)
 Write-ReadStage 'verified'
-[pscustomobject]@{process_id=$ownerId;rows=$rows} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8
+$tableSnapshot=[ordered]@{process_id=$ownerId;rows=$rows}
+if(-not $filterOnly){$tableSnapshot['saved_candidate_count']=@($second.Products.Candidates).Count}
+[pscustomobject]$tableSnapshot | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8
 if($filterOnly) {
  $second | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'filter-context.json') -Encoding UTF8
 } else {

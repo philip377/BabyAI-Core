@@ -320,6 +320,12 @@ class DesktopCommands:
                     result = research(query, **options)
             return {"ok": True, "command": command, **result}
 
+        if command == "ginger.snapshot.volumes":
+            from .ginger_volume_evidence import saved_volume_report
+            if set(payload) != {"source", "candidates"}:
+                raise ValueError("Для просмотра снимка нужны только названия.")
+            return {"ok": True, "command": command, **saved_volume_report(payload["source"], payload["candidates"])}
+
         if command == "ginger.search.word.preview":
             from .ginger_search_teacher import FirstSearchWordUnavailable, consult_search_word, validate_search_payload
             request = validate_search_payload(payload)

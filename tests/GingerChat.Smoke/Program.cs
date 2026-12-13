@@ -17,6 +17,7 @@ await IntentTests.Run();
 await IntentBindingTests.Run();
 DeferredRowsTests.Run();
 DeferredSelectionTests.Run();
+SavedCandidatesTests.Run();
 await ScanFlowTests.Run();
 await OutcomeTextTests.Run();
 ProgressTranscriptTests.Run();

@@ -60,3 +60,17 @@ def test_different_explicit_sizes_and_evidence_are_preserved():
 def test_invalid_or_unbounded_inputs_are_rejected(source, candidates):
     with pytest.raises(ValueError):
         review_volume(source, candidates)
+
+
+def test_saved_snapshot_command_preserves_every_position_and_never_uses_a_model():
+    from babyai.desktop_commands import DesktopCommands
+    names = ['Example 50ml'] * 15 + ['Example 0,1 l', 'Example set 50ml']
+    # This command needs neither a configured provider nor a live Ginger session.
+    result = DesktopCommands.execute(None, 'ginger.snapshot.volumes', dict(source='Example 50 мл', candidates=names))
+    assert result['can_match'] is False
+    assert [(r['position'], r['candidate']) for r in result['candidates']] == list(enumerate(names, 1))
+    assert [r['volume'] for r in result['candidates']] == ['match'] * 15 + ['conflict', 'unknown']
+    with pytest.raises(ValueError):
+        review_volume('Example 50 мл', names)
+    with pytest.raises(ValueError):
+        DesktopCommands.execute(None, 'ginger.snapshot.volumes', dict(source='Example', candidates=names, match=True))

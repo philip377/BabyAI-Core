@@ -161,6 +161,13 @@ public sealed class BabyAIBridgeClient : IDisposable
         return document.RootElement.Clone();
     }
 
+    internal async Task<JsonElement> ReadSavedGingerVolumesAsync(string source, string[] candidates, CancellationToken token)
+    {
+        var json = await ExecuteAsync("ginger.snapshot.volumes", JsonSerializer.Serialize(new { source, candidates }), token);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     internal async Task<JsonElement> PreviewGingerSearchWordAsync(JsonElement request, CancellationToken cancellationToken)
     {
         var json = await ExecuteAsync("ginger.search.word.preview", request.GetRawText(), cancellationToken);

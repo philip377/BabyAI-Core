@@ -47,6 +47,22 @@ def review_volume(source, candidates):
             or not isinstance(candidates, list) or not 1 <= len(candidates) <= 10
             or any(not isinstance(c, str) or not c.strip() or len(c) > 2000 for c in candidates)):
         raise ValueError('Для проверки объёма нужны исходная строка и не более 10 кандидатов.')
+    return _compare_measures(source, candidates)
+
+
+def saved_volume_report(source, candidates):
+    """Local archive display only. Preserve every original position, including duplicate titles."""
+    if (not isinstance(source, str) or not source.strip() or len(source) > 2000
+            or not isinstance(candidates, list) or not 1 <= len(candidates) <= 256
+            or any(not isinstance(c, str) or not c.strip() or len(c) > 512 for c in candidates)):
+        raise ValueError('Для просмотра нужны полные названия из сохранённого снимка.')
+    result = _compare_measures(source, candidates)
+    return dict(source=source, can_match=False, candidates=[
+        dict(position=i, candidate=row['candidate'], volume=row['volume'])
+        for i, row in enumerate(result['candidates'], 1)])
+
+
+def _compare_measures(source, candidates):
     source_measure = _read(source)
     readings = {title: _read(title) for title in dict.fromkeys(candidates)}
     results = []

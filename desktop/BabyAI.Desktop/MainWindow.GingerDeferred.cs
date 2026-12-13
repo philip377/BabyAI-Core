@@ -74,9 +74,15 @@ public sealed partial class MainWindow
                 TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
                 Visibility = rows.Length == 0 ? Visibility.Collapsed : Visibility.Visible };
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+            var snapshot = new Button { Content = "Показать кандидатов из снимка", IsEnabled = false,
+                Visibility = list.Visibility };
+            using var snapshotLifetime = new CancellationTokenSource();
+            var snapshotToken = snapshotLifetime.Token;
+            var selectionVersion = 0;
             var content = new StackPanel { Spacing = 12, MaxWidth = 520 };
             content.Children.Add(introduction);
             content.Children.Add(list);
+            content.Children.Add(snapshot);
             content.Children.Add(new ScrollViewer { Content = detail, MaxHeight = 180,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
@@ -90,11 +96,50 @@ public sealed partial class MainWindow
             };
             list.SelectionChanged += (_, _) =>
             {
+                selectionVersion++;
                 dialog.IsPrimaryButtonEnabled = list.SelectedItem is GingerDeferredRow;
                 dialog.IsSecondaryButtonEnabled = dialog.IsPrimaryButtonEnabled;
+                snapshot.IsEnabled = dialog.IsPrimaryButtonEnabled;
+                status.Text = "";
                 if (list.SelectedItem is GingerDeferredRow selected)
                     detail.Text = $"{selected.Supplier} · документ {selected.Document} · строка {selected.Position}\n" +
                         $"{selected.Title}\n\n{selected.Reason}\nСохранено: {selected.CreatedAt.ToLocalTime():g}";
+                else detail.Text = "";
+            };
+            snapshot.Click += async (_, _) =>
+            {
+                if (!snapshot.IsEnabled || list.SelectedItem is not GingerDeferredRow selected) return;
+                var version = selectionVersion;
+                bool Current() => !snapshotToken.IsCancellationRequested && !_exitRequested &&
+                    _selectedChatId == originChat && version == selectionVersion;
+                snapshot.IsEnabled = false;
+                status.Text = "Читаю сохранённый снимок…";
+                try
+                {
+                    var titles = await Task.Run(() => GingerSavedCandidates.Read(selected), snapshotToken);
+                    if (!Current()) return;
+                    var heading = $"{selected.Supplier} · документ {selected.Document} · строка {selected.Position}\n{selected.Title}\n\n";
+                    var summary = "На момент снимка в панели было 0 кандидатов.";
+                    if (titles.Length > 0)
+                    {
+                        detail.Text = heading + $"Кандидаты из сохранённого снимка · {titles.Length}\n" +
+                            string.Join("\n", titles.Select((title, i) => $"{i + 1}. {title}"));
+                        status.Text = "Проверяю объём каждого кандидата…";
+                        var report = await _bridge.ReadSavedGingerVolumesAsync(selected.Title, titles, snapshotToken);
+                        if (!Current()) return;
+                        summary = GingerSavedCandidates.Format(selected.Title, titles, report);
+                    }
+                    detail.Text = heading + summary;
+                    status.Text = "";
+                }
+                catch (Exception ex)
+                {
+                    if (!Current()) return;
+                    status.Text = ex is FileNotFoundException or DirectoryNotFoundException
+                        ? "Для этой позиции полный снимок не сохранён."
+                        : "Не удалось проверить сохранённый список или получить разбор объёма.";
+                    snapshot.IsEnabled = true;
+                }
             };
             dialog.PrimaryButtonClick += (_, args) =>
             {
@@ -120,7 +165,9 @@ public sealed partial class MainWindow
                 }
                 teach = selected;
             };
-            var result = await dialog.ShowAsync();
+            ContentDialogResult result;
+            try { result = await dialog.ShowAsync(); }
+            finally { snapshotLifetime.Cancel(); }
             if (result != ContentDialogResult.Primary) revisit = null;
             if (result != ContentDialogResult.Secondary) teach = null;
         }

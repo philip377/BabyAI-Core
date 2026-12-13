@@ -15,6 +15,7 @@ internal static class DeferredLessonRoutingTests
 
     internal static async Task RunAsync()
     {
+        await ViewingSnapshotLeavesGingerIdle();
         await SecondaryOpensFrozenSource();
         await PrimaryRemainsFreshRevisit();
         await NoSelectionAndCloseDoNothing();
@@ -47,6 +48,25 @@ internal static class DeferredLessonRoutingTests
         if (blocker == "chat") window.ChangeChat("another-chat");
         else if (blocker == "generation") window.ChangeGeneration();
         else window.Block(blocker);
+    }
+
+    private static async Task ViewingSnapshotLeavesGingerIdle()
+    {
+        using var fixture = new Fixture();
+        ContentDialog.Show = async dialog =>
+        {
+            var content = (StackPanel)dialog.Content!;
+            var button = content.Children.OfType<Button>().Single();
+            Check(!button.IsEnabled, "Snapshot available without a selected reminder");
+            dialog.List.SelectedItem = fixture.Row;
+            await button.PressAsync();
+            var detail = (TextBlock)content.Children.OfType<ScrollViewer>().Single().Content!;
+            Check(detail.Text.Contains("Synthetic 30ml") && !button.IsEnabled, "Snapshot was not shown in place");
+            return ContentDialogResult.None;
+        };
+        await fixture.Window.OpenDeferredAsync();
+        Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes"]), "Snapshot ran an unrelated command");
+        NoWork(fixture);
     }
 
     private static async Task SecondaryOpensFrozenSource()
