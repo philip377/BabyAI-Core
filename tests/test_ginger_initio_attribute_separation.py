@@ -115,6 +115,7 @@ def test_gender_omission_cannot_remove_independent_unilateral_packaging_veto(suf
     result = consult(provider, request, identity_first=True)
     assert result['candidate'] is None
     assert result['lesson_evidence']['attributes']['variant'] == 'unknown'
+    assert f'Пометка «{suffix.strip()}» встречается только в названии поставщика.' in result['explanation']
     assert len(provider.calls) == 10
 
 

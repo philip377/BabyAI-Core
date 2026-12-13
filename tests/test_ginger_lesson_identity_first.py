@@ -265,6 +265,8 @@ def test_excluding_a_care_kit_cannot_clear_an_uncertain_vintage_alternative():
     result = consult(provider, request, recognize=True)
     assert [r['attributes']['variant'] for r in result['comparisons']] == ['match', 'unknown', 'conflict']
     assert result['candidate'] is None
+    assert '№2. Пометка «vintage» встречается только в названии кандидата.' in result['explanation']
+    assert 'Уточни версию по флакону или коробке.' in result['explanation']
 
 
 @pytest.mark.parametrize('source_tester', [False, True])
@@ -473,6 +475,16 @@ def test_explicit_regular_literal_is_valid_but_cannot_exclude_another_regular(re
     result = consult(provider, request, identity_first=True)
     assert result['candidate'] is None
     assert 'несколько альтернатив' in result['lesson_scope_evidence']['tester_scope_reason']
+    assert not any(stage.startswith('attribute:') for stage in provider.calls)
+
+
+def test_ambiguous_lesson_scope_names_the_marker_without_claiming_a_pair_review():
+    regular = REQUEST['candidates'][1]
+    request = REQUEST | dict(candidates=[regular, regular + ' vintage'])
+    provider = ScriptedProvider(request)
+    result = consult(provider, request, identity_first=True)
+    assert result['candidate'] is None and 'lesson_evidence' not in result
+    assert '№2. Пометка «vintage» встречается только в названии кандидата.' in result['explanation']
     assert not any(stage.startswith('attribute:') for stage in provider.calls)
 
 

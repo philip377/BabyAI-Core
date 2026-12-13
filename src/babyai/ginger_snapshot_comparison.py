@@ -4,6 +4,7 @@ from functools import cache
 from .ginger_identity_evidence import saved_identity_report
 from .ginger_lesson_evidence import _guard_variant, _review_attribute, _validate_scope_markings
 from .ginger_marking_evidence import review_markings
+from .ginger_packaging_veto import explain_unilateral_packaging
 
 
 def review_snapshot(provider_factory, payload):
@@ -50,6 +51,10 @@ def review_snapshot(provider_factory, payload):
                 fields['tester'] = fields['concentration'] = 'unknown'
                 details.append('Не удалось подтвердить обозначения по исходным строкам.')
             physical[title] = fields
+            if fields['variant'] == 'unknown':
+                note = explain_unilateral_packaging(source, title)
+                if note:
+                    details.append(note)
             notes[title] = ' '.join(details)
         row['physical'] = physical.get(title) if row['identity'] == 'match' else None
         row['marking_note'] = notes.get(title, '')

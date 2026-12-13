@@ -13,8 +13,10 @@ from .ginger_volume_evidence import _read as read_single_bottle_measure
 
 
 _MARKERS = (
-    re.compile(r"(?<!\w)travel[\s/\-‐‑‒–—]+spray(?!\w)", re.IGNORECASE),
-    re.compile(r"(?<!\w)(?:vintage|винтаж)(?!\w)", re.IGNORECASE),
+    (re.compile(r"(?<!\w)travel[\s/\-‐‑‒–—]+spray(?!\w)", re.IGNORECASE), "Travel Spray",
+     "Уточни, поставляется ли товар в дорожном формате."),
+    (re.compile(r"(?<!\w)(?:vintage|винтаж)(?!\w)", re.IGNORECASE), None,
+     "Уточни версию по флакону или коробке."),
 )
 
 # A single declared size and perfume strength, versus an explicitly itemized kit.
@@ -72,12 +74,23 @@ def has_single_to_set_conflict(source: str, candidate: str) -> bool:
             and read_single_bottle_measure(source)['millilitres'] is not None)
 
 
-def has_unilateral_packaging_marker(source: str, candidate: str) -> bool:
-    """Return True only when a known explicit label occurs on just one side.
-
-    Callers may downgrade a positive variant verdict to unknown. They must not
-    promote a verdict when this returns False or replace an existing conflict.
-    """
+def _unilateral_markers(source: str, candidate: str):
     if not isinstance(source, str) or not isinstance(candidate, str):
         raise TypeError("Packaging comparison requires two title strings.")
-    return any(bool(marker.search(source)) != bool(marker.search(candidate)) for marker in _MARKERS)
+    for pattern, label, clarification in _MARKERS:
+        left, right = pattern.search(source), pattern.search(candidate)
+        if bool(left) != bool(right):
+            yield label or (left or right).group(), bool(left), clarification
+
+
+def has_unilateral_packaging_marker(source: str, candidate: str) -> bool:
+    """A marker on one side can withhold approval; it never confirms a match."""
+    return any(_unilateral_markers(source, candidate))
+
+
+def explain_unilateral_packaging(source: str, candidate: str) -> str:
+    notes = []
+    for label, in_source, clarification in _unilateral_markers(source, candidate):
+        side = "в названии поставщика" if in_source else "в названии кандидата"
+        notes.append(f"Пометка «{label}» встречается только {side}. {clarification}")
+    return " ".join(notes)

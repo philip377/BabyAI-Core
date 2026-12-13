@@ -3,7 +3,7 @@ import json
 import re
 from .ginger_identity_evidence import review_identity
 from .ginger_volume_evidence import review_volume
-from .ginger_packaging_veto import has_single_to_set_conflict, has_unilateral_packaging_marker
+from .ginger_packaging_veto import explain_unilateral_packaging, has_single_to_set_conflict, has_unilateral_packaging_marker
 from .ginger_lesson_evidence import review_lesson_candidate, review_lesson_candidates
 
 
@@ -88,8 +88,14 @@ def _recognize(provider, supplier, source, candidates):
                            "Нужна проверка альтернатив: " + ", ".join(pending) + ".")
     if marker.search(source):
         explanation = "В прайсе указана МАРКА. Позиция отложена."
-    elif len(available) != len(comparisons):
-        explanation += " Кандидаты с пометкой МАРКА отложены по правилу пользователя."
+    else:
+        for row in available:
+            if row["status"] == "unknown" and row["attributes"]["variant"] == "unknown":
+                note = explain_unilateral_packaging(source, row["candidate"])
+                if note:
+                    explanation += f"\n№{row['index'] + 1}. {note}"
+        if len(available) != len(comparisons):
+            explanation += " Кандидаты с пометкой МАРКА отложены по правилу пользователя."
     return dict(understanding="Каждый кандидат сравнен отдельно по пяти характеристикам.",
                 candidate=selected, explanation=explanation,
                 comparisons=comparisons, identity_evidence=identity_review,
@@ -108,6 +114,12 @@ def _identity_abstention(scope):
     ]
     if scope.get('tester_scope_reason'):
         details.append(scope['tester_scope_reason'])
+    for i, row in enumerate(scope.get('tester_scope_evidence', {}).get('candidates', []), 1):
+        markings = row['marking_evidence']
+        if markings and 'conflict' not in markings['attributes'].values():
+            note = explain_unilateral_packaging(scope['source'], row['candidate'])
+            if note:
+                details.append(f'№{i}. {note}')
     for label, group in (('Название совпадает', matched), ('Название не определено', unknown)):
         for row in group[:3]:
             title = row['candidate'][:180]
@@ -118,7 +130,7 @@ def _identity_abstention(scope):
     return '\n'.join(details)[:4000]
 
 
-def _unresolved_attributes(evidence):
+def _unresolved_attributes(evidence, source_title, candidate_title):
     labels = {'identity': 'полное название', 'volume': 'объём',
               'concentration': 'концентрация', 'tester': 'тестер', 'variant': 'версия/комплектация'}
     unresolved = []
@@ -126,6 +138,10 @@ def _unresolved_attributes(evidence):
         if value == 'match':
             continue
         detail = labels[key] + (': различается' if value == 'conflict' else ': не определено')
+        if key == 'variant' and value == 'unknown':
+            note = explain_unilateral_packaging(source_title, candidate_title)
+            if note:
+                detail += '. ' + note.rstrip('.')
         markings = evidence.get('marking_evidence')
         if key == 'tester' and markings is not None:
             statuses = {'tester': 'тестер', 'regular': 'обычная позиция', 'unknown': 'статус не определён'}
@@ -151,7 +167,7 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
     result['understanding'] = "Проверены названия и пять признаков пары с учётом всех переданных уроков."
     result['lesson_evidence'] = evidence
     result['identity_evidence'] = evidence['identity_evidence']
-    unresolved = _unresolved_attributes(evidence)
+    unresolved = _unresolved_attributes(evidence, source, candidate)
     if unresolved:
         result['explanation'] = ('Нужна ручная проверка. Пара «' + candidate +
             '» не прошла отдельную проверку применения уроков: ' + '; '.join(unresolved) + '.')
@@ -255,7 +271,7 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
         result['lesson_evidence'] = evidence
         if 'identity_evidence' in evidence:
             result['identity_evidence'] = evidence['identity_evidence']
-        unresolved = _unresolved_attributes(evidence)
+        unresolved = _unresolved_attributes(evidence, source, candidate)
         if unresolved:
             result['candidate'] = None
             result['explanation'] = ('Нужна ручная проверка. Предложение «' + candidate +

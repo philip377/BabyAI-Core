@@ -28,6 +28,23 @@ class Model:
                                reason='Сравнение полного названия.'))
 
 
+def test_snapshot_explains_the_observed_side_without_choosing_a_candidate(monkeypatch):
+    def missing_markings(*args, **kwargs):
+        raise ValueError('Недостаточно данных.')
+
+    monkeypatch.setattr(snapshot, 'review_markings', missing_markings)
+    request = dict(request_id='1' * 32, supplier='Synthetic', source=SOURCE, lesson='',
+                   candidates=[REGULAR, REGULAR + ' ВИНТАЖ', REGULAR + ' Vintageous'])
+    result = snapshot.review_snapshot(Model, request)
+    regular, vintage, near = result['candidates']
+    assert vintage['physical']['variant'] == 'unknown'
+    assert 'Пометка «ВИНТАЖ» встречается только в названии кандидата.' in vintage['marking_note']
+    assert 'Уточни версию по флакону или коробке.' in vintage['marking_note']
+    assert 'Не удалось подтвердить обозначения' in vintage['marking_note']
+    assert all('Пометка' not in row['marking_note'] for row in (regular, near))
+    assert 'candidate' not in result and result['can_match'] is False
+
+
 @pytest.mark.parametrize('fault', ['', 'inconsistent', 'bad_quote', 'disagreement'])
 def test_frozen_scope_review_reuses_names_and_retains_uncertain_alternatives(monkeypatch, fault):
     def markings(provider, source, title, *, lesson, source_extractions):
