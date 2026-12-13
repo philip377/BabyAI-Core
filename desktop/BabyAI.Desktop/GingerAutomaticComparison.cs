@@ -13,7 +13,7 @@ internal static class GingerAutomaticComparison
     private static readonly Regex FinalYear = new(@"\s+\(((?:19|20)[0-9]{2})\)\s*\z", RegexOptions.CultureInvariant);
     internal static bool IsDeferredMark(string title) => DeferredMark.IsMatch(title);
     // Independent check of the packaging distinction made in ginger_packaging_veto.
-    // Only a measured single bottle versus a labelled kit with two explicit components.
+    // Only a measured single bottle versus a kit with explicitly listed contents.
     private const RegexOptions Labels = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
     private const string Size = @"(?:[1-9][0-9]{0,5}(?:[.,][0-9]{1,3})?|0[.,][0-9]{0,2}[1-9])\s*(?:ml|мл)";
     private const string Strength = @"(?:edp|edt|edc|пв|тв)";
@@ -22,7 +22,14 @@ internal static class GingerAutomaticComparison
     private const string Component = Strength + @"\s*" + Size;
     private static readonly Regex KitEnd = new(@"(?<!\w)(?:набор|комплект|set|kit)\s+(?:2\s*(?:пр\.?|предмета|pcs?\.?)\s*)?(?<bracket>\()?\s*" +
         Component + @"\s*\+\s*" + Component + @"\s*(?(bracket)\))\s*$", Labels);
-    private static readonly Regex UncertainPackaging = new(@"(?<!\w)(?:без|не|нет|not|non|no|without|or|или|около|примерно|approx|about)(?!\w)|[?/~≈±]", Labels);
+    private static readonly Regex ItemizedKit = new(@"(?<!\w)(?:набор|комплект|set|kit)\s+(?<count>[2-9])\s*" +
+        @"(?:пр\.?|предмета|предметов|pcs?\.?)\s*\((?<contents>[^()]*)\)\s*\z", Labels);
+    private static readonly Regex PerfumeComponent = new(@"\A" + Component + @"\z", Labels);
+    private static readonly Regex QuantifiedExtra = new(@"\A[1-9][0-9]{0,5}(?:[.,][0-9]{1,3})?\s*[а-яёa-z]+(?:\s+[а-яёa-z]+)*\z", Labels);
+    private static readonly Regex CareAbbreviation = new(@"(?<![а-яёa-z])(?:г[/\\]д|п[/\\]б)(?!\w)", Labels);
+    private static readonly Regex CareProduct = new(@"(?<![а-яёa-z])(?:гель|крем|бальзам|лосьон|мыло|шампунь|gel|cream|balm|lotion|soap|shampoo)(?!\w)", Labels);
+    private static readonly Regex UncertainPackaging = new(@"(?<!\w)(?:без|не|нет|not|non|no|without|or|или|либо|вместо|instead|" +
+        @"возможно|maybe|около|примерно|approx|about)(?!\w)|[?/~≈±]", Labels);
     private static readonly Regex SourceMultiplicity = new(@"[+×*]|(?<!\w)(?:набор|комплект|set|kit|multipack|duo|trio)(?!\w)|" +
         @"(?<!\w)(?:with|с|плюс|лосьон|крем|гель|шампунь|lotion|cream|gel|shampoo)(?!\w)|" +
         @"(?<!\w)\d+\s*(?:шт\.?|pcs?\.?|флакон\w*|bottles?|[- ]?packs?)(?!\w)|(?<!\w)[xх]\s*\d+|" +
@@ -30,7 +37,27 @@ internal static class GingerAutomaticComparison
     private static bool SingleToSet(string source, string title) =>
         BottleEnd.IsMatch(source) && !SourceMultiplicity.IsMatch(source) &&
         Regex.Matches(source, @"\d\s*(?:ml|мл|l|л)(?!\w)", Labels).Count == 1 &&
-        !UncertainPackaging.IsMatch(source) && !UncertainPackaging.IsMatch(title) && KitEnd.IsMatch(title);
+        !CareProduct.IsMatch(source) && !CareAbbreviation.IsMatch(source) && !UncertainPackaging.IsMatch(source) &&
+        ((KitEnd.IsMatch(title) && !UncertainPackaging.IsMatch(title)) || IsItemizedCareKit(title));
+
+    private static bool IsItemizedCareKit(string title)
+    {
+        var kit = ItemizedKit.Match(title);
+        if (!kit.Success) return false;
+        var contents = kit.Groups["contents"];
+        if (UncertainPackaging.IsMatch(title[..contents.Index])) return false;
+        var parts = contents.Value.Split('+', StringSplitOptions.TrimEntries);
+        if (parts.Length != int.Parse(kit.Groups["count"].Value, CultureInfo.InvariantCulture) ||
+            !PerfumeComponent.IsMatch(parts[0])) return false;
+        var hasCareProduct = false;
+        foreach (var extra in parts.Skip(1))
+        {
+            hasCareProduct |= CareProduct.IsMatch(extra) || CareAbbreviation.IsMatch(extra);
+            var normalized = CareAbbreviation.Replace(extra, "care");
+            if (!QuantifiedExtra.IsMatch(normalized) || UncertainPackaging.IsMatch(normalized)) return false;
+        }
+        return hasCareProduct;
+    }
     private static readonly Regex CatalogTester = new(@"(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CatalogRegular = new(@"\A(?:regular|ordinary|обычный(?:\s+товар)?)\z",

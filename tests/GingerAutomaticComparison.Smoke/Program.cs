@@ -98,6 +98,14 @@ Check(Eligible(LessonResult(), candidates: [Candidate], lesson: Lesson), "One le
 Check(!Eligible(LessonResult(), lesson: Lesson), "A lesson's chosen pair does not independently exclude other candidates.");
 foreach (var (suffix, excluded) in new[] {
     ("набор 2пр.(edp50ml + edp5ml)", true), ("набор edp50ml + edp5ml", true),
+    (@"набор 2пр.(тв 40мл + 20г\д)", true),
+    ("комплект 3 предмета (edt 40ml + 15 бальзам п/б + 5 мыло)", true),
+    ("kit 2 pcs (EDT40ml + 20ml shower gel)", true),
+    ("набор 3пр.(тв 40мл + 20г/д)", false), ("набор 2пр.(тв 40мл + г/д)", false),
+    ("набор 2пр.(тв 40мл + 15/20гель)", false), ("набор 2пр.(тв 40мл + 20гель либо мыло)", false),
+    ("набор 2пр.(тв 40мл + 0г/д)", false), ("набор 2пр.(тв 40мл + 20руб)", false),
+    ("набор 2пр.(тв 40мл + 20а/б)", false), ("не набор 2пр.(тв 40мл + 20г/д)", false),
+    ("набор 2пр.(тв 40мл + 20г/д?)", false), ("набор 2пр.(тв 40мл + 20г/д", false),
     ("набор 2пр.(edp50ml + edp5ml", false), ("не набор edp50ml + edp5ml", false),
     ("золотая линия", false), ("edp50ml + edp5ml", false) })
 {
@@ -113,6 +121,17 @@ foreach (var (suffix, excluded) in new[] {
     lessonResult["lesson_evidence"]!["identity_evidence"] = Identity(Source, titles);
     lessonResult["lesson_evidence"]!["volume_scope_evidence"] = volumeScope;
     Check(Eligible(lessonResult, candidates: titles, lesson: Lesson) == excluded, "Scope distinction: " + suffix);
+    if (excluded)
+    {
+        string[] withVintage = [.. titles, Candidate + " vintage"];
+        var vintageVolume = volumeScope["candidates"]![0]!.DeepClone();
+        vintageVolume["candidate"] = withVintage[2];
+        volumeScope["candidates"]!.AsArray().Add(vintageVolume);
+        lessonResult["identity_evidence"] = Identity(Source, withVintage);
+        lessonResult["lesson_evidence"]!["identity_evidence"] = Identity(Source, withVintage);
+        Check(!Eligible(lessonResult, candidates: withVintage, lesson: Lesson),
+            "Excluding the kit must leave an unresolved vintage alternative.");
+    }
 }
 var abstention = LessonResult();
 abstention["candidate"] = null;
@@ -602,6 +621,7 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
 (string SourceSuffix, string CandidateSuffix, bool Veto)[] packagingCases =
 [
     (" Travel Spray", "", true), ("", " Travel Spray", true),
+    ("", " kit 2 pcs (EDP50ml + 15ml shower gel)", true),
     (" TRAVEL  SPRAY", "", true), ("", " travel\tSpray", true),
     (" (Travel-Spray)", "", true), ("", " Travel—Spray", true),
     (" Travel / Spray", "", true), ("", " Travel\u00a0Spray", true),
