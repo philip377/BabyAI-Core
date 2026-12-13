@@ -168,12 +168,12 @@ public sealed class BabyAIBridgeClient : IDisposable
         return document.RootElement.Clone();
     }
 
-    internal async Task<JsonElement> ReviewSavedGingerNamesAsync(string requestId, string source, string[] candidates,
+    internal async Task<JsonElement> ReviewSavedGingerCandidatesAsync(string requestId, string supplier, string source, string[] candidates,
         string lesson, CancellationToken token)
     {
-        var json = await ExecuteAsync("ginger.snapshot.names", JsonSerializer.Serialize(new
-            { request_id = requestId, source, candidates, lesson }), token,
-            RequestTimeout + TimeSpan.FromSeconds(15 * candidates.Distinct(StringComparer.Ordinal).Count()));
+        var json = await ExecuteAsync("ginger.snapshot.compare", JsonSerializer.Serialize(new
+            { request_id = requestId, supplier, source, candidates, lesson }), token,
+            RequestTimeout + TimeSpan.FromSeconds(30 * candidates.Distinct(StringComparer.Ordinal).Count()));
         using var document = JsonDocument.Parse(json);
         return document.RootElement.Clone();
     }
@@ -333,7 +333,7 @@ public sealed class BabyAIBridgeClient : IDisposable
                     $"Bridge request cancelled: id={requestId}; command={command}; elapsed_ms={requestWatch.ElapsedMilliseconds}; timeout={timeout.IsCancellationRequested}");
                 ResetWorker();
                 if (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                    throw new TimeoutException(requestTimeout.HasValue ? "Истекло время проверки сохранённых названий."
+                    throw new TimeoutException(requestTimeout.HasValue ? "Истекло время разбора сохранённого снимка."
                         : "BabyAI response timed out after 3 minutes. See native-runtime.log for the last native stage.");
                 throw;
             }

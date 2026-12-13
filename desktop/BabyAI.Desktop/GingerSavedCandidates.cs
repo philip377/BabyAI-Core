@@ -84,10 +84,12 @@ internal static class GingerSavedCandidates
         var rows = report.GetProperty("candidates");
         if (rows.GetArrayLength() != titles.Length) throw Invalid();
         JsonElement? nameRows = null;
+        var fullMatches = 0;
+        var unresolved = 0;
         if (names is { } result)
         {
             if (!Guid.TryParseExact(requestId, "N", out _) ||
-                result.GetProperty("command").GetString() != "ginger.snapshot.names" ||
+                result.GetProperty("command").GetString() != "ginger.snapshot.compare" ||
                 !result.GetProperty("ok").GetBoolean() || result.GetProperty("can_match").GetBoolean() ||
                 result.GetProperty("request_id").GetString() != requestId ||
                 result.GetProperty("source").GetString() != source) throw Invalid();
@@ -95,14 +97,19 @@ internal static class GingerSavedCandidates
             if (nameRows.Value.GetArrayLength() != titles.Length) throw Invalid();
         }
         var text = new StringBuilder($"Кандидаты из сохранённого снимка · {titles.Length}\n" +
-            (names.HasValue ? "Проверены название и объём. Концентрация, тестер и комплектация требуют отдельной проверки."
+            (names.HasValue ? "Для совпавших названий дополнительно проверены концентрация, тестер и комплектация."
                             : "Проверен только объём одного флакона. Полное соответствие остаётся неопределённым."));
+        var inconsistentSource = names is { } comparison && comparison.GetProperty("inconsistent_source").GetBoolean();
+        if (inconsistentSource)
+            text.Append("\nЧтения обозначений поставщика разошлись. Статус тестера и концентрация остались неопределёнными.");
+        var summaryOffset = text.Length;
         for (var i = 0; i < titles.Length; i++)
         {
             var entry = rows[i];
             if (entry.GetProperty("position").GetInt32() != i + 1 ||
                 entry.GetProperty("candidate").GetString() != titles[i]) throw Invalid();
-            var status = entry.GetProperty("volume").GetString() switch
+            var volume = entry.GetProperty("volume").GetString();
+            var status = volume switch
             {
                 "match" => "совпадает", "conflict" => "различается", "unknown" => "не определён", _ => throw Invalid()
             };
@@ -112,14 +119,51 @@ internal static class GingerSavedCandidates
                 var name = reviewed[i];
                 if (name.GetProperty("position").GetInt32() != i + 1 || name.GetProperty("candidate").GetString() != titles[i])
                     throw Invalid();
-                var verdict = name.GetProperty("identity").GetString() switch
+                var identity = name.GetProperty("identity").GetString();
+                var verdict = identity switch
                 {
                     "match" => "совпадает", "conflict" => "различается", "unknown" => "не определено", _ => throw Invalid()
                 };
                 var reason = name.GetProperty("reason").GetString();
                 if (string.IsNullOrWhiteSpace(reason) || reason.Length > 1000) throw Invalid();
                 text.Append($"\nНазвание {verdict}. {reason}");
+                var fields = name.GetProperty("physical");
+                if (identity != "match")
+                {
+                    if (fields.ValueKind != JsonValueKind.Null) throw Invalid();
+                    if (identity == "unknown") unresolved++;
+                    continue;
+                }
+                if (fields.ValueKind != JsonValueKind.Object || fields.EnumerateObject().Count() != 3) throw Invalid();
+                var values = new List<string?> { volume };
+                foreach (var (key, label) in new[] { ("concentration", "Концентрация"), ("tester", "Статус тестера"), ("variant", "Версия и комплектация") })
+                {
+                    var value = fields.GetProperty(key).GetString();
+                    if (inconsistentSource && key != "variant" && value != "unknown") throw Invalid();
+                    var description = value switch
+                    {
+                        "match" => "совпадение", "conflict" => "различие", "unknown" => "не определено", _ => throw Invalid()
+                    };
+                    text.Append($"\n{label} — {description}.");
+                    values.Add(value);
+                }
+                var note = name.GetProperty("marking_note").GetString();
+                if (note is null || note.Length > 500) throw Invalid();
+                if (note.Length > 0) text.Append("\n" + note);
+                if (values.All(v => v == "match")) fullMatches++;
+                else if (!values.Contains("conflict")) unresolved++;
             }
+        }
+        if (names.HasValue)
+        {
+            var outcome = unresolved > 0 ? $"Остались неразрешённые варианты: {unresolved}. Однозначная пара не подтверждена." :
+                fullMatches switch
+                {
+                    0 => "Совпадений по всем пяти признакам в снимке нет.",
+                    1 => "В снимке один вариант совпал по всем пяти признакам.",
+                    _ => $"По всем пяти признакам подходят несколько вариантов: {fullMatches}."
+                };
+            text.Insert(summaryOffset, "\n" + outcome);
         }
         return text.ToString();
     }

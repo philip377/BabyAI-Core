@@ -109,7 +109,7 @@ internal static class DeferredLessonRoutingTests
             await fixture.Window.OpenDeferredAsync();
             if (action == "close") await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await review!;
-            Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes", "ginger.snapshot.names"]), "Unexpected archive command");
+            Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes", "ginger.snapshot.compare"]), "Unexpected archive command");
             NoWork(fixture);
         }
     }

@@ -66,18 +66,30 @@ internal static class SavedCandidatesTests
             var display = GingerSavedCandidates.Format(row.Title, titles, JsonSerializer.SerializeToElement(volumes));
             if (!display.Contains("17. Same title\nОбъём не определён.") || !display.Contains("16. Same title\nОбъём совпадает."))
                 throw new Exception("Duplicate title or unknown result hidden.");
-            var names = JsonSerializer.SerializeToNode(new { ok = true, command = "ginger.snapshot.names", request_id = id,
+            var names = JsonSerializer.SerializeToNode(new { ok = true, command = "ginger.snapshot.compare", request_id = id, inconsistent_source = false,
                 can_match = false, source = row.Title, candidates = titles.Select((t, i) => new {
-                    position = i + 1, candidate = t, identity = i == 16 ? "unknown" : "conflict", reason = "Обоснование" }) })!;
+                    position = i + 1, candidate = t, identity = i == 16 ? "unknown" : i == 0 ? "match" : "conflict", reason = "Обоснование", marking_note = "",
+                    physical = i == 0 ? new { concentration = "match", tester = "match", variant = "match" } : null }) })!;
             var volumeReport = JsonSerializer.SerializeToElement(volumes);
             string Render(JsonNode n) => GingerSavedCandidates.Format(row.Title, titles, volumeReport, JsonSerializer.SerializeToElement(n), id);
             if (!Render(names).Contains("17. Same title\nОбъём не определён.\nНазвание не определено. Обоснование"))
                 throw new Exception("An unresolved duplicate was hidden in the name report.");
+            if (!Render(names).Contains("Однозначная пара не подтверждена.")) throw new Exception("An unresolved alternative disappeared.");
+            var clear = names.DeepClone();
+            clear["candidates"]![16]!["identity"] = "conflict";
+            if (!Render(clear).Contains("один вариант совпал по всем пяти")) throw new Exception("Full five-attribute agreement missing.");
+            var multiple = clear.DeepClone();
+            multiple["candidates"]![15]!["identity"] = "match";
+            multiple["candidates"]![15]!["physical"] = clear["candidates"]![0]!["physical"]!.DeepClone();
+            if (!Render(multiple).Contains("несколько вариантов: 2")) throw new Exception("Second compatible row lost.");
+            clear["candidates"]![0]!["physical"]!["tester"] = "conflict";
+            if (!Render(clear).Contains("Совпадений по всем пяти признакам в снимке нет.")) throw new Exception("Tester conflict hidden.");
             foreach (var corrupt in new Action<JsonNode>[] {
                 n => n["request_id"] = Guid.NewGuid().ToString("N"), n => n["source"] = "Another row",
-                n => n["can_match"] = true, n => n["candidates"]!.AsArray().RemoveAt(0),
+                n => n["can_match"] = true, n => n["inconsistent_source"] = true, n => n["candidates"]!.AsArray().RemoveAt(0),
                 n => n["candidates"]![16]!["position"] = 16, n => n["candidates"]![1]!["candidate"] = "Other",
-                n => n["candidates"]![1]!["reason"] = "", n => n["candidates"]![1]!["identity"] = "choose"
+                n => n["candidates"]![1]!["reason"] = "", n => n["candidates"]![1]!["identity"] = "choose",
+                n => n["candidates"]![1]!["physical"] = new JsonObject(), n => n["candidates"]![0]!["physical"]!["tester"] = "choose"
             })
             {
                 var invalid = names.DeepClone();

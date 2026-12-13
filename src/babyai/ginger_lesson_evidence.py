@@ -253,24 +253,29 @@ def _validate_catalogue_tester(fields, title):
         raise _UnconfirmedTester('В каталоге не подтверждена метка тестера. Нужна ручная проверка.')
 
 
-def _review_pair(provider, supplier, source, lesson, candidate, identity_candidates,
-                 selected_index, identity_evidence=None, marking_evidence=None):
-    # Only the two orchestration functions above may supply evidence; no public
-    # API accepts a cached result from another supplier, lesson, row or request.
-
+def _review_attribute(provider, field, supplier, source, lesson, candidate):
     from .resident_native_brain import ResidentNativeBrainProvider
 
-    attributes = {}
-    for field, instruction in _CHECKS.items():
-        # The variant instruction is self-contained: a focused comparison with
-        # contrasting examples avoids treating typography as hidden packaging.
-        instruction = instruction if field == "variant" else _PROMPT + instruction + _OUTPUT
-        prompt = instruction + "\n" + json.dumps(
-            dict(attribute=field, supplier=supplier, source=source, lesson=lesson,
-                 candidate=candidate), ensure_ascii=False)
-        raw = (provider.generate_stream(prompt, None, max_tokens=96).text
-               if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
-        attributes[field] = _parse(raw)
+    instruction = _CHECKS[field] if field == "variant" else _PROMPT + _CHECKS[field] + _OUTPUT
+    prompt = instruction + "\n" + json.dumps(dict(attribute=field, supplier=supplier, source=source,
+        lesson=lesson, candidate=candidate), ensure_ascii=False)
+    raw = (provider.generate_stream(prompt, None, max_tokens=96).text
+           if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
+    return _parse(raw)
+
+
+def _guard_variant(source, candidate, status):
+    if has_single_to_set_conflict(source, candidate):
+        return "conflict"
+    if status == "match" and has_unilateral_packaging_marker(source, candidate):
+        return "unknown"
+    return status
+
+
+def _review_pair(provider, supplier, source, lesson, candidate, identity_candidates,
+                 selected_index, identity_evidence=None, marking_evidence=None):
+    attributes = {field: _review_attribute(provider, field, supplier, source, lesson, candidate)
+                  for field in _CHECKS}
 
     if attributes["identity"] == "match":
         # The broad field verdict can still overlook a flanker. Reuse extraction
@@ -291,10 +296,7 @@ def _review_pair(provider, supplier, source, lesson, candidate, identity_candida
         attributes["volume"] = "unknown"
     # A model can silently drop explicit packaging/version words. This bounded
     # veto never infers a match, and a free-text lesson cannot disable it.
-    if has_single_to_set_conflict(source, candidate):
-        attributes["variant"] = "conflict"
-    elif attributes["variant"] == "match" and has_unilateral_packaging_marker(source, candidate):
-        attributes["variant"] = "unknown"
+    attributes["variant"] = _guard_variant(source, candidate, attributes["variant"])
     result = dict(attributes=attributes, can_match=False)
     if identity_evidence is not None:
         result["identity_evidence"] = identity_evidence

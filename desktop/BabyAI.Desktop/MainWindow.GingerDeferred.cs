@@ -76,7 +76,7 @@ public sealed partial class MainWindow
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
             var snapshot = new Button { Content = "Показать кандидатов из снимка", IsEnabled = false,
                 Visibility = list.Visibility };
-            const string reviewLabel = "Проверить названия локальной моделью";
+            const string reviewLabel = "Сравнить товары локальной моделью";
             var namesButton = new Button { Content = reviewLabel, Visibility = Visibility.Collapsed };
             string[] savedTitles = [];
             JsonElement? savedVolumes = null;
@@ -173,8 +173,8 @@ public sealed partial class MainWindow
                 bool Current() => !snapshotToken.IsCancellationRequested && !_exitRequested &&
                     _selectedChatId == originChat && version == selectionVersion;
                 activeNameReview = operation;
-                namesButton.Content = "Отменить проверку названий";
-                status.Text = $"Проверяю полные названия по всему снимку · кандидатов {titles.Length}.";
+                namesButton.Content = "Отменить сравнение";
+                status.Text = $"Сравниваю полные названия и проверяю характеристики совпавших вариантов · кандидатов {titles.Length}.";
                 try
                 {
                     var learning = new GingerLearning();
@@ -182,7 +182,7 @@ public sealed partial class MainWindow
                     token.ThrowIfCancellationRequested();
                     if (!Current()) return;
                     var requestId = Guid.NewGuid().ToString("N");
-                    var report = await _bridge.ReviewSavedGingerNamesAsync(requestId, selected.Title, titles,
+                    var report = await _bridge.ReviewSavedGingerCandidatesAsync(requestId, selected.Supplier, selected.Title, titles,
                         GingerLearning.ComposeLanguageLessons(lessons), token);
                     token.ThrowIfCancellationRequested();
                     if (!Current()) return;
@@ -200,18 +200,18 @@ public sealed partial class MainWindow
                     var summary = GingerSavedCandidates.Format(selected.Title, titles, volumes, report, requestId);
                     detail.Text = $"{selected.Supplier} · документ {selected.Document} · строка {selected.Position}\n" +
                         $"{selected.Title}\n\n{summary}";
-                    status.Text = $"Проверка названий завершена · {titles.Length} из {titles.Length}.";
+                    status.Text = $"Разбор снимка завершён · {titles.Length} из {titles.Length}.";
                     namesButton.IsEnabled = false;
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested)
                 {
-                    if (Current()) status.Text = "Проверка названий отменена.";
+                    if (Current()) status.Text = "Сравнение отменено.";
                 }
                 catch (Exception ex)
                 {
                     if (Current()) status.Text = ex is TimeoutException
-                        ? "Истекло время проверки названий. Полный отчёт не получен."
-                        : "Проверку названий завершить не удалось. " + ex.Message;
+                        ? "Истекло время сравнения. Полный отчёт не получен."
+                        : "Сравнение завершить не удалось. " + ex.Message;
                 }
                 finally
                 {

@@ -320,6 +320,12 @@ class DesktopCommands:
                     result = research(query, **options)
             return {"ok": True, "command": command, **result}
 
+        if command == "ginger.snapshot.compare":
+            from .ginger_snapshot_comparison import review_snapshot
+            if self.config.provider != "native":
+                raise DesktopCommandError("Для разбора сохранённых товаров нужен локальный native-провайдер.")
+            return {"ok": True, "command": command, **review_snapshot(self._provider, payload)}
+
         if command == "ginger.snapshot.names":
             from .ginger_identity_evidence import saved_identity_report
             if self.config.provider != "native":

@@ -152,9 +152,9 @@ namespace BabyAI.Desktop
         internal readonly List<string> Calls = [];
         internal string Chat = "current-chat";
         internal Func<CancellationToken, Task<JsonElement>>? NameReview;
-        internal Task<JsonElement> ReviewSavedGingerNamesAsync(string id, string source, string[] titles, string lesson, CancellationToken token)
+        internal Task<JsonElement> ReviewSavedGingerCandidatesAsync(string id, string supplier, string source, string[] titles, string lesson, CancellationToken token)
         {
-            Calls.Add("ginger.snapshot.names");
+            Calls.Add("ginger.snapshot.compare");
             return NameReview?.Invoke(token) ?? Task.FromResult(JsonSerializer.SerializeToElement(new { source }));
         }
         internal Task<JsonElement> ReadSavedGingerVolumesAsync(string source, string[] titles, CancellationToken token)
