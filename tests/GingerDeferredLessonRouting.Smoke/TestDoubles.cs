@@ -151,6 +151,12 @@ namespace BabyAI.Desktop
         internal readonly Queue<Func<Task<JsonElement>>> Replies = [];
         internal readonly List<string> Calls = [];
         internal string Chat = "current-chat";
+        internal Func<CancellationToken, Task<JsonElement>>? NameReview;
+        internal Task<JsonElement> ReviewSavedGingerNamesAsync(string id, string source, string[] titles, string lesson, CancellationToken token)
+        {
+            Calls.Add("ginger.snapshot.names");
+            return NameReview?.Invoke(token) ?? Task.FromResult(JsonSerializer.SerializeToElement(new { source }));
+        }
         internal Task<JsonElement> ReadSavedGingerVolumesAsync(string source, string[] titles, CancellationToken token)
         {
             Calls.Add("ginger.snapshot.volumes");
@@ -167,7 +173,8 @@ namespace BabyAI.Desktop
     internal static class GingerSavedCandidates
     {
         internal static string[] Read(GingerDeferredRow row) => ["Synthetic 30ml"];
-        internal static string Format(string source, string[] titles, JsonElement report) => titles.Single();
+        internal static string Format(string source, string[] titles, JsonElement report, JsonElement? names = null, string? requestId = null)
+            => names.HasValue ? "Names reviewed" : titles.Single();
     }
     internal sealed class GingerDesktopObservation
     {

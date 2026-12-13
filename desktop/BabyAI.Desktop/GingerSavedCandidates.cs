@@ -75,15 +75,28 @@ internal static class GingerSavedCandidates
         return JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 24, AllowDuplicateProperties = false });
     }
 
-    internal static string Format(string source, string[] titles, JsonElement report)
+    internal static string Format(string source, string[] titles, JsonElement report,
+        JsonElement? names = null, string? requestId = null)
     {
         if (report.GetProperty("command").GetString() != "ginger.snapshot.volumes" ||
             !report.GetProperty("ok").GetBoolean() || report.GetProperty("can_match").GetBoolean() ||
             report.GetProperty("source").GetString() != source) throw Invalid();
         var rows = report.GetProperty("candidates");
         if (rows.GetArrayLength() != titles.Length) throw Invalid();
+        JsonElement? nameRows = null;
+        if (names is { } result)
+        {
+            if (!Guid.TryParseExact(requestId, "N", out _) ||
+                result.GetProperty("command").GetString() != "ginger.snapshot.names" ||
+                !result.GetProperty("ok").GetBoolean() || result.GetProperty("can_match").GetBoolean() ||
+                result.GetProperty("request_id").GetString() != requestId ||
+                result.GetProperty("source").GetString() != source) throw Invalid();
+            nameRows = result.GetProperty("candidates");
+            if (nameRows.Value.GetArrayLength() != titles.Length) throw Invalid();
+        }
         var text = new StringBuilder($"Кандидаты из сохранённого снимка · {titles.Length}\n" +
-            "Проверен только объём одного флакона. Полное соответствие остаётся неопределённым.");
+            (names.HasValue ? "Проверены название и объём. Концентрация, тестер и комплектация требуют отдельной проверки."
+                            : "Проверен только объём одного флакона. Полное соответствие остаётся неопределённым."));
         for (var i = 0; i < titles.Length; i++)
         {
             var entry = rows[i];
@@ -94,6 +107,19 @@ internal static class GingerSavedCandidates
                 "match" => "совпадает", "conflict" => "различается", "unknown" => "не определён", _ => throw Invalid()
             };
             text.Append($"\n\n{i + 1}. {titles[i]}\nОбъём {status}.");
+            if (nameRows is { } reviewed)
+            {
+                var name = reviewed[i];
+                if (name.GetProperty("position").GetInt32() != i + 1 || name.GetProperty("candidate").GetString() != titles[i])
+                    throw Invalid();
+                var verdict = name.GetProperty("identity").GetString() switch
+                {
+                    "match" => "совпадает", "conflict" => "различается", "unknown" => "не определено", _ => throw Invalid()
+                };
+                var reason = name.GetProperty("reason").GetString();
+                if (string.IsNullOrWhiteSpace(reason) || reason.Length > 1000) throw Invalid();
+                text.Append($"\nНазвание {verdict}. {reason}");
+            }
         }
         return text.ToString();
     }

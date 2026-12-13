@@ -168,6 +168,16 @@ public sealed class BabyAIBridgeClient : IDisposable
         return document.RootElement.Clone();
     }
 
+    internal async Task<JsonElement> ReviewSavedGingerNamesAsync(string requestId, string source, string[] candidates,
+        string lesson, CancellationToken token)
+    {
+        var json = await ExecuteAsync("ginger.snapshot.names", JsonSerializer.Serialize(new
+            { request_id = requestId, source, candidates, lesson }), token,
+            RequestTimeout + TimeSpan.FromSeconds(15 * candidates.Distinct(StringComparer.Ordinal).Count()));
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     internal async Task<JsonElement> PreviewGingerSearchWordAsync(JsonElement request, CancellationToken cancellationToken)
     {
         var json = await ExecuteAsync("ginger.search.word.preview", request.GetRawText(), cancellationToken);
@@ -285,14 +295,15 @@ public sealed class BabyAIBridgeClient : IDisposable
     private async Task<string> ExecuteAsync(
         string command,
         string payload,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? requestTimeout = null)
     {
         await _requestGate.WaitAsync(cancellationToken);
         var requestWatch = Stopwatch.StartNew();
         try
         {
             ThrowIfDisposed();
-            using var timeout = new CancellationTokenSource(RequestTimeout);
+            using var timeout = new CancellationTokenSource(requestTimeout ?? RequestTimeout);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             var worker = EnsureWorker();
             var requestId = Interlocked.Increment(ref _nextRequestId);
@@ -322,7 +333,8 @@ public sealed class BabyAIBridgeClient : IDisposable
                     $"Bridge request cancelled: id={requestId}; command={command}; elapsed_ms={requestWatch.ElapsedMilliseconds}; timeout={timeout.IsCancellationRequested}");
                 ResetWorker();
                 if (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                    throw new TimeoutException("BabyAI response timed out after 3 minutes. See native-runtime.log for the last native stage.");
+                    throw new TimeoutException(requestTimeout.HasValue ? "Истекло время проверки сохранённых названий."
+                        : "BabyAI response timed out after 3 minutes. See native-runtime.log for the last native stage.");
                 throw;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)

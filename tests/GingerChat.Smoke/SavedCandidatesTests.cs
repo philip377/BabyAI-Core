@@ -66,6 +66,24 @@ internal static class SavedCandidatesTests
             var display = GingerSavedCandidates.Format(row.Title, titles, JsonSerializer.SerializeToElement(volumes));
             if (!display.Contains("17. Same title\nОбъём не определён.") || !display.Contains("16. Same title\nОбъём совпадает."))
                 throw new Exception("Duplicate title or unknown result hidden.");
+            var names = JsonSerializer.SerializeToNode(new { ok = true, command = "ginger.snapshot.names", request_id = id,
+                can_match = false, source = row.Title, candidates = titles.Select((t, i) => new {
+                    position = i + 1, candidate = t, identity = i == 16 ? "unknown" : "conflict", reason = "Обоснование" }) })!;
+            var volumeReport = JsonSerializer.SerializeToElement(volumes);
+            string Render(JsonNode n) => GingerSavedCandidates.Format(row.Title, titles, volumeReport, JsonSerializer.SerializeToElement(n), id);
+            if (!Render(names).Contains("17. Same title\nОбъём не определён.\nНазвание не определено. Обоснование"))
+                throw new Exception("An unresolved duplicate was hidden in the name report.");
+            foreach (var corrupt in new Action<JsonNode>[] {
+                n => n["request_id"] = Guid.NewGuid().ToString("N"), n => n["source"] = "Another row",
+                n => n["can_match"] = true, n => n["candidates"]!.AsArray().RemoveAt(0),
+                n => n["candidates"]![16]!["position"] = 16, n => n["candidates"]![1]!["candidate"] = "Other",
+                n => n["candidates"]![1]!["reason"] = "", n => n["candidates"]![1]!["identity"] = "choose"
+            })
+            {
+                var invalid = names.DeepClone();
+                corrupt(invalid);
+                Refuse(() => Render(invalid));
+            }
             volumes["candidates"]![16]!["position"] = 16;
             Refuse(() => GingerSavedCandidates.Format(row.Title, titles, JsonSerializer.SerializeToElement(volumes)));
         }

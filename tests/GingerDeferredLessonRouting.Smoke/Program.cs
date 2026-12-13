@@ -16,6 +16,7 @@ internal static class DeferredLessonRoutingTests
     internal static async Task RunAsync()
     {
         await ViewingSnapshotLeavesGingerIdle();
+        await ExplicitNameReviewCanBeCancelled();
         await SecondaryOpensFrozenSource();
         await PrimaryRemainsFreshRevisit();
         await NoSelectionAndCloseDoNothing();
@@ -56,7 +57,7 @@ internal static class DeferredLessonRoutingTests
         ContentDialog.Show = async dialog =>
         {
             var content = (StackPanel)dialog.Content!;
-            var button = content.Children.OfType<Button>().Single();
+            var button = content.Children.OfType<Button>().Single(b => Equals(b.Content, "Показать кандидатов из снимка"));
             Check(!button.IsEnabled, "Snapshot available without a selected reminder");
             dialog.List.SelectedItem = fixture.Row;
             await button.PressAsync();
@@ -67,6 +68,50 @@ internal static class DeferredLessonRoutingTests
         await fixture.Window.OpenDeferredAsync();
         Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes"]), "Snapshot ran an unrelated command");
         NoWork(fixture);
+    }
+
+    private static async Task ExplicitNameReviewCanBeCancelled()
+    {
+        foreach (var action in new[] { "finish", "cancel", "select", "change-lessons", "close" })
+        {
+            using var fixture = new Fixture();
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fixture.Window.Bridge.NameReview = async token =>
+            {
+                using var callback = token.Register(() => cancelled.TrySetResult());
+                started.TrySetResult();
+                return await release.Task.WaitAsync(token);
+            };
+            Task? review = null;
+            ContentDialog.Show = async dialog =>
+            {
+                var content = (StackPanel)dialog.Content!;
+                var buttons = content.Children.OfType<Button>().ToArray();
+                dialog.List.SelectedItem = fixture.Row;
+                await buttons[0].PressAsync();
+                Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes"]), "Opening the list started inference");
+                review = buttons[1].PressAsync();
+                await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                if (action == "close") return ContentDialogResult.None;
+                if (action == "cancel") await buttons[1].PressAsync();
+                if (action == "select") dialog.List.SelectedItem = fixture.Newer;
+                if (action == "change-lessons")
+                    GingerLearning.ReadLessons = s => [new(s, "updated", "updated", true, DateTimeOffset.UtcNow)];
+                if (action is "cancel" or "select") await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                else release.TrySetResult(JsonSerializer.SerializeToElement(new { }));
+                await review;
+                var detail = (TextBlock)content.Children.OfType<ScrollViewer>().Single().Content!;
+                Check(detail.Text.Contains("Names reviewed") == (action == "finish"), "Stale or partial name result was displayed");
+                return ContentDialogResult.None;
+            };
+            await fixture.Window.OpenDeferredAsync();
+            if (action == "close") await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await review!;
+            Check(fixture.Window.Bridge.Calls.SequenceEqual(["ginger.snapshot.volumes", "ginger.snapshot.names"]), "Unexpected archive command");
+            NoWork(fixture);
+        }
     }
 
     private static async Task SecondaryOpensFrozenSource()

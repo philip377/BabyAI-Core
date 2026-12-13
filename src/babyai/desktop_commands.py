@@ -320,6 +320,12 @@ class DesktopCommands:
                     result = research(query, **options)
             return {"ok": True, "command": command, **result}
 
+        if command == "ginger.snapshot.names":
+            from .ginger_identity_evidence import saved_identity_report
+            if self.config.provider != "native":
+                raise DesktopCommandError("Для разбора сохранённых названий нужен локальный native-провайдер.")
+            return {"ok": True, "command": command, **saved_identity_report(self._provider, payload)}
+
         if command == "ginger.snapshot.volumes":
             from .ginger_volume_evidence import saved_volume_report
             if set(payload) != {"source", "candidates"}:

@@ -76,6 +76,11 @@ public sealed partial class MainWindow
             var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
             var snapshot = new Button { Content = "Показать кандидатов из снимка", IsEnabled = false,
                 Visibility = list.Visibility };
+            const string reviewLabel = "Проверить названия локальной моделью";
+            var namesButton = new Button { Content = reviewLabel, Visibility = Visibility.Collapsed };
+            string[] savedTitles = [];
+            JsonElement? savedVolumes = null;
+            CancellationTokenSource? activeNameReview = null;
             using var snapshotLifetime = new CancellationTokenSource();
             var snapshotToken = snapshotLifetime.Token;
             var selectionVersion = 0;
@@ -83,6 +88,7 @@ public sealed partial class MainWindow
             content.Children.Add(introduction);
             content.Children.Add(list);
             content.Children.Add(snapshot);
+            content.Children.Add(namesButton);
             content.Children.Add(new ScrollViewer { Content = detail, MaxHeight = 180,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
@@ -97,6 +103,12 @@ public sealed partial class MainWindow
             list.SelectionChanged += (_, _) =>
             {
                 selectionVersion++;
+                activeNameReview?.Cancel();
+                activeNameReview = null;
+                savedTitles = [];
+                savedVolumes = null;
+                namesButton.Visibility = Visibility.Collapsed;
+                namesButton.Content = reviewLabel;
                 dialog.IsPrimaryButtonEnabled = list.SelectedItem is GingerDeferredRow;
                 dialog.IsSecondaryButtonEnabled = dialog.IsPrimaryButtonEnabled;
                 snapshot.IsEnabled = dialog.IsPrimaryButtonEnabled;
@@ -128,6 +140,10 @@ public sealed partial class MainWindow
                         var report = await _bridge.ReadSavedGingerVolumesAsync(selected.Title, titles, snapshotToken);
                         if (!Current()) return;
                         summary = GingerSavedCandidates.Format(selected.Title, titles, report);
+                        savedTitles = titles;
+                        savedVolumes = report;
+                        namesButton.IsEnabled = true;
+                        namesButton.Visibility = Visibility.Visible;
                     }
                     detail.Text = heading + summary;
                     status.Text = "";
@@ -139,6 +155,68 @@ public sealed partial class MainWindow
                         ? "Для этой позиции полный снимок не сохранён."
                         : "Не удалось проверить сохранённый список или получить разбор объёма.";
                     snapshot.IsEnabled = true;
+                }
+            };
+            namesButton.Click += async (_, _) =>
+            {
+                if (activeNameReview is not null)
+                {
+                    activeNameReview.Cancel();
+                    return;
+                }
+                if (!namesButton.IsEnabled || list.SelectedItem is not GingerDeferredRow selected ||
+                    savedVolumes is not { } volumes || savedTitles.Length == 0) return;
+                var titles = savedTitles;
+                var version = selectionVersion;
+                using var operation = CancellationTokenSource.CreateLinkedTokenSource(snapshotToken);
+                var token = operation.Token;
+                bool Current() => !snapshotToken.IsCancellationRequested && !_exitRequested &&
+                    _selectedChatId == originChat && version == selectionVersion;
+                activeNameReview = operation;
+                namesButton.Content = "Отменить проверку названий";
+                status.Text = $"Проверяю полные названия по всему снимку · кандидатов {titles.Length}.";
+                try
+                {
+                    var learning = new GingerLearning();
+                    var lessons = await Task.Run(() => learning.ReadLanguageLessons(selected.Supplier).ToArray(), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!Current()) return;
+                    var requestId = Guid.NewGuid().ToString("N");
+                    var report = await _bridge.ReviewSavedGingerNamesAsync(requestId, selected.Title, titles,
+                        GingerLearning.ComposeLanguageLessons(lessons), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!Current()) return;
+                    var unchanged = await Task.Run(() => learning.ReadLanguageLessons(selected.Supplier).SequenceEqual(lessons) &&
+                        GingerSavedCandidates.Read(selected).SequenceEqual(titles, StringComparer.Ordinal), token);
+                    token.ThrowIfCancellationRequested();
+                    if (!Current()) return;
+                    if (!unchanged)
+                    {
+                        status.Text = "За время проверки изменился снимок или уроки. Выбери позицию заново.";
+                        namesButton.IsEnabled = false;
+                        snapshot.IsEnabled = true;
+                        return;
+                    }
+                    var summary = GingerSavedCandidates.Format(selected.Title, titles, volumes, report, requestId);
+                    detail.Text = $"{selected.Supplier} · документ {selected.Document} · строка {selected.Position}\n" +
+                        $"{selected.Title}\n\n{summary}";
+                    status.Text = $"Проверка названий завершена · {titles.Length} из {titles.Length}.";
+                    namesButton.IsEnabled = false;
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    if (Current()) status.Text = "Проверка названий отменена.";
+                }
+                catch (Exception ex)
+                {
+                    if (Current()) status.Text = ex is TimeoutException
+                        ? "Истекло время проверки названий. Полный отчёт не получен."
+                        : "Проверку названий завершить не удалось. " + ex.Message;
+                }
+                finally
+                {
+                    if (ReferenceEquals(activeNameReview, operation)) activeNameReview = null;
+                    if (Current()) namesButton.Content = reviewLabel;
                 }
             };
             dialog.PrimaryButtonClick += (_, args) =>

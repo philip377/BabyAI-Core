@@ -28,6 +28,39 @@ class Model:
         return json.dumps(dict(identity=self.verdict, reason='Проверено полное название'))
 
 
+def test_snapshot_names_share_full_scope_and_use_supplier_lessons_only_for_source():
+    from babyai.ginger_identity_evidence import saved_identity_report
+    names = [f'Brand{i} BLOOM edp 50ml' for i in range(16)] + [A, A]
+    fields = {title: dict(brand=title.split()[0], fragrance='BLOOM') for title in names}
+    fields[names[3]] = dict(brand=None, fragrance=None)
+    lesson = 'Служебная метка относится к поставщику.'
+    request = dict(request_id='a' * 32, source=SOURCE, lesson=lesson, candidates=names)
+    for order in [names, names[::-1]]:
+        model = Model(fields | {SOURCE: dict(brand='Acme', fragrance='Bloom')}, verdict='match')
+        result = saved_identity_report(lambda: model, dict(request, candidates=order))
+        assert result['can_match'] is False and 'candidate' not in result and result['request_id'] == request['request_id']
+        assert [(r['position'], r['candidate']) for r in result['candidates']] == list(enumerate(order, 1))
+        assert [r['candidate'] for r in result['candidates'] if r['identity'] == 'unknown'] == [names[3]]
+        source_calls = [c for c in model.calls if 'supplier_lesson' in c]
+        assert len(source_calls) == 1 and source_calls[0]['title'] == SOURCE and source_calls[0]['supplier_lesson'] == lesson
+        assert set(source_calls[0]['catalog_brands']) == {f['brand'] for f in fields.values() if f['brand']}
+        assert sum(c.get('title') == A for c in model.calls) == 1
+    with pytest.raises(ValueError):
+        review_identity(Model(), SOURCE, names)
+    for change in (dict(candidates=names * 16), dict(request_id='other'), dict(lesson=None), dict(select=A)):
+        with pytest.raises(ValueError):
+            saved_identity_report(lambda: pytest.fail('Loaded a model for an invalid archive'), dict(request, **change))
+
+
+def test_snapshot_names_disallow_non_native_provider(tmp_path, monkeypatch):
+    from babyai.config import BabyAIConfig
+    from babyai.desktop_commands import DesktopCommands, DesktopCommandError
+    surface = DesktopCommands(BabyAIConfig(data_dir=tmp_path, provider='ollama'))
+    monkeypatch.setattr(surface, '_provider', lambda: pytest.fail('Must never send archived names to a network provider'))
+    with pytest.raises(DesktopCommandError):
+        surface.execute('ginger.snapshot.names', {})
+
+
 def test_evidence_keeps_grounded_fields_and_does_not_choose_product():
     model = Model()
     result = review_identity(model, SOURCE, [A, B, A])

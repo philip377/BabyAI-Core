@@ -165,6 +165,27 @@ def review_identity(provider, source, candidates, *, lesson=''):
         raise ValueError("Для проверки названий нужны исходная строка и не более 10 кандидатов.")
     if not isinstance(lesson, str) or len(lesson) > 4000:
         raise ValueError("Урок поставщика должен быть строкой не длиннее 4000 символов.")
+    return _review_frozen_names(provider, source, tuple(candidates), lesson)
+
+
+def saved_identity_report(provider_factory, payload):
+    """Names only, for a verified local archive. Never a selection or a training example."""
+    if set(payload) != {'request_id', 'source', 'candidates', 'lesson'}:
+        raise ValueError('Неверные поля запроса сохранённых названий.')
+    request_id, source, candidates, lesson = (payload[k] for k in ('request_id', 'source', 'candidates', 'lesson'))
+    if (not isinstance(request_id, str) or not re.fullmatch('[a-f0-9]{32}', request_id)
+            or not isinstance(source, str) or not source.strip() or len(source) > 2000
+            or not isinstance(lesson, str) or len(lesson) > 4000
+            or not isinstance(candidates, list) or not 1 <= len(candidates) <= 256
+            or any(not isinstance(c, str) or not c.strip() or len(c) > 512 for c in candidates)):
+        raise ValueError('Нужны полные названия из одного сохранённого снимка и уроки поставщика.')
+    evidence = _review_frozen_names(provider_factory(), source, tuple(candidates), lesson)
+    return dict(request_id=request_id, source=source, can_match=False, candidates=[
+        dict(position=i, candidate=row['candidate'], identity=row['identity'], reason=row['reason'])
+        for i, row in enumerate(evidence['candidates'], 1)])
+
+
+def _review_frozen_names(provider, source, candidates, lesson):
     # Cache is confined to this immutable observation. No reuse across rows,
     # suppliers, requests, or changes to a price list.
     titles = dict.fromkeys(candidates)
