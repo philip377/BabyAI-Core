@@ -735,15 +735,29 @@ public sealed partial class MainWindow
 
     private static string FormatGingerIdentityEvidence(JsonElement result)
     {
-        if (!result.TryGetProperty("identity_evidence", out var evidence)) return "";
+        if (!result.TryGetProperty("identity_evidence", out var evidence))
+        {
+            if (!result.TryGetProperty("candidate", out var candidate) || candidate.ValueKind != JsonValueKind.Null)
+                return "";
+            if (!result.TryGetProperty("lesson_scope_evidence", out evidence) || evidence.ValueKind != JsonValueKind.Object ||
+                !evidence.TryGetProperty("can_match", out var canMatch) || canMatch.ValueKind != JsonValueKind.False)
+                return "";
+        }
         static string Fields(JsonElement value) => value.ValueKind == JsonValueKind.Object
             ? $"бренд «{value.GetProperty("brand").GetString()}»; аромат «{value.GetProperty("fragrance").GetString()}»"
             : "бренд и полное название не удалось выделить";
-        var text = new StringBuilder("\nРазбор названий моделью — проверь выделенные слова:\n");
+        var text = new StringBuilder("\nСравнение полных названий\n");
         text.AppendLine("В прайсе: " + Fields(evidence.GetProperty("source_fields")));
         foreach (var item in evidence.GetProperty("candidates").EnumerateArray())
         {
+            var verdict = item.TryGetProperty("identity", out var identity) ? identity.GetString() : null;
             text.AppendLine(item.GetProperty("candidate").GetString());
+            text.Append(verdict switch
+            {
+                "match" => "Название совпадает. ",
+                "conflict" => "Название различается. ",
+                _ => "Название не определено. "
+            });
             text.AppendLine(Fields(item.GetProperty("candidate_fields")) + ". " + item.GetProperty("reason").GetString());
         }
         return text.ToString();

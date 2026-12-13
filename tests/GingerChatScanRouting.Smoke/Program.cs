@@ -54,6 +54,7 @@ internal static class ScanRoutingTests
         await DeferredWriteFailureCannotAdvance();
         await LaterFailureCannotRestoreFirstReview();
         await RevisitManualStaysOnItsRow();
+        await ManualReviewShowsEachCandidateReason();
         await BoundedStartsDoNotTouchFilters();
         await BroadThenBoundedUsesFreshObservation();
         await StillBroadCannotCompareDeferOrAdvance();
@@ -284,6 +285,53 @@ internal static class ScanRoutingTests
             Enumerable.Range(1, count).Select(index => "Unfiltered candidate " + index).ToArray());
         fixture.Scenario.Rows[0] = broad;
         return broad;
+    }
+
+    private static async Task ManualReviewShowsEachCandidateReason()
+    {
+        foreach (var includeIdentityEvidence in new[] { false, true })
+        {
+            using var fixture = new Fixture(count: 1);
+            var row = ReplaceCandidates(fixture, 5);
+            var reminder = fixture.Store.AddManualReview(Item(row), "saved-chat", row.Directory);
+            var fields = new { brand = "Synthetic", fragrance = "Example" };
+            var candidates = row.Candidates.Select((title, index) => new {
+                candidate = title, candidate_fields = fields,
+                identity = index == 1 ? "conflict" : "unknown",
+                reason = $"Synthetic finding [{index + 1}]"
+            }).ToArray();
+            var scope = new { source_fields = fields, candidates, can_match = false };
+            var reply = new JsonObject {
+                ["candidate"] = null, ["explanation"] = "Synthetic abstention.",
+                ["understanding"] = "Synthetic comparison of five candidates.",
+                ["lesson_scope_evidence"] = JsonSerializer.SerializeToNode(scope)
+            };
+            if (includeIdentityEvidence)
+                reply["identity_evidence"] = JsonSerializer.SerializeToNode(scope);
+            fixture.Bridge.Replies.Enqueue(() => JsonSerializer.SerializeToElement(reply));
+            await fixture.Run(reminder);
+
+            var details = fixture.Window.Progress.Details;
+            var offset = 0;
+            foreach (var item in candidates)
+            {
+                var nameAt = details.IndexOf(item.candidate, StringComparison.Ordinal);
+                var reasonAt = details.IndexOf(item.reason, StringComparison.Ordinal);
+                Check(nameAt >= offset && reasonAt > nameAt,
+                    "Candidate and its reason must appear together in the original order: " + item.candidate);
+                var verdict = item.identity == "conflict" ? "Название различается" : "Название не определено";
+                Check(details[nameAt..reasonAt].Contains(verdict, StringComparison.Ordinal),
+                    "Incorrect identity verdict for " + item.candidate);
+                Check(nameAt == details.LastIndexOf(item.candidate, StringComparison.Ordinal) &&
+                    reasonAt == details.LastIndexOf(item.reason, StringComparison.Ordinal),
+                    "Duplicate identity details for " + item.candidate);
+                offset = reasonAt + item.reason.Length;
+            }
+            Check(fixture.Window.Confirmation is null && fixture.Scenario.MatchCalls.Count == 0 &&
+                fixture.Window.Outcomes.Single() == (GingerChatTaskState.Review, 0),
+                "Showing an abstention created a match or lost the manual review");
+            Released(fixture);
+        }
     }
 
     private static async Task BoundedStartsDoNotTouchFilters()
