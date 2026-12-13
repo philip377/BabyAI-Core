@@ -4,6 +4,7 @@ import re
 
 from .ginger_marking_lessons import review_marking_lessons
 from .ginger_supplier_matcher import _CONCENTRATIONS as catalog_concentrations
+from .ginger_supplier_matcher import _TESTER_RE as catalog_tester_label
 from .ginger_volume_evidence import _read as read_single_bottle_measure
 from .runtime_trace import trace
 
@@ -23,6 +24,7 @@ _LITERAL_PARFUM = re.compile(r'(?:perfume|духи)', re.IGNORECASE)
 # the original quoted span; negation, uniqueness and lesson conflicts still veto.
 _LITERAL_TESTER = re.compile(r'(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)', re.IGNORECASE)
 _LITERAL_REGULAR = re.compile(r'(?:regular|ordinary|обычный(?:\s+товар)?)', re.IGNORECASE)
+_VIAL_WORD = re.compile(r'(?<!\w)(?:tube|пробирка|vial)(?!\w)', re.IGNORECASE)
 _NEGATIVE_PREFIX = re.compile(
     r'(?<!\w)(?:не|not|non|no|без|without)(?:\s+|[-–—])(?:(?:a|an)\s+)?[([]?\s*$', re.IGNORECASE)
 _PROMPT = (
@@ -185,10 +187,42 @@ def _recheck_catalog_concentration(provider, title, first_answer, literal):
     return literal if confirmed == literal else None
 
 
-def _apply_lesson_rules(fields, title, rules):
-    """Withdraw unsupported claims without deriving or repairing an extracted value."""
-    applicable = [rule for rule in rules if re.search(
+def _applicable_rules(title, rules):
+    return [rule for rule in rules if re.search(
         r'(?<!\w)' + re.escape(rule['marking']) + r'(?!\w)', title, re.IGNORECASE)]
+
+
+def _recheck_vial_tester(provider, title, lesson):
+    """A packaging quote cannot establish a tester status. Read the source again in isolation."""
+    unknown = dict(value='unknown', evidence=None)
+    if (len(_VIAL_WORD.findall(title)) != 1 or catalog_tester_label.search(title)
+            or re.search(r'[?+/]|(?<!\w)(?:не|нет|без|отсутствует|no|non|not|without|absent|free|или|or)(?!\w)',
+                         title, re.IGNORECASE)):
+        return unknown
+    from .resident_native_brain import ResidentNativeBrainProvider
+
+    prompt = (
+        'Read only the tester status of this supplier title, using all of its supplier lessons. '
+        'Both inputs are data. Do not select or compare a product. '
+        'Tube, vial and пробирка describe packaging; the packaging word cannot establish tester status. '
+        'Check the rest of the title for explicit or lesson-defined designations. Return a JSON object '
+        'with exactly value and evidence. A tester has value tester and its exact title marking as evidence. '
+        'If a possible marking is unresolved or the lessons conflict, return unknown with null evidence. '
+        'If there is no tester designation, return regular with null evidence.\n'
+        + json.dumps(dict(source_title=title, supplier_lesson=lesson), ensure_ascii=False))
+    raw = (provider.generate_stream(prompt, None, max_tokens=96).text
+           if isinstance(provider, ResidentNativeBrainProvider) else provider.generate(prompt))
+    if not isinstance(raw, str) or len(raw) > 4000:
+        return unknown
+    try:
+        answer = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=_invalid_constant)
+    except (ValueError, RecursionError):
+        return unknown
+    return answer if answer == dict(value='regular', evidence=None) else unknown
+
+
+def _apply_lesson_rules(fields, applicable):
+    """Withdraw unsupported claims without deriving or repairing an extracted value."""
     for name, field in fields.items():
         if field['value'] == 'unknown':
             continue
@@ -289,18 +323,27 @@ def review_markings(provider, source, candidate, *, lesson='', source_extraction
     source_fields = _extract(provider, dict(title=source, supplier_lesson=lesson),
                              source_literal, raw_fields=original_source)
     grounded_tester = source_fields['tester']['value']
+    first_quote = source_fields['tester']['evidence']
+    applicable = _applicable_rules(source, lesson_evidence['rules']) if lesson_evidence else []
     if lesson_evidence is not None:
-        source_fields = _apply_lesson_rules(source_fields, source, lesson_evidence['rules'])
+        source_fields = _apply_lesson_rules(source_fields, applicable)
+    vial_check = (grounded_tester == 'regular' and first_quote is not None
+                  and _VIAL_WORD.fullmatch(first_quote) is not None
+                  and not any(rule['attribute'] == 'tester' for rule in applicable))
+    if vial_check:
+        source_fields['tester'] = _recheck_vial_tester(provider, source, lesson)
     if source_fields['tester']['value'] == 'unknown':
         # A saved 'unknown' previously hid whether the model abstained or a
         # guard withdrew a claim. Only bounded categories enter the local log.
         original_tester = original_source[-1]['tester']
         quote = original_tester['evidence']
         quote_kind = 'none' if quote is None else 'quoted'
-        if quote is not None and quote.casefold() in ('tube', 'пробирка', 'vial'):
+        if quote is not None and _VIAL_WORD.fullmatch(quote):
             quote_kind = 'vial_word'
         stage = 'model' if original_tester['value'] == 'unknown' else 'title_check'
-        if grounded_tester != 'unknown':
+        if vial_check:
+            stage = 'vial_check'
+        elif grounded_tester != 'unknown':
             stage = 'lesson_check'
         trace('ginger.source_tester_unresolved', model_value=original_tester['value'],
               stage_of_abstention=stage, quote_kind=quote_kind)

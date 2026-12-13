@@ -108,13 +108,16 @@ def test_explicit_regular_marking_can_have_grounded_evidence():
 @pytest.mark.parametrize('status,quote,stage,kind', [
     ('unknown', None, 'model', 'none'),
     ('regular', 'absent phrase', 'title_check', 'quoted'),
-    ('regular', 'ПРОБИРКА', 'lesson_check', 'vial_word'),
+    ('regular', 'ПРОБИРКА', 'vial_check', 'vial_word'),
 ])
 def test_unknown_source_tester_logs_only_the_decision_stage(tmp_path, monkeypatch, status, quote, stage, kind):
     log = tmp_path / 'native-runtime.log'
     monkeypatch.setenv('BABYAI_RUNTIME_LOG', str(log))
     regular = fields(tester='regular', tester_evidence=None)
-    model = Model([regular, fields(tester=status, tester_evidence=quote)])
+    replies = [regular, fields(tester=status, tester_evidence=quote)]
+    if kind == 'vial_word':
+        replies.append(dict(value='unknown', evidence=None))
+    model = Model(replies)
     result = review_markings(model, 'PrivateSource EDP 2ml ПРОБИРКА', 'PrivateCatalog EDP 2ml tube',
                              lesson='PrivateLesson without a tester definition.')
     assert result['attributes']['tester'] == 'unknown'
@@ -122,6 +125,83 @@ def test_unknown_source_tester_logs_only_the_decision_stage(tmp_path, monkeypatc
     diagnostic = log.read_text(encoding='utf-8').split('] ', 1)[1].strip()
     assert diagnostic == (f'ginger.source_tester_unresolved model_value={status} '
                           f'stage_of_abstention={stage} quote_kind={kind}')
+
+
+@pytest.mark.parametrize('word', ['ПРОБИРКА', 'tube', 'vial'])
+def test_vial_quote_requires_an_independent_source_only_status_check(word):
+    source = f'Supplier Bloom EDP 2ml {word}'
+    candidate = 'Catalog BLOOM EDP 2ml tube'
+    unrelated = dict(marking='Q7', attribute='tester', value='tester', quote='Q7 means tester.')
+    lesson = 'tube = пробирка. ' + unrelated['quote']
+    regular = dict(value='regular', evidence=None)
+    model = Model([fields(tester='regular', tester_evidence=None),
+                   fields(tester='regular', tester_evidence=word), regular], rules=[unrelated])
+
+    result = review_markings(model, source, candidate, lesson=lesson)
+
+    assert payloads(model) == [dict(lesson=lesson), dict(title=candidate),
+                               dict(title=source, supplier_lesson=lesson),
+                               dict(source_title=source, supplier_lesson=lesson)]
+    assert result['source']['tester'] == regular
+    assert result['attributes'] == dict(concentration='match', tester='match')
+    assert result['can_match'] is False
+
+
+@pytest.mark.parametrize('reply', [
+    dict(value='unknown', evidence=None), dict(value='tester', evidence=None),
+    dict(value='regular', evidence='tube'), dict(value='regular'),
+    dict(value='regular', evidence=None, extra=True),
+    '{"value":"unknown","value":"regular","evidence":null}', 'not json',
+])
+def test_unconfirmed_vial_reread_remains_unknown_and_does_not_retry(reply):
+    model = Model([fields(tester='regular', tester_evidence=None),
+                   fields(tester='regular', tester_evidence='tube'), reply])
+    result = review_markings(model, 'Supplier Bloom EDP 2ml tube', 'Catalog BLOOM EDP 2ml',
+                             lesson='tube = пробирка.')
+    assert len(model.calls) == 4
+    assert result['source']['tester'] == dict(value='unknown', evidence=None)
+    assert result['attributes']['tester'] == 'unknown'
+    assert result['can_match'] is False
+
+
+def test_vial_alone_does_not_prove_regular_when_no_lesson_is_saved():
+    model = Model([fields(tester='regular', tester_evidence=None),
+                   fields(tester='regular', tester_evidence='tube'),
+                   dict(value='unknown', evidence=None)])
+    result = review_markings(model, 'Supplier Bloom EDP 2ml tube', 'Catalog BLOOM EDP 2ml')
+    assert payloads(model)[-1] == dict(source_title='Supplier Bloom EDP 2ml tube', supplier_lesson='')
+    assert result['attributes']['tester'] == 'unknown'
+    assert result['can_match'] is False
+
+
+@pytest.mark.parametrize('source_ending,status,quote', [
+    ('tube', 'unknown', None), ('tube', 'regular', 'пробирка'),
+    ('tube tube', 'regular', 'tube'), ('tube tester', 'regular', 'tube'),
+    ('tube testeur', 'regular', 'tube'), ('пробирка тест', 'regular', 'пробирка'),
+    ('tube TECTEP', 'regular', 'tube'), ('not tube', 'regular', 'tube'),
+    ('tube?', 'regular', 'tube'), ('tube Q7', 'regular', 'tube'),
+])
+def test_vial_reread_does_not_override_ambiguity_or_an_applicable_tester_rule(source_ending, status, quote):
+    rule = dict(marking='Q7', attribute='tester', value='tester', quote='Q7 means tester.')
+    model = Model([fields(tester='regular', tester_evidence=None),
+                   fields(tester=status, tester_evidence=quote)], rules=[rule])
+    result = review_markings(model, 'Supplier Bloom EDP 2ml ' + source_ending, 'Catalog BLOOM EDP 2ml',
+                             lesson='tube = пробирка. ' + rule['quote'])
+    assert len(model.calls) == 3
+    assert result['source']['tester'] == dict(value='unknown', evidence=None)
+    assert result['attributes']['tester'] == 'unknown'
+    assert result['can_match'] is False
+
+
+def test_vial_reread_preserves_catalog_tester_conflict():
+    model = Model([fields(), fields(tester='regular', tester_evidence='tube'),
+                   dict(value='regular', evidence=None)])
+    result = review_markings(model, 'Supplier Bloom EDP 2ml tube',
+                             'Catalog BLOOM EDP 2ml tube tester', lesson='tube = пробирка.')
+    assert result['source']['tester'] == dict(value='regular', evidence=None)
+    assert result['candidate']['tester'] == dict(value='tester', evidence='tester')
+    assert result['attributes']['tester'] == 'conflict'
+    assert result['can_match'] is False
 
 
 @pytest.mark.parametrize('title,name,evidence', [
