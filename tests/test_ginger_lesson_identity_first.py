@@ -245,15 +245,26 @@ def test_tester_proposal_requires_full_pair_checks_after_a_catalog_quote_recheck
     assert result['lesson_evidence']['can_match'] is False
 
 
-def test_recognition_keeps_kit_volume_unknown_but_rules_out_the_composition():
+@pytest.mark.parametrize('contents', ['edp30ml + edp5ml', 'edp30ml + 15ml shower gel'])
+def test_recognition_keeps_kit_volume_unknown_but_rules_out_the_composition(contents):
     regular = REQUEST['candidates'][1]
-    request = REQUEST | dict(lesson='', candidates=[regular, regular + ' набор 2пр.(edp30ml + edp5ml)'])
+    request = REQUEST | dict(lesson='', candidates=[regular, regular + f' набор 2пр.({contents})'])
     provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
     result = consult(provider, request, recognize=True)
     assert result['candidate'] == regular
     kit = result['comparisons'][1]
     assert kit['status'] == kit['attributes']['variant'] == 'conflict'
     assert kit['attributes']['volume'] == 'unknown'
+
+
+def test_excluding_a_care_kit_cannot_clear_an_uncertain_vintage_alternative():
+    regular = REQUEST['candidates'][1]
+    request = REQUEST | dict(lesson='', candidates=[regular, regular + ' vintage',
+                             regular + ' набор 2пр.(EDP30ml + 15мл крем)'])
+    provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
+    result = consult(provider, request, recognize=True)
+    assert [r['attributes']['variant'] for r in result['comparisons']] == ['match', 'unknown', 'conflict']
+    assert result['candidate'] is None
 
 
 @pytest.mark.parametrize('source_tester', [False, True])

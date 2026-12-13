@@ -13,6 +13,29 @@ def test_two_labelled_components_prove_a_packaging_difference(source, kit):
     assert has_single_to_set_conflict(source, kit)
 
 
+@pytest.mark.parametrize('kit', [
+    r'Orbit набор 2пр.(тв 40мл + 20г\д)',
+    'Orbit комплект 3 предмета (edt 40ml + 15 бальзам п/б + 5 мыло)',
+    'Orbit kit 2 pcs (EDT40ml + 20ml shower gel)',
+])
+def test_counted_kit_contains_a_perfume_and_separately_quantified_care_product(kit):
+    assert has_single_to_set_conflict('Orbit 40ml EDT', kit)
+    assert not has_single_to_set_conflict('Orbit set 40ml EDT', kit)
+    assert not has_single_to_set_conflict(r'Orbit 20г\д 40ml EDT', kit)
+
+
+@pytest.mark.parametrize('description', [
+    'набор 3пр.(тв 40мл + 20г/д)', 'набор (тв 40мл + 20г/д)',
+    'набор 2пр.(тв 40мл + г/д)', 'набор 2пр.(тв 40мл + 0г/д)',
+    'набор 2пр.(тв 40мл + 15/20гель)', 'набор 2пр.(тв 40мл + 20г/д?)',
+    'набор 2пр.(тв 40мл + 20гель или мыло)', 'набор 2пр.(тв 40мл + 20руб)',
+    'набор 2пр.(тв 40мл + 20а/б)', 'не набор 2пр.(тв 40мл + 20г/д)',
+    'набор 3пр.(тв 40мл + 20г/д + )', 'набор 2пр.(40мл + 20г/д)',
+])
+def test_uncertain_contents_cannot_exclude_a_candidate(description):
+    assert not has_single_to_set_conflict('Orbit 40ml EDT', 'Orbit ' + description)
+
+
 @pytest.mark.parametrize('source', ['Orbit', 'Orbit EDP', 'Orbit подмятая', 'Orbit Set EDP 50ml',
     'Orbit EDP 30ml + EDP 50ml', 'Orbit EDP30ml EDP 50ml', 'Orbit 2x50ml EDP',
     'Orbit with lotion EDP 50ml', 'Orbit примерно 50ml EDP', 'Orbit 20-50ml EDP', 'Orbit 0ml EDP'])
