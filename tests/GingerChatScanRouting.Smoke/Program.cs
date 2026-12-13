@@ -550,6 +550,9 @@ internal static class ScanRoutingTests
                 "Missing durable mismatch reason before next");
         };
         await fixture.Run();
+        Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Skipping &&
+            stage.Text.Contains("Количество кандидатов для этой строки не подтверждено. Synthetic query mismatch")),
+            "The chat treated a stale query as a verified candidate count");
         Check(fixture.Scenario.NextPositions.SequenceEqual(new[]{2, 3}) && fixture.Scenario.FilterActions == 0 &&
             fixture.Bridge.Comparisons.Single().Source == last.Title && fixture.Scenario.MatchCalls.Count == 0,
             "Mismatch blocked progress or gave the stale panel authority");
@@ -607,6 +610,9 @@ internal static class ScanRoutingTests
                 durableBeforeNext = true;
             };
             await fixture.Run();
+            Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Skipping &&
+                stage.Text.Contains($"Кандидатов после фильтрации — {broad.CandidateCount}. Лимит сравнения — {GingerChatPreparation.MaxCandidates}. Synthetic unresolved fragment")),
+                "The chat lost the verified wide count, comparison limit or planner refusal");
             Check(durableBeforeNext && fixture.Scenario.FilterReads == 1 && fixture.Scenario.FilterActions == 0 && fixture.Scenario.FreshReads == 1 &&
                 fixture.Bridge.SearchRequests.Count == 1, "Semantic refusal retried search or sent a filter action");
             Check(fixture.Scenario.NextPositions.SequenceEqual(index == 0 ? new[] { 2 } : new[] { 2, 3 }),
@@ -676,6 +682,9 @@ internal static class ScanRoutingTests
         fixture.Scenario.BeforeNext = _ => Check(fixture.Store.Read().Single().Reason == GingerDeferredRows.SearchReviewPrefix + blocked,
             "The exact second-star refusal must be durable before navigation");
         await fixture.Run();
+        Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Skipping &&
+            stage.Text.Contains("По текущим фильтрам Ginger вернул 0 кандидатов. " + blocked)),
+            "The chat lost the observed zero or its filter-specific reason");
         Check(fixture.Scenario.FilterActions == 1 && fixture.Scenario.FreshReads == 2 &&
             fixture.Scenario.NextPositions.SequenceEqual(new[]{2}) && fixture.Bridge.Comparisons.Single().Source == next.Title &&
             fixture.Scenario.MatchCalls.Count == 0, "Repeated a star, failed to reread, or did not advance to the next row");
@@ -761,6 +770,9 @@ internal static class ScanRoutingTests
             "Explicit revisit used a semantic refusal to advance/compare/filter");
         Check(fixture.Store.Read().Single() == reminder && File.ReadAllBytes(path).SequenceEqual(original),
             "Explicit revisit rewrote the original reminder");
+        Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Review &&
+            stage.Text.Contains($"Кандидатов после фильтрации — 213. Лимит сравнения — {GingerChatPreparation.MaxCandidates}. Synthetic unresolved fragment")),
+            "The explicit revisit did not report the same search evidence as the scan");
         Check(fixture.Window.Outcomes.Single() == (GingerChatTaskState.Review, 0) &&
             fixture.Window.Notifications.Single() == GingerNotificationKind.ManualReview,
             "Explicit revisit refusal became a failed scan or a completed pair");

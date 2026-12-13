@@ -576,7 +576,9 @@ public sealed partial class MainWindow
             observation = ex.Observation;
             taskState = GingerChatTaskState.Review;
             notificationKind = GingerNotificationKind.ManualReview;
-            summary = $"Строка {observation.Position}: поиск требует объяснения. {ex.Reason}";
+            var searchDetail = GingerChatPreparation.DescribeSearchReview(
+                observation.SourceQueryMismatch ? null : observation.CandidateCount, ex.Reason);
+            summary = $"Строка {observation.Position}: поиск требует объяснения. {searchDetail}";
             // Still inside the original run/row context, before invalidation.
             // Cancellation here must not escape finally or attach a late report.
             try { await ResearchProduct(observation, cancellation.Token); }

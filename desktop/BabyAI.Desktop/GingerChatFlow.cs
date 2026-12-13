@@ -13,6 +13,18 @@ internal static class GingerChatPreparation
 {
     internal const int MaxCandidates = 10;
 
+    internal static string DescribeSearchReview(long? candidateCount, string reason)
+    {
+        var counts = candidateCount switch
+        {
+            null => "Количество кандидатов для этой строки не подтверждено.",
+            0 => "По текущим фильтрам Ginger вернул 0 кандидатов.",
+            > MaxCandidates => $"Кандидатов после фильтрации — {candidateCount}. Лимит сравнения — {MaxCandidates}.",
+            _ => $"Кандидатов по текущим фильтрам — {candidateCount}."
+        };
+        return $"{counts} {reason}";
+    }
+
     internal static bool NeedsFilters(int count) => count == 0 || count > MaxCandidates;
 
     internal static void RequireCandidateLimit(int count)

@@ -114,7 +114,7 @@ internal sealed class GingerChatScanFlow(
                         await defer(row, token);
                         deferred++;
                         report(GingerChatStage.Skipping, row.SearchReview is { } searchReview
-                            ? $"Строка {row.Item.Position}: поиск требует объяснения. Сохранил для ручного разбора: {row.Item.Title}\n{searchReview.Reason}"
+                            ? $"Строка {row.Item.Position}: поиск требует объяснения. Сохранил для ручного разбора: {row.Item.Title}\n{GingerChatPreparation.DescribeSearchReview(searchReview.CandidateCount, searchReview.Reason)}"
                             : comparison is null
                             ? $"Строка {row.Item.Position}: кандидатов после фильтров нет. Сохранил для разбора: {row.Item.Title}"
                             : $"Строка {row.Item.Position}: однозначный выбор не подтверждён. Сохранил для ручного разбора: {row.Item.Title}\n{comparison.Proposal}");
