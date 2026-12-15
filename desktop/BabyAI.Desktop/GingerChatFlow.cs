@@ -1,10 +1,18 @@
+using System.Text.RegularExpressions;
+
 namespace BabyAI.Desktop;
 
 internal enum GingerChatStage { Started, Reading, Filtering, Comparing, Review, Empty, Cancelled, Failed, Skipping, Completed }
 internal sealed record GingerChatItem(string Supplier, string Document, int Position, string Title, bool Linked, string[] Candidates)
 {
-    internal static bool HasSupplierExclusionMark(string title) =>
-        System.Text.RegularExpressions.Regex.IsMatch(title, @"(?:^|\s)\*(?=\s|$)");
+    internal static bool IsDeferredMark(string title) =>
+        Regex.IsMatch(title, @"\bмарка\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static string? SupplierExclusion(string title)
+    {
+        if (Regex.IsMatch(title, @"(?:^|\s)\*(?=\s|$)")) return "*";
+        return IsDeferredMark(title) ? "МАРКА" : null;
+    }
 }
 
 // One preparation budget for chat comparison, including supplier lessons and revisits.

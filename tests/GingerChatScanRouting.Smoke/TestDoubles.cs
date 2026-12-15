@@ -58,7 +58,6 @@ namespace BabyAI.Desktop
     }
     internal enum OrbState { Idle, Thinking, Executing, Error, Done }
     internal enum GingerCompanionPhase { Cancelled, Failed, Completed, Reviewing, Checking, Reading }
-    internal enum GingerChatTaskState { Failed, Cancelled, TimedOut, Review, PairReady, Matched, End, AlreadyLinked, Rejected }
     internal sealed class Scenario
     {
         internal static Scenario? Current;
@@ -314,6 +313,7 @@ namespace BabyAI.Desktop
         internal readonly List<GingerChatLessonReview> LessonShows = [];
         internal readonly List<FakeConfirmation> ConfirmationOffers = [];
         internal readonly List<(GingerChatTaskState State, int Deferred)> Outcomes = [];
+        internal string LastStatus = "";
         internal readonly List<GingerNotificationKind> Notifications = [];
         internal readonly List<(string Role, string Text)> Conversation = [];
         internal GingerProgressTurn Progress = new();
@@ -380,7 +380,13 @@ namespace BabyAI.Desktop
             return "Synthetic confirmation offered; no Ginger action or permission granted.";
         }
         private void RecordGingerTaskResult(string? chatId, string runId, DateTimeOffset started,
-            GingerChatTaskState state, int deferred, string summary) => Outcomes.Add((state, deferred));
+            GingerChatTaskState state, int deferred, string summary, int? verifiedCount = null)
+        {
+            Outcomes.Add((state, deferred));
+            if (chatId is null) return;
+            var result = new GingerChatTaskResult(chatId, runId, started, DateTimeOffset.UtcNow, state, deferred, summary, verifiedCount);
+            LastStatus = GingerChatTaskStatusFormatter.Format(result);
+        }
         private Task RefreshGingerDeferredRowsAsync() => Task.CompletedTask;
         private void NotifyGingerOutcome(GingerNotificationKind kind, string? chatId) => Notifications.Add(kind);
     }

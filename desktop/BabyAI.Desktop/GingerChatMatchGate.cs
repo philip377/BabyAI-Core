@@ -22,6 +22,8 @@ internal sealed class GingerChatMatchGate
         if (string.IsNullOrWhiteSpace(chatId) || string.IsNullOrWhiteSpace(candidate) ||
             source.Item.Linked || source.Item.Candidates.Count(c => c == candidate) != 1)
             throw new InvalidDataException("Для подтверждения нужна одна точная пара несопоставленной строки.");
+        if (GingerChatItem.SupplierExclusion(source.Item.Title) is not null || GingerChatItem.IsDeferredMark(candidate))
+            throw new InvalidDataException("Эта пара исключена из сопоставления по метке товара.");
         _source = source with { Item = source.Item with { Candidates = source.Item.Candidates.ToArray() } };
         _chatId = chatId;
         Candidate = candidate;

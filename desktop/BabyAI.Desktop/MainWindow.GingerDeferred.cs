@@ -115,7 +115,7 @@ public sealed partial class MainWindow
                 status.Text = "";
                 if (list.SelectedItem is GingerDeferredRow selected)
                     detail.Text = $"{selected.Supplier} · документ {selected.Document} · строка {selected.Position}\n" +
-                        $"{selected.Title}\n\n{selected.Reason}\nСохранено: {selected.CreatedAt.ToLocalTime():g}";
+                        $"{selected.Title}\n\nПервый снимок от {selected.CreatedAt.ToLocalTime():g}\n{selected.Reason}";
                 else detail.Text = "";
             };
             snapshot.Click += async (_, _) =>

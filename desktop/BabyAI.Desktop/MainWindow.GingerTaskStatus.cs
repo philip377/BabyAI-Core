@@ -18,11 +18,11 @@ public sealed partial class MainWindow
     }
 
     private void RecordGingerTaskResult(string? chatId, string runId, DateTimeOffset started,
-        GingerChatTaskState state, int deferredCount, string summary)
+        GingerChatTaskState state, int deferredCount, string summary, int? verifiedCount = null)
     {
         if (string.IsNullOrWhiteSpace(chatId)) return;
         var result = new GingerChatTaskResult(chatId, runId, started, DateTimeOffset.UtcNow,
-            state, deferredCount, summary);
+            state, deferredCount, summary, verifiedCount);
         // Keep the actual latest result even if persistence fails. Do not fall
         // back to an older successful disk record in this application session.
         _gingerTaskResults[chatId] = result;

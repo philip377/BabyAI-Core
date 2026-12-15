@@ -37,6 +37,14 @@ function Write-MatchPhase([string]$Stage,[bool]$AfterInput=$false,[int]$Attempt=
   try {$stream.Write($bytes,0,$bytes.Length);$stream.Flush($true)} finally {$stream.Dispose()}
  } catch {if(-not $AfterInput){throw}}
 }
+function Assert-MatchAllowed([string]$SourceTitle,[string]$CandidateTitle) {
+ if ($SourceTitle -match '(?:^|\s)\*(?=\s|$)') {
+  throw 'Позиция с отдельной меткой * исключена из сопоставления'
+ }
+ if ($CandidateTitle -match '\bмарка\b' -or $SourceTitle -match '\bмарка\b') {
+  throw 'Позиция с пометкой МАРКА отложена; сопоставление не выполнено'
+ }
+}
 function Assert-MatchInputBudget {
  [GingerMenuAccess]::RequireMatchingInputDeadline($inputDeadlineTimestamp,$matchingDeadlineTicks,$StopEventName)
 }
@@ -65,6 +73,7 @@ try {
  if($ConfirmMatch) {
   $selected=@($rows | Where-Object Selected)
   if($selected.Count -ne 1){throw 'Exactly one source row required'}
+  Assert-MatchAllowed $selected[0].Observation.Title $CandidateTitle
   $sourcePosition=$selected[0].Observation.ObservedRowPosition
   [pscustomobject]@{position=$sourcePosition;action='focus_source_only'} | ConvertTo-Json | Set-Content (Join-Path $ReceiptDirectory 'selection-intent.json') -Encoding UTF8
   Assert-MatchInputBudget
@@ -79,9 +88,7 @@ try {
  $context=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
  if(-not $context.QueryWordsMatchSource){throw 'Search query does not describe selected source'}
  [GingerMenuAccess]::RequireSameCandidates([GingerCandidateSnapshot]$expectedContext.Products,$context.Products)
- if ($CandidateTitle -match '\bмарка\b' -or $context.Products.Source.Title -match '\bмарка\b') {
-     throw 'Позиция с пометкой МАРКА отложена; сопоставление не выполнено'
- }
+ Assert-MatchAllowed $context.Products.Source.Title $CandidateTitle
  $pair=@($context.Products.Candidates | Where-Object Title -CEQ $CandidateTitle)
  if($pair.Count -ne 1){throw 'Exact unique candidate required'}
  $position=$context.Products.Source.ObservedRowPosition

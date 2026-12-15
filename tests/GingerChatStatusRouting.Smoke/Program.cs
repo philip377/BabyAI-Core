@@ -11,7 +11,8 @@ internal static class RoutingTests
     private static GingerChatTaskResult Result(GingerChatTaskState state = GingerChatTaskState.Failed,
         string summary = "Модель утверждала: всё успешно сопоставлено.") => new("chat-a", Guid.NewGuid().ToString("N"),
         new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero),
-        new DateTimeOffset(2026, 1, 1, 12, 1, 0, TimeSpan.Zero), state, 2, summary);
+        new DateTimeOffset(2026, 1, 1, 12, 1, 0, TimeSpan.Zero), state, 2, summary,
+        state == GingerChatTaskState.Matched ? 1 : null);
 
     internal static async Task RunAsync()
     {
@@ -21,6 +22,7 @@ internal static class RoutingTests
         await ResolutionFailuresDoNotRestoreFocus();
         await CorruptDiskStaysConsumed();
         await HistoricResultIsNotConfirmation();
+        await SavedRangeReportsVerifiedCount();
         await MissingResultFollowUpIsBounded();
         await ActualRecordKeepsFailedOutcomeWhenSaveFails();
         await ExistingGuardsAndHistoryFailure();
@@ -195,6 +197,19 @@ internal static class RoutingTests
             NoNewWork(fixture);
             Released(fixture.Window);
         }
+    }
+
+    private static async Task SavedRangeReportsVerifiedCount()
+    {
+        using var fixture = new Fixture();
+        fixture.SaveDisk(Result(GingerChatTaskState.RangeComplete, "Сопоставлено 999.") with { VerifiedCount = 4 });
+        Check(await Dispatch(fixture.Window, "статус Ginger"), "Saved range status fell through");
+        Check(await Dispatch(fixture.Window, "ну как?"), "Short status lost the range context");
+        var reply = fixture.Window.Reply;
+        Check(reply.Contains("Контрольный диапазон пройден") && reply.Contains("Сопоставлено и проверено в Ginger: 4.") &&
+            !reply.Contains("999") && !reply.Contains("до конца прайса"), "Range result used prose or invented the price-list end");
+        NoNewWork(fixture);
+        Released(fixture.Window);
     }
 
     private static async Task MissingResultFollowUpIsBounded()

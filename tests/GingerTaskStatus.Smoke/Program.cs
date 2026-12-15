@@ -28,7 +28,8 @@ var epoch = new DateTimeOffset(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
 GingerChatTaskResult Result(string chat = "chat-a", int sequence = 0,
     GingerChatTaskState state = GingerChatTaskState.Failed, string summary = "Ошибка драйвера: exit 1.") =>
     new(chat, Guid.NewGuid().ToString("N"), epoch.AddMinutes(sequence * 2),
-        epoch.AddMinutes(sequence * 2 + 1), state, sequence, summary);
+        epoch.AddMinutes(sequence * 2 + 1), state, sequence, summary,
+        state switch { GingerChatTaskState.Matched => 1, GingerChatTaskState.End => 0, _ => null });
 
 using var temporary = new TempRoot();
 string Area(string name) => Path.Combine(temporary.Path, name);
@@ -54,7 +55,7 @@ store.Save(other);
 Require(store.Read("chat-a") == first && store.Read("chat-b") == other, "Chat isolation failed");
 store.Save(first);
 Require(Directory.GetFiles(root, "*.json").Length == 2, "Duplicate created another result");
-Reject(() => store.Save(first with { State = GingerChatTaskState.Matched }), "Same run changed into success");
+Reject(() => store.Save(first with { State = GingerChatTaskState.Matched, VerifiedCount = 1 }), "Same run changed into success");
 var later = Result(sequence: 2, state: GingerChatTaskState.TimedOut);
 store.Save(later);
 Reject(() => store.Save(first), "Late old completion replaced a newer result");
@@ -70,14 +71,17 @@ var expected = new Dictionary<GingerChatTaskState, string>
     [GingerChatTaskState.TimedOut] = "истекло время ожидания",
     [GingerChatTaskState.Review] = "требует ручной проверки",
     [GingerChatTaskState.PairReady] = "ещё не подтверждённое сопоставление",
-    [GingerChatTaskState.Matched] = "подтверждено сопоставление одной пары",
-    [GingerChatTaskState.End] = "не означает, что все позиции сопоставлены",
+    [GingerChatTaskState.Matched] = "Сопоставлено и проверено в Ginger: 1.",
+    [GingerChatTaskState.RangeComplete] = "Контрольный диапазон пройден",
+    [GingerChatTaskState.Skipped] = "пропущена по метке поставщика",
+    [GingerChatTaskState.End] = "дошёл до конца прайса",
     [GingerChatTaskState.AlreadyLinked] = "уже имела привязку",
     [GingerChatTaskState.Rejected] = "пара была отклонена",
 };
 foreach (var state in Enum.GetValues<GingerChatTaskState>())
 {
     var result = Result("enum-" + state, 7, state, "UNTRUSTED: проверил, сопоставления активны");
+    if (state == GingerChatTaskState.RangeComplete) result = result with { VerifiedCount = 3 };
     store.Save(result);
     var loaded = new GingerChatTaskStatusStore(root).Read(result.ChatId);
     var text = GingerChatTaskStatusFormatter.Format(loaded);
@@ -87,7 +91,7 @@ foreach (var state in Enum.GetValues<GingerChatTaskState>())
         text.Contains("Новая проверка Ginger не запускалась"), "Outcome semantics lost: " + state);
     Require(!text.Contains("UNTRUSTED") && !text.Contains("сопоставления активны"), "Summary became evidence");
     if (state != GingerChatTaskState.Matched)
-        Require(!text.Contains("подтверждено сопоставление одной пары"), "Non-match became a verified match");
+        Require(!text.Contains("Сопоставление подтверждено"), "Non-match became a verified match");
 }
 Require(GingerChatTaskStatusFormatter.Format(first).Contains("Новых отложенных позиций"), "Zero count invented saved rows");
 
@@ -101,6 +105,11 @@ var invalidResults = new[]
     first with { StartedAt = epoch.ToOffset(TimeSpan.FromHours(3)) },
     first with { FinishedAt = first.StartedAt.AddTicks(-1) },
     first with { State = (GingerChatTaskState)999 }, first with { DeferredCount = -1 },
+    first with { VerifiedCount = -1 }, first with { VerifiedCount = 31 },
+    first with { State = GingerChatTaskState.RangeComplete },
+    first with { State = GingerChatTaskState.Matched }, first with { State = GingerChatTaskState.End },
+    first with { State = GingerChatTaskState.Matched, VerifiedCount = 0 },
+    first with { State = GingerChatTaskState.PairReady, VerifiedCount = 1 },
     first with { DeferredCount = 1_000_001 }, first with { Summary = "" }, first with { Summary = "  " },
     first with { Summary = "\0" }, first with { Summary = "line\u0007" }, first with { Summary = "\uD800" },
     first with { Summary = new string('я', GingerChatTaskStatusStore.MaxSummaryLength + 1) },
@@ -123,6 +132,23 @@ var malformedStore = new GingerChatTaskStatusStore(malformedRoot);
 malformedStore.Save(first);
 var malformedPath = RecordPath(malformedRoot);
 var original = File.ReadAllText(malformedPath);
+var legacy = JsonNode.Parse(original)!.AsObject();
+legacy["version"] = 1;
+legacy.Remove("verified_count");
+foreach (var priorState in new[] { "matched", "end" })
+{
+    legacy["state"] = priorState;
+    legacy["summary"] = "Сопоставлено и проверено: 999. Достигнут конец прайса.";
+    File.WriteAllText(malformedPath, legacy.ToJsonString());
+    var old = malformedStore.Read(first.ChatId);
+    var reply = GingerChatTaskStatusFormatter.Format(old);
+    Require(old is { IsLegacy: true, VerifiedCount: null } && !reply.Contains("999") && !reply.Contains("одной пары") &&
+        !reply.Contains("до конца прайса"), "An old batch gained an invented count or end boundary");
+    Reject(() => malformedStore.Save(old!), "A legacy result was reissued as a fresh result");
+}
+var latest = Result(sequence: 1, state: GingerChatTaskState.RangeComplete) with { VerifiedCount = 4 };
+malformedStore.Save(latest);
+Require(malformedStore.Read(first.ChatId) == latest, "A new checked count could not replace a legacy record");
 string Change(string key, JsonNode? value)
 {
     var node = JsonNode.Parse(original)!.AsObject();
@@ -134,7 +160,11 @@ var duplicateWithMissing = missing.ToJsonString().Replace("\"state\":", "\"state
 var malformed = new[]
 {
     "", "{", "[]", "null", original + "{}", missing.ToJsonString(),
-    Change("tool", "match"), Change("can_match", true), Change("version", 2), Change("version", "1"),
+    Change("tool", "match"), Change("can_match", true), Change("version", 3), Change("version", "1"),
+    Change("version", 1), Change("verified_count", -1), Change("verified_count", 31),
+    Change("state", "matched"), Change("state", "end"), Change("state", "rangecomplete"),
+    Change("verified_count", "4"), Change("verified_count", true), Change("verified_count", 1.5),
+    original.Replace("\"verified_count\":", "\"verified_count\":4,\"verified_count\":"),
     Change("version", true), Change("state", "running"), Change("state", "Matched"), Change("state", 5),
     Change("state", null), Change("deferred_count", true), Change("deferred_count", 1.5),
     Change("deferred_count", "1"), Change("deferred_count", -1), Change("chat_id", "other-chat"),

@@ -45,7 +45,8 @@ public static class GingerMenuAccess {
  public static void Reset(string fault){Fault=fault;Inputs=RowReads=CandidateReads=PointReads=PostReads=Restores=Activations=0;}
  public static GingerSelectedProduct Source(int position) {
   return new GingerSelectedProduct {TableHandle=101,ObservedRowPosition=position,DocumentNumber="doc",
-   Supplier="supplier",Title="Source "+position,PriceText="35",LinkedProductText="<\u043d\u0435 \u0443\u043a\u0430\u0437\u0430\u043d\u043e"};
+   Supplier="supplier",Title="Source "+position+(Fault=="star" || Fault=="star-prepare"?" *":Fault=="mark"?" \u041c\u0410\u0420\u041a\u0410":""),
+   PriceText="35",LinkedProductText="<\u043d\u0435 \u0443\u043a\u0430\u0437\u0430\u043d\u043e"};
  }
  public static GingerProductRow[] Rows() {
   return new[]{new GingerProductRow {Observation=Source(1),Selected=true,Target=new Accessible()},new GingerProductRow {Observation=Source(2),Target=new Accessible()}};
@@ -179,7 +180,7 @@ try {
  $env:LOCALAPPDATA=$temp
  # Pure synthetic clock pauses: native guard expiry tests above use the real clock.
  function Start-Sleep {param([int]$Milliseconds)}
- foreach($fault in @('','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','claimed-expiry','stop-after','prepared-only','partial')) {
+ foreach($fault in @('','star','star-prepare','mark','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','claimed-expiry','stop-after','prepared-only','partial')) {
   $case=Join-Path $temp ([Guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($case)
   # Each case has an isolated claim root; no access to the real AppData.
   $env:LOCALAPPDATA=$case
@@ -187,7 +188,7 @@ try {
   if($fault -eq 'phase-before'){[void][IO.Directory]::CreateDirectory((Join-Path $ReceiptDirectory 'match-progress.jsonl'))}
   [GingerMenuAccess]::Reset($fault);[GingerMenuAccess]::Receipt=$ReceiptDirectory
   [void]$stopSignal.Reset()
-  $window=[IntPtr]1;$ConfirmMatch=$fault -ne 'prepared-only';$CandidateTitle='Exact candidate'
+  $window=[IntPtr]1;$ConfirmMatch=$fault -notin @('prepared-only','star-prepare');$CandidateTitle='Exact candidate'
   $expectedRows=[pscustomobject]@{process_id=2;rows=[GingerMenuAccess]::Rows()}
   $expectedContext=[pscustomobject]@{Products=[GingerMenuAccess]::Candidates()}
   $inputDeadlineTimestamp=[Diagnostics.Stopwatch]::GetTimestamp()+30L*[Diagnostics.Stopwatch]::Frequency
@@ -200,7 +201,12 @@ try {
   try {$answer=& $core} catch {$errorSeen=$_}
   $success=$fault -in @('','phase-write','expiry-after-input','stop-after','prepared-only')
   Check (($null -eq $errorSeen) -eq $success) "Writer outcome $fault : $errorSeen"
-  $expectedInputs=if($fault -in @('query','expired','phase-before','prepared-only','stop-before','claimed-expiry')){0}else{1}
+  $excluded=$fault -in @('star','star-prepare','mark')
+  if($excluded){
+   Check ([GingerMenuAccess]::Restores -eq 0 -and -not (Test-Path (Join-Path $ReceiptDirectory 'selection-intent.json'))) "Excluded source focused: $fault"
+   Check (-not (Test-Path (Join-Path $case 'BabyAI/ginger-matching-claims'))) "Excluded source reserved: $fault"
+  }
+  $expectedInputs=if($excluded -or $fault -in @('query','expired','phase-before','prepared-only','stop-before','claimed-expiry')){0}else{1}
   Check ([GingerMenuAccess]::Inputs -eq $expectedInputs) "Writer dispatch count $fault"
   Check ((Test-Path (Join-Path $ReceiptDirectory 'result.json')) -eq ($fault -in @('','phase-write','expiry-after-input','stop-after'))) "Writer verified receipt $fault"
   if($fault -eq 'stop-after'){Check ($stopSignal.WaitOne(0) -and [GingerMenuAccess]::PostReads -eq 1) 'Stop after dispatch interrupted first readback'}

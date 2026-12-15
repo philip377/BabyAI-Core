@@ -156,7 +156,7 @@ public sealed partial class MainWindow
                 RecordGingerTaskResult(pending.ChatId, taskRunId, taskStarted,
                     matchVerified ? GingerChatTaskState.Matched
                         : matchCancelled ? GingerChatTaskState.Cancelled : GingerChatTaskState.Failed,
-                    0, summary);
+                    0, summary, matchVerified ? 1 : 0);
                 var details = transcript.ToString();
                 var historyResult = summary + "\n\n" + details;
                 BestEffort("final card failed", () =>

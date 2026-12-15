@@ -187,6 +187,15 @@ foreach (var badCandidates in new[] { Array.Empty<string>(), new[] { "A", "A" },
     await Refused(() => { _ = new GingerChatMatchGate(snapshot with { Item = snapshot.Item with { Candidates = badCandidates } }, "chat-1", "A"); return Task.CompletedTask; },
         "Missing or duplicated proposed candidate accepted");
 await Refused(() => { _ = new GingerChatMatchGate(matched, "chat-1", "A"); return Task.CompletedTask; }, "Linked proposal accepted");
+foreach (var (title, candidate) in new[] { ("Example *", "A"), ("Example (марка)", "A"), ("Example", "A МАРКА") })
+{
+    var marked = snapshot with { Item = snapshot.Item with { Title = title, Candidates = [candidate] } };
+    await Refused(() =>
+    {
+        _ = new GingerChatMatchGate(marked, "chat-1", candidate);
+        return Task.CompletedTask;
+    }, "Excluded pair accepted by the confirmation gate");
+}
 var mutable = snapshot with { Item = snapshot.Item with { Candidates = ["A", "B"] } };
 var frozenGate = new GingerChatMatchGate(mutable, "chat-1", "A");
 mutable.Item.Candidates[1] = "C";

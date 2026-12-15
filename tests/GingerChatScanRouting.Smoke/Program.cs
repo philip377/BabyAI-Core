@@ -48,6 +48,8 @@ internal static class ScanRoutingTests
             Check(refused, "Production default storage bypassed the temp-only Environment boundary");
         }
         await ManualThenPairUsesSecondObservation();
+        await RepeatScanReportsCurrentReason();
+        await LongScanRetainsDeferredSummary();
         await ManualThenEndDoesNotShowPreviousCards();
         await MalformedAnswersCannotDeferOrAdvance();
         await EvidenceWriteFailureCannotDeferOrAdvance();
@@ -69,6 +71,8 @@ internal static class ScanRoutingTests
         await BatchRejectsUnexpectedCursor();
         await BatchStopsAfterVerifiedReceipt();
         await SupplierExclusionCountsAsVisited();
+        await ExclusionsSkipSearchAndComparison();
+        await MixedTenRowControlPass();
         await OrdinaryContinueRemainsPreview();
         await ExpiredCommandDoesNotFallThrough();
         await BatchFailureKeepsVerifiedFacts();
@@ -109,6 +113,59 @@ internal static class ScanRoutingTests
             "A skipped or failed row retained visible review/lesson/confirmation");
         Check(fixture.Window.ReviewShows.Count == 0 && fixture.Window.LessonShows.Count == 0 &&
             fixture.Window.ConfirmationOffers.Count == 0, "Skipped or failed row was offered as a final pair");
+    }
+
+    private static async Task RepeatScanReportsCurrentReason()
+    {
+        foreach (var nowEmpty in new[] { false, true })
+        {
+            using var fixture = new Fixture(count: 2);
+            var first = fixture.Scenario.Rows[0];
+            var second = fixture.Scenario.Rows[1];
+            var previous = nowEmpty
+                ? fixture.Store.AddManualReview(Item(first), "saved-chat", first.Directory)
+                : fixture.Store.Add(Item(first) with { Candidates = [] }, "saved-chat", first.Directory);
+            if (nowEmpty) ReplaceCandidates(fixture, 0);
+            else fixture.Bridge.Replies.Enqueue(() => Result(null));
+            fixture.Bridge.Replies.Enqueue(() => Result(second.Candidates[0]));
+
+            await fixture.Run();
+            var details = fixture.Window.Progress.Details;
+            var expected = nowEmpty ? GingerDeferredRows.NoCandidatesReason : GingerDeferredRows.ManualReviewReason;
+            Check(details.Contains(expected) && !details.Contains(previous.Reason),
+                "The run summary reported a previous reminder's reason instead of this scan's outcome");
+            Check(fixture.Store.Read().Single() == previous && fixture.Bridge.History.Single().Reply.Contains(expected),
+                "A repeat scan replaced the original reminder or recorded stale chat history");
+            Check(fixture.Scenario.NextPositions.SequenceEqual(new[] { 2 }) && fixture.Scenario.MatchCalls.Count == 0 &&
+                fixture.Window.Confirmation?.Observation == second, "Repeat deferral affected the next pair");
+            Released(fixture);
+        }
+    }
+
+    private static async Task LongScanRetainsDeferredSummary()
+    {
+        using var fixture = new Fixture(count: 10);
+        fixture.Scenario.MaximumNextReads = 9;
+        for (var index = 0; index < 10; index++)
+        {
+            var row = fixture.Scenario.Rows[index];
+            var data = JsonNode.Parse(row.Data.GetRawText())!;
+            data["source"]!["Title"] = row.Title + " " + new string('x', 485);
+            fixture.Scenario.Rows[index] = new GingerDesktopObservation(row.Directory, JsonSerializer.SerializeToElement(data));
+            fixture.Bridge.Replies.Enqueue(() => JsonSerializer.SerializeToElement(new {
+                understanding = "Synthetic comparison", candidate = (string?)null, explanation = new string('x', 3900)
+            }));
+        }
+        await fixture.Run();
+        var details = fixture.Window.Progress.Details;
+        Check(details.Length <= 20_000 && details.Contains("journal-ru.txt") &&
+            details.Contains("Отложенные позиции для разбора:") &&
+            details.Split(GingerDeferredRows.ManualReviewReason).Length == 11 &&
+            fixture.Scenario.Rows.All(row => details.Contains($"Строка {row.Position}: {row.Title}\n")),
+            "The chat lost the current deferred summary when shortening the step log");
+        Check(fixture.Store.Read().Count == 10 && fixture.Scenario.MatchCalls.Count == 0,
+            "Shortening the step log affected the saved rows");
+        Released(fixture);
     }
 
     private static async Task ManualThenPairUsesSecondObservation()
@@ -601,6 +658,9 @@ internal static class ScanRoutingTests
         Check(fixture.Window.Progress.Stages.Any(stage => stage.Stage == GingerChatStage.Skipping &&
             stage.Text.Contains("Количество кандидатов для этой строки не подтверждено. Synthetic query mismatch")),
             "The chat treated a stale query as a verified candidate count");
+        Check(fixture.Window.Progress.Details.Split("Отложенные позиции для разбора:").Last()
+            .Contains("Количество кандидатов для этой строки не подтверждено. Synthetic query mismatch"),
+            "The final report lost the unverified candidate count");
         Check(fixture.Scenario.NextPositions.SequenceEqual(new[]{2, 3}) && fixture.Scenario.FilterActions == 0 &&
             fixture.Bridge.Comparisons.Single().Source == last.Title && fixture.Scenario.MatchCalls.Count == 0,
             "Mismatch blocked progress or gave the stale panel authority");
@@ -910,6 +970,8 @@ internal static class ScanRoutingTests
             Check(fixture.Window.Progress.MatchStages.Count(stage => stage.Stage == GingerChatMatchStage.Verified) == limit &&
                 fixture.Window.Progress.Summary.Contains($"{limit}/{limit}", StringComparison.Ordinal) &&
                 fixture.Window.Outcomes.Single().State == GingerChatTaskState.Matched, "Success display did not use verified count");
+            Check(fixture.Window.LastStatus.Contains($"Сопоставлено и проверено в Ginger: {limit}."),
+                "The follow-up status dropped the verified batch count");
             Check(fixture.Bridge.History.Single().Message == command && fixture.Store.Read().Count == 0,
                 "Batch changed original command or deferred successful pairs");
             NoCards(fixture); Released(fixture);
@@ -1010,6 +1072,108 @@ internal static class ScanRoutingTests
         }
     }
 
+    private static async Task ExclusionsSkipSearchAndComparison()
+    {
+        foreach (var overflow in new[] { false, true })
+        {
+            using var fixture = new Fixture(4);
+            fixture.Scenario.UseSearchPlanner = true;
+            fixture.Window.EnableProductResearch();
+            var marks = new[] { " (марка)", " *", " МАРКА" };
+            for (var index = 0; index < marks.Length; index++)
+            {
+                var row = fixture.Scenario.Rows[index];
+                var data = JsonNode.Parse(row.Data.GetRawText())!;
+                data["source"]!["Title"] = row.Title + marks[index];
+                if (index == 0) data["candidates"] = new JsonArray();
+                var marked = new GingerDesktopObservation(row.Directory, JsonSerializer.SerializeToElement(data));
+                fixture.Scenario.Rows[index] = overflow ? CopyObservation(marked, row.Directory, 300) : marked;
+            }
+            Check(await fixture.Window.RouteAsync("Контрольный проход: сопоставь 3 позиции текущего прайса автоматически"),
+                "Marked range command did not route");
+            Check(fixture.Scenario.NextPositions.SequenceEqual(new[] { 2, 3 }) &&
+                fixture.Scenario.FilterActions == 0 && fixture.Bridge.SearchRequests.Count == 0 &&
+                fixture.Bridge.Comparisons.Count == 0 && fixture.Bridge.ResearchRequests.Count == 0 &&
+                fixture.Scenario.MatchCalls.Count == 0 && fixture.Store.Read().Count == 0,
+                "Excluded row reached search, comparison, research, deferral or write, or exceeded the range");
+            var summary = fixture.Window.Progress.Summary;
+            Check(summary.Contains("Просмотрено строк: 3 из 3") && summary.Contains("Пропущено по метке *: 1") &&
+                summary.Contains("Пропущено по метке МАРКА: 2"), "Missing separate exclusion counts: " + summary);
+            Check(fixture.Window.LastStatus.Contains("Контрольный диапазон пройден") &&
+                fixture.Window.LastStatus.Contains("Сопоставлено и проверено в Ginger: 0.") &&
+                !fixture.Window.LastStatus.Contains("конца прайса"), "The control range was reported as the whole price list");
+            NoCards(fixture);
+            Released(fixture);
+        }
+
+        foreach (var mark in new[] { "*", "МАРКА" })
+        {
+            using var fixture = new Fixture(1);
+            var row = fixture.Scenario.Rows[0];
+            var reminder = fixture.Store.AddManualReview(Item(row) with { Title = row.Title + " " + mark },
+                "saved-chat", row.Directory);
+            await fixture.Window.RunAsync(reminder);
+            Check(fixture.Scenario.Session is null && fixture.Scenario.StartReads == 0 &&
+                fixture.Window.Progress.Summary.Contains("пропущена по метке " + mark) &&
+                fixture.Window.Progress.Finished && !fixture.Window.Busy && !fixture.Window.Running &&
+                fixture.Store.Read().Single() == reminder && fixture.Window.Confirmation is null,
+                "A marked saved reminder opened a session or offered an action");
+        }
+
+        using var regular = new Fixture(1);
+        var source = regular.Scenario.Rows[0];
+        var normal = JsonNode.Parse(source.Data.GetRawText())!;
+        normal["source"]!["Title"] = "Synthetic L*eau Ярмарка";
+        regular.Scenario.Rows[0] = new(source.Directory, JsonSerializer.SerializeToElement(normal));
+        regular.Bridge.Replies.Enqueue(() => Result(source.Candidates[0]));
+        await regular.Run();
+        Check(regular.Window.Confirmation?.Candidate == source.Candidates[0],
+            "An embedded asterisk or word fragment excluded a regular source");
+        Released(regular);
+    }
+
+    private static async Task MixedTenRowControlPass()
+    {
+        using var fixture = new Fixture(11);
+        PrepareBatch(fixture);
+        fixture.Bridge.Replies.Clear();
+        fixture.Scenario.MaximumNextReads = 9;
+        var matches = new[] { 1, 4, 7, 10 };
+        foreach (var position in Enumerable.Range(1, 10))
+        {
+            if (matches.Contains(position))
+            {
+                fixture.Bridge.Replies.Enqueue(() => BatchFixture(position).GetProperty("result").Clone());
+                continue;
+            }
+            var row = fixture.Scenario.Rows[position - 1];
+            var data = JsonNode.Parse(row.Data.GetRawText())!;
+            switch (position)
+            {
+                case 2: data["source"]!["Title"] = row.Title + " *"; break;
+                case 3: data["candidates"] = new JsonArray(); break;
+                case 5: data["source"]!["Title"] = row.Title + " МАРКА"; break;
+                case 9: data["source"]!["LinkedProductText"] = "Already linked"; break;
+                default: fixture.Bridge.Replies.Enqueue(() => Result(null)); break;
+            }
+            fixture.Scenario.Rows[position - 1] = new(row.Directory, JsonSerializer.SerializeToElement(data));
+        }
+        Check(await fixture.Window.RouteAsync("Контрольный проход: сопоставь 10 позиций текущего прайса автоматически"),
+            "The ten-row command did not route");
+        var summary = fixture.Window.Progress.Summary;
+        Check(fixture.Scenario.NextPositions.SequenceEqual(Enumerable.Range(2, 9)) &&
+            fixture.Scenario.MatchCalls.Select(call => call.Position).SequenceEqual(matches) &&
+            fixture.Scenario.VerifiedCallbacks == 4 && fixture.Store.Read().Select(row => row.Position).Order()
+                .SequenceEqual(new[] { 3, 6, 8 }), "Unexpected bounded pass actions: " + summary);
+        Check(summary.Contains("Просмотрено строк: 10 из 10") && summary.Contains("Уже сопоставлено: 1") &&
+            summary.Contains("Отложено: 3") && summary.Contains("Пропущено по метке *: 1") &&
+            summary.Contains("Пропущено по метке МАРКА: 1") &&
+            fixture.Window.LastStatus.Contains("Сопоставлено и проверено в Ginger: 4.") &&
+            fixture.Window.LastStatus.Contains("Контрольный диапазон пройден"), "Inconsistent pass report: " + summary);
+        NoCards(fixture);
+        Released(fixture);
+    }
+
     private static async Task OrdinaryContinueRemainsPreview()
     {
         using var fixture = new Fixture(2);
@@ -1083,6 +1247,8 @@ internal static class ScanRoutingTests
                 "Failure erased a verified fact or counted an unverified receipt: " + failure);
             Check(fixture.Window.Outcomes.Single().State == GingerChatTaskState.Failed &&
                 fixture.Window.Notifications.Single() == GingerNotificationKind.Failed, "Writer failure claimed completed batch");
+            Check(fixture.Window.LastStatus.Contains($"Сопоставлено и проверено в Ginger: {expectedCount}."),
+                "The follow-up status lost a partial verified result or counted an attempt");
             NoCards(fixture); Released(fixture);
         }
     }

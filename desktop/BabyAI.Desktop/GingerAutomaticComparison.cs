@@ -9,9 +9,7 @@ namespace BabyAI.Desktop;
 internal static class GingerAutomaticComparison
 {
     private static readonly string[] Attributes = ["identity", "volume", "concentration", "tester", "variant"];
-    private static readonly Regex DeferredMark = new(@"\bмарка\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex FinalYear = new(@"\s+\(((?:19|20)[0-9]{2})\)\s*\z", RegexOptions.CultureInvariant);
-    internal static bool IsDeferredMark(string title) => DeferredMark.IsMatch(title);
     // Independent check of the packaging distinction made in ginger_packaging_veto.
     // Only a measured single bottle versus a kit with explicitly listed contents.
     private const RegexOptions Labels = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -102,7 +100,7 @@ internal static class GingerAutomaticComparison
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
         // Validate the entire report before applying this independent veto. Equal
         // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
-        return eligible && !GingerChatItem.HasSupplierExclusionMark(source) && !IsDeferredMark(source) && !IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
+        return eligible && GingerChatItem.SupplierExclusion(source) is null && !GingerChatItem.IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
             !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
     }
 
@@ -132,8 +130,8 @@ internal static class GingerAutomaticComparison
                 throw Invalid("Independent evidence was promoted into an unsupported comparison.");
             statuses[index] = status;
         }
-        var available = statuses.Where((_, index) => !IsDeferredMark(candidates[index])).ToArray();
-        var unique = !IsDeferredMark(source) && available.Count(status => status == "match") == 1 && !available.Contains("unknown");
+        var available = statuses.Where((_, index) => !GingerChatItem.IsDeferredMark(candidates[index])).ToArray();
+        var unique = !GingerChatItem.IsDeferredMark(source) && available.Count(status => status == "match") == 1 && !available.Contains("unknown");
         if (selected != unique || selected && statuses[System.Array.IndexOf(candidates, candidate)] != "match")
             throw Invalid("Selected candidate contradicts the complete comparison.");
         return unique;
@@ -190,7 +188,7 @@ internal static class GingerAutomaticComparison
             var volumes = Volume(volumeScope, source, candidates);
             var measuredSource = Property(Property(volumeScope, "source_measure"), "millilitres").ValueKind == JsonValueKind.String;
             for (var index = 0; index < candidates.Length; index++)
-                if (volumes[index] == "conflict" || IsDeferredMark(candidates[index]) ||
+                if (volumes[index] == "conflict" || GingerChatItem.IsDeferredMark(candidates[index]) ||
                     measuredSource && SingleToSet(source, candidates[index]))
                 {
                     if (index == selectedIdentityIndex) throw Invalid("Excluded candidate was selected.");

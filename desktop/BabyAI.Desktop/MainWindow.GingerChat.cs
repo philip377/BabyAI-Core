@@ -168,7 +168,8 @@ public sealed partial class MainWindow
         GingerProgressTurn? progress = null;
         var summary = "Подготовка остановлена. Подробности доступны ниже.";
         string? failureStatus = null;
-        var deferred = new List<GingerDeferredRow>();
+        var deferred = new List<string>();
+        string? deferredContext = null;
         GingerDesktopSession? session = null;
         GingerDesktopObservation? observation = null;
         string? proposedCandidate = null;
@@ -267,6 +268,14 @@ public sealed partial class MainWindow
                 throw new OperationCanceledException("Чат изменился после разбора задания.");
             if (string.IsNullOrWhiteSpace(chatId))
                 throw new InvalidDataException("Не удалось определить чат для сохранения отложенных строк.");
+            if (revisit is not null && GingerChatItem.SupplierExclusion(revisit.Title) is { } savedMark)
+            {
+                summary = $"Строка {revisit.Position} пропущена по метке {savedMark} в сохранённом названии. Снимок доступен в отложенных позициях.";
+                taskState = GingerChatTaskState.Skipped;
+                notificationKind = GingerNotificationKind.RunFinished;
+                Report(GingerChatStage.Completed, summary);
+                return;
+            }
             session = new GingerDesktopSession { FilterCandidateTarget = GingerChatPreparation.MaxCandidates };
             session.FilterProgress = text => Report(GingerChatStage.Filtering, text);
             var searchGeneration = Volatile.Read(ref _chatGeneration);
@@ -284,6 +293,10 @@ public sealed partial class MainWindow
                 supplier => new GingerLearning().ReadLanguageLessons(supplier), RequireSearchRun, chatId!, taskRunId);
             session.ChooseSearchWord = async (before, effects, token) =>
             {
+                // Overflow can request a word before the scan sees the row. Refuse
+                // the filter and let the usual fresh read verify the source first.
+                if (GingerChatItem.SupplierExclusion(before.Title) is { } mark)
+                    return new GingerSearchWordDecision(null, $"Поиск пропущен по метке {mark}.", RequireSearchRun);
                 Report(GingerChatStage.Filtering, "Проверяю допустимые слова поиска; при необходимости обращаюсь к Qwen…");
                 return await searchPlanner.ChooseAsync(before, effects, token);
             };
@@ -357,8 +370,7 @@ public sealed partial class MainWindow
                 token.ThrowIfCancellationRequested();
                 session.Record("Полный отчёт сравнения сохранён: " + reportPath);
                 proposedCandidate = result.GetProperty("candidate").GetString();
-                if (GingerAutomaticComparison.IsDeferredMark(item.Title) ||
-                    proposedCandidate is not null && GingerAutomaticComparison.IsDeferredMark(proposedCandidate))
+                if (proposedCandidate is not null && GingerChatItem.IsDeferredMark(proposedCandidate))
                 {
                     proposedCandidate = null;
                     return new("Позиция с пометкой МАРКА отложена по правилу пользователя.", null);
@@ -497,13 +509,21 @@ public sealed partial class MainWindow
                         if (observation?.Directory != before.ObservationDirectory)
                             throw new InvalidDataException("Строка изменилась до сохранения справки.");
                         await ResearchProduct(observation, token);
-                        var saved = await Task.Run(() => before.SearchReview is { } searchReview
+                        await Task.Run(() => before.SearchReview is { } searchReview
                             ? new GingerDeferredRows().AddSearchReview(before.Item, chatId!, searchReview.EvidenceDirectory,
                                 searchReview.Reason, searchReview.CandidateCount)
                             : before.Item.Candidates.Length == 0
                             ? new GingerDeferredRows().Add(before.Item, chatId!, before.ObservationDirectory)
                             : new GingerDeferredRows().AddManualReview(before.Item, chatId!, before.ObservationDirectory), token);
-                        deferred.Add(saved);
+                        // The inbox retains the first observation. Report this run's verified result instead.
+                        var item = before.Item;
+                        var reason = before.SearchReview is { } search
+                            ? GingerChatPreparation.DescribeSearchReview(search.CandidateCount, search.Reason)
+                            : item.Candidates.Length == 0
+                                ? GingerDeferredRows.NoCandidatesReason
+                                : GingerChatPreparation.DescribeSearchReview(item.Candidates.Length, GingerDeferredRows.ManualReviewReason);
+                        deferredContext ??= $"{item.Supplier} · документ {item.Document}";
+                        deferred.Add($"Строка {item.Position}: {item.Title}\n{reason}");
                         // A saved ambiguous answer belongs to the skipped row, never to the next one.
                         review?.Invalidate();
                         review = null;
@@ -516,7 +536,7 @@ public sealed partial class MainWindow
                     : scan.Proposal is null ? "В открытом прайсе больше нет следующих строк."
                     : $"{scan.Row.Item.Supplier} · документ {scan.Row.Item.Document} · строка {scan.Row.Item.Position}\n{scan.Row.Item.Title}\n{scan.Proposal}";
             }
-            if (observation is not null && chatId is not null)
+            if (observation is not null && chatId is not null && GingerChatItem.SupplierExclusion(observation.Title) is null)
             {
                 if (revisit is not null && proposedCandidate is null) await ResearchProduct(observation, cancellation.Token);
                 ShowBottleResearch(chatId, observation.Title);
@@ -537,7 +557,8 @@ public sealed partial class MainWindow
             session.Record(proposal);
             if (batchRequest is not null && scan is not null)
             {
-                taskState = scan.ReachedLimit ? GingerChatTaskState.Matched : GingerChatTaskState.End;
+                taskState = scan.ReachedRowLimit ? GingerChatTaskState.RangeComplete
+                    : scan.ReachedLimit ? GingerChatTaskState.Matched : GingerChatTaskState.End;
                 summary = batchRequest.LimitVisitedRows
                     ? $"Просмотрено строк: {scan.AlreadyLinkedCount + scan.DeferredCount + scan.MatchedCount + scan.ExcludedCount} из {batchRequest.Count}. " +
                       $"Сопоставлено и проверено: {scan.MatchedCount}. Уже сопоставлено: {scan.AlreadyLinkedCount}. Отложено: {scan.DeferredCount}. " +
@@ -566,8 +587,10 @@ public sealed partial class MainWindow
                     : $"Строка {observation?.Position}: нужна ручная проверка. Однозначная пара не подтверждена.";
                 if (deferred.Count > 0) summary += $" Отложено для разбора: {deferred.Count}.";
             }
-            if (scan is { ExcludedCount: > 0 })
-                summary += $" Пропущено по метке *: {scan.ExcludedCount}.";
+            if (scan is { StarCount: > 0 })
+                summary += $" Пропущено по метке *: {scan.StarCount}.";
+            if (scan is { MarkCount: > 0 })
+                summary += $" Пропущено по метке МАРКА: {scan.MarkCount}.";
         }
         catch (GingerSearchReviewRequiredException ex)
         {
@@ -634,11 +657,13 @@ public sealed partial class MainWindow
             {
                 if (!batchRequest.LimitVisitedRows)
                     summary += $" Учтено по проверенным результатам: {batchPermit?.VerifiedCount ?? 0}/{batchRequest.Count}.";
-                else if (taskState != GingerChatTaskState.End)
+                else if (taskState is not (GingerChatTaskState.End or GingerChatTaskState.RangeComplete))
                     summary += $" Сопоставлено и проверено: {batchPermit?.VerifiedCount ?? 0}.";
                 if (batchPermit is not null) transcript.AppendLine("Журнал автоматического прохода: " + Path.Combine(session!.DirectoryPath, "batch"));
             }
-            RecordGingerTaskResult(chatId, taskRunId, taskStarted, taskState, deferred.Count, summary);
+            var verified = batchPermit?.VerifiedCount;
+            if (batchRequest is null && taskState == GingerChatTaskState.End) verified = 0;
+            RecordGingerTaskResult(chatId, taskRunId, taskStarted, taskState, deferred.Count, summary, verified);
             try
             {
                 try
@@ -653,18 +678,13 @@ public sealed partial class MainWindow
                 catch (Exception ex) { StartupDiagnostics.Log("Ginger chat session cleanup failed", ex); }
                 if (deferred.Count > 0)
                 {
-                    transcript.AppendLine().AppendLine("Отложенные позиции для разбора:");
-                    foreach (var row in deferred)
-                        transcript.AppendLine($"{row.Supplier} · документ {row.Document} · строка {row.Position}: {row.Title}\n{row.Reason}");
-                    transcript.AppendLine("Список сохранён отдельно от истории чата. Открой «Отложенные позиции», чтобы вернуться к разбору.");
+                    // Keep the review list in the larger, leading portion of a shortened transcript.
+                    transcript.Insert(0, $"Отложенные позиции для разбора:\n{deferredContext}\n" +
+                        string.Join("\n", deferred) + "\nВ «Отложенных позициях» сохранён первый снимок каждой строки.\n\n");
                 }
-                var details = transcript.ToString();
-                if (details.Length > 20_000)
-                {
-                    // Full observations and per-step messages remain in the durable session journal.
-                    var length = char.IsHighSurrogate(details[19_999]) ? 19_999 : 20_000;
-                    details = details[..length] + $"\n\nПоказана первая часть подробностей. Полный журнал: {session?.DirectoryPath}\\journal-ru.txt. Отложенные строки доступны отдельным списком.";
-                }
+                if (transcript.Length > GingerProgressTranscript.MaxDetailsLength && session is not null)
+                    transcript.AppendLine().AppendLine("Полный журнал: " + Path.Combine(session.DirectoryPath, "journal-ru.txt"));
+                var details = GingerProgressTranscript.LimitDetails(transcript.ToString());
                 var savedTranscript = summary + "\n\n" + details;
                 try
                 {

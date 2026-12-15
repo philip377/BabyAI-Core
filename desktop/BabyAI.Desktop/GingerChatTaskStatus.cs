@@ -7,11 +7,14 @@ namespace BabyAI.Desktop;
 
 // Completed observations only. A persisted result is never evidence of a live
 // process, a current screen, or permission to repeat or confirm an action.
-internal enum GingerChatTaskState { Failed, Cancelled, TimedOut, Review, PairReady, Matched, End, AlreadyLinked, Rejected }
+internal enum GingerChatTaskState { Failed, Cancelled, TimedOut, Review, PairReady, Matched, End, AlreadyLinked, Rejected, RangeComplete, Skipped }
 
 internal sealed record GingerChatTaskResult(string ChatId, string RunId,
     DateTimeOffset StartedAt, DateTimeOffset FinishedAt, GingerChatTaskState State,
-    int DeferredCount, string Summary);
+    int DeferredCount, string Summary, int? VerifiedCount = null)
+{
+    internal bool IsLegacy { get; init; }
+}
 
 internal sealed class GingerChatTaskStatusStore
 {
@@ -19,8 +22,9 @@ internal sealed class GingerChatTaskStatusStore
     internal const int MaxRecordBytes = 32_768;
     internal const int MaxStoredChats = 1_000;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly string[] Fields = ["version", "chat_id", "run_id", "started_at",
+    private static readonly string[] LegacyFields = ["version", "chat_id", "run_id", "started_at",
         "finished_at", "state", "deferred_count", "summary"];
+    private static readonly string[] Fields = [.. LegacyFields, "verified_count"];
     private readonly string _root;
 
     internal GingerChatTaskStatusStore(string? root = null) => _root = Path.GetFullPath(root ?? Path.Combine(
@@ -58,16 +62,28 @@ internal sealed class GingerChatTaskStatusStore
             using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 2 });
             var value = document.RootElement;
             if (value.ValueKind != JsonValueKind.Object) throw Invalid("Нужен объект результата.");
+            if (!value.TryGetProperty("version", out var schema) || !schema.TryGetInt32(out var version) ||
+                version is not (1 or 2))
+                throw Invalid("Недопустимая версия результата.");
+            var expected = version == 1 ? LegacyFields : Fields;
             var names = value.EnumerateObject().Select(field => field.Name).ToArray();
-            if (names.Length != Fields.Length || names.Distinct(StringComparer.Ordinal).Count() != Fields.Length ||
-                Fields.Any(field => !names.Contains(field, StringComparer.Ordinal)))
+            if (names.Length != expected.Length || expected.Any(field => !names.Contains(field, StringComparer.Ordinal)))
                 throw Invalid("Неизвестные, повторённые или отсутствующие поля.");
-            if (!value.GetProperty("version").TryGetInt32(out var version) || version != 1 ||
-                !value.GetProperty("deferred_count").TryGetInt32(out var count))
-                throw Invalid("Недопустимая версия или количество.");
+            if (!value.GetProperty("deferred_count").TryGetInt32(out var count))
+                throw Invalid("Недопустимое количество отложенных позиций.");
+            int? verified = null;
+            if (version == 2 && value.GetProperty("verified_count").ValueKind != JsonValueKind.Null)
+            {
+                if (!value.GetProperty("verified_count").TryGetInt32(out var number))
+                    throw Invalid("Недопустимое количество проверенных сопоставлений.");
+                verified = number;
+            }
+            var state = ParseState(Text(value, "state"));
+            if (version == 1 && state is GingerChatTaskState.RangeComplete or GingerChatTaskState.Skipped)
+                throw Invalid("Неизвестное состояние старой записи.");
             var result = new GingerChatTaskResult(Text(value, "chat_id"), Text(value, "run_id"),
                 Timestamp(value, "started_at"), Timestamp(value, "finished_at"),
-                ParseState(Text(value, "state")), count, Text(value, "summary"));
+                state, count, Text(value, "summary"), verified) { IsLegacy = version == 1 };
             Validate(result);
             if (!string.Equals(result.ChatId, chatId, StringComparison.Ordinal))
                 throw Invalid("Результат относится к другому чату.");
@@ -83,12 +99,14 @@ internal sealed class GingerChatTaskStatusStore
     internal void Save(GingerChatTaskResult result)
     {
         Validate(result);
+        if (result.IsLegacy) throw Invalid("Нельзя перезаписать старый результат как новый проход.");
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            version = 1, chat_id = result.ChatId, run_id = result.RunId,
+            version = 2, chat_id = result.ChatId, run_id = result.RunId,
             started_at = result.StartedAt.ToString("O", CultureInfo.InvariantCulture),
             finished_at = result.FinishedAt.ToString("O", CultureInfo.InvariantCulture),
-            state = StateName(result.State), deferred_count = result.DeferredCount, summary = result.Summary
+            state = StateName(result.State), deferred_count = result.DeferredCount,
+            verified_count = result.VerifiedCount, summary = result.Summary
         });
         if (bytes.Length > MaxRecordBytes) throw Invalid("Результат слишком велик.");
         if (!EnsureDirectory()) Directory.CreateDirectory(_root);
@@ -143,6 +161,14 @@ internal sealed class GingerChatTaskStatusStore
             throw Invalid("Недопустимое время запуска.");
         if (!Enum.IsDefined(result.State) || result.DeferredCount is < 0 or > 1_000_000)
             throw Invalid("Недопустимое состояние или количество.");
+        if (result.VerifiedCount is < 0 or > 30 ||
+            result.State == GingerChatTaskState.Matched && result.VerifiedCount == 0 ||
+            !result.IsLegacy && result.VerifiedCount is null && result.State is (GingerChatTaskState.Matched or GingerChatTaskState.End) ||
+            result.State == GingerChatTaskState.RangeComplete && result.VerifiedCount is null ||
+            result.VerifiedCount is not null && result.State is not (GingerChatTaskState.Matched or
+                GingerChatTaskState.RangeComplete or GingerChatTaskState.End or GingerChatTaskState.Failed or
+                GingerChatTaskState.Cancelled or GingerChatTaskState.TimedOut))
+            throw Invalid("Количество проверенных сопоставлений не согласуется с результатом.");
         if (string.IsNullOrWhiteSpace(result.Summary) || result.Summary.Length > MaxSummaryLength ||
             result.Summary.Any(c => char.IsControl(c) && c is not '\r' and not '\n' and not '\t'))
             throw Invalid("Недопустимый итог запуска.");
@@ -209,6 +235,7 @@ internal sealed class GingerChatTaskStatusStore
         GingerChatTaskState.TimedOut => "timedout", GingerChatTaskState.Review => "review",
         GingerChatTaskState.PairReady => "pairready", GingerChatTaskState.Matched => "matched",
         GingerChatTaskState.End => "end", GingerChatTaskState.AlreadyLinked => "alreadylinked",
+        GingerChatTaskState.RangeComplete => "rangecomplete", GingerChatTaskState.Skipped => "skipped",
         GingerChatTaskState.Rejected => "rejected", _ => throw Invalid("Неизвестное состояние.")
     };
 
@@ -218,6 +245,7 @@ internal sealed class GingerChatTaskStatusStore
         "timedout" => GingerChatTaskState.TimedOut, "review" => GingerChatTaskState.Review,
         "pairready" => GingerChatTaskState.PairReady, "matched" => GingerChatTaskState.Matched,
         "end" => GingerChatTaskState.End, "alreadylinked" => GingerChatTaskState.AlreadyLinked,
+        "rangecomplete" => GingerChatTaskState.RangeComplete, "skipped" => GingerChatTaskState.Skipped,
         "rejected" => GingerChatTaskState.Rejected, _ => throw Invalid("Неизвестное состояние.")
     };
 
@@ -240,12 +268,18 @@ internal static class GingerChatTaskStatusFormatter
             GingerChatTaskState.TimedOut => "В последней попытке истекло время ожидания шага. Автоматического повтора нет.",
             GingerChatTaskState.Review => "Результат последней попытки требует ручной проверки.",
             GingerChatTaskState.PairReady => "В последней попытке была подготовлена пара. Это ещё не подтверждённое сопоставление. Для привязки нужна действующая карточка подтверждения.",
-            GingerChatTaskState.Matched => "В последней попытке подтверждено сопоставление одной пары.",
-            GingerChatTaskState.End => "Последний проход дошёл до конца прайса. Это не означает, что все позиции сопоставлены.",
+            GingerChatTaskState.Matched when result.VerifiedCount is null => "Сопоставление подтверждено. В старой записи нет точного количества пар.",
+            GingerChatTaskState.Matched => "Задание выполнено.",
+            GingerChatTaskState.RangeComplete => "Контрольный диапазон пройден.",
+            GingerChatTaskState.Skipped => "Строка пропущена по метке поставщика.",
+            GingerChatTaskState.End when result.VerifiedCount is not null => "Проход дошёл до конца прайса.",
+            GingerChatTaskState.End => "Последний проход завершён. Это не означает, что все позиции сопоставлены.",
             GingerChatTaskState.AlreadyLinked => "При последней проверке строка уже имела привязку. Новое сопоставление не выполнялось.",
             GingerChatTaskState.Rejected => "Предложенная пара была отклонена. Её сопоставление не выполнялось.",
             _ => throw new InvalidDataException("Неизвестный результат Ginger.")
         };
+        if (result.VerifiedCount is { } verified)
+            outcome += $" Сопоставлено и проверено в Ginger: {verified}.";
         var count = result.DeferredCount == 0 ? "Новых отложенных позиций в этом результате нет."
             : $"Зафиксировано отложенных позиций: {result.DeferredCount.ToString(CultureInfo.InvariantCulture)}.";
         // Summary is retained for diagnostics, never interpreted or echoed as

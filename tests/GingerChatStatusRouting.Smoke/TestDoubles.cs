@@ -129,7 +129,7 @@ namespace BabyAI.Desktop
             }
         }
         internal void RecordActualResult(GingerChatTaskResult result) => RecordGingerTaskResult(result.ChatId,
-            result.RunId, result.StartedAt, result.State, result.DeferredCount, result.Summary);
+            result.RunId, result.StartedAt, result.State, result.DeferredCount, result.Summary, result.VerifiedCount);
 
         // Calls the actual private production router. The fallback counter is an
         // upstream sentinel, not an implementation of the route under test.
