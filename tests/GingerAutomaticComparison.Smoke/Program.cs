@@ -618,8 +618,47 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
     }
     return result;
 }
+foreach (var spelling in new[] { "1.50ml", "0,50ml", ".50ml", "1.3.50ml" })
+{
+    var changedSource = Source.Replace("50ml", spelling);
+    var changedTarget = Candidate.Replace("50ml", spelling);
+    Invalid(() => Eligible(PackagingReport(false, changedSource, Candidate), changedSource),
+        "A quoted 50ml cannot be the fractional tail of " + spelling);
+    Invalid(() => Eligible(PackagingReport(false, Source, changedTarget), Source, [changedTarget, Alternative], changedTarget),
+        "A candidate quote must cover the entire original measure: " + spelling);
+}
+foreach (var spelling in new[] { "1.50ml", "0,50ml", "100ml", "2*50ml", "50ml + 5ml", "20-50ml", "50ml x2", "0ml", "" })
+{
+    var changedSource = Source.Replace("50ml", spelling);
+    var changedTarget = Candidate.Replace("50ml", spelling);
+    Check(!Eligible(PackagingReport(true, changedSource, Candidate), changedSource, [Candidate], Candidate, Lesson),
+        "A positive lesson cannot substitute a different or unclear source volume: " + spelling);
+    Check(!Eligible(PackagingReport(true, Source, changedTarget), Source, [changedTarget], changedTarget, Lesson),
+        "A positive lesson cannot substitute a different or unclear candidate volume: " + spelling);
+}
+foreach (var spelling in new[] { "2*50ml", "50ml + 5ml", "20-50ml", "50ml x2" })
+{
+    var changedSource = Source.Replace("50ml", spelling);
+    Check(!Eligible(PackagingReport(false, changedSource, Candidate), changedSource),
+        "A real 50ml quote cannot turn a composite into a single bottle: " + spelling);
+}
+foreach (var spelling in new[] { "0.05L", "0,05 л", "50,0 мл" })
+{
+    var measured = Source.Replace("50ml", spelling);
+    var report = PackagingReport(false, measured, Candidate);
+    report["volume_evidence"]!["source_measure"] = Measure("50", spelling);
+    Check(Eligible(report, measured), "Full recognition measure converts to millilitres: " + spelling);
+    Check(Eligible(PackagingReport(true, measured, Candidate), measured, [Candidate], Candidate, Lesson),
+        "The same independently verified lesson measure remains usable: " + spelling);
+}
 (string SourceSuffix, string CandidateSuffix, bool Veto)[] packagingCases =
 [
+    (" tube", "", true), ("", " (ПРОБИРКА)", true), (" VIAL", " (тестер)", true),
+    (" tube", " (пробирка)", false), (" ПРОБИРКА", " Vial", false),
+    (" tube?", " пробирка", true), (" tube", " без пробирки (vial)", true),
+    (" vial tube", " vial", true), (" tube", " (пробирка) или флакон", true),
+    (" microtube", "", false), ("", " пробирка2", false),
+    (" vintage tube", " пробирка", true), (" tube", " vial Travel Spray", true),
     (" Travel Spray", "", true), ("", " Travel Spray", true),
     ("", " kit 2 pcs (EDP50ml + 15ml shower gel)", true),
     (" TRAVEL  SPRAY", "", true), ("", " travel\tSpray", true),
@@ -645,6 +684,9 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
 ];
 foreach (var lessons in new[] { false, true })
 {
+    var named = "Acme Tube Bloom EDP 50ml";
+    Check(Eligible(PackagingReport(lessons, named, Candidate), named, lessons ? [Candidate] : Candidates,
+        Candidate, lessons ? Lesson : ""), "Tube in the fragrance name is not packaging evidence.");
     foreach (var (suffix, excluded) in new[] { (" *", true), ("\t* ", true), (" L*eau", false) })
     {
         var source = Source + suffix;

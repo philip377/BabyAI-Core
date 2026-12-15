@@ -224,19 +224,8 @@ public sealed class GingerLearning
     private const string Volume = @"\b\d+(?:[.,]\d+)?\s+ml\b";
     private const string Concentration = @"\b(?:edp|edt|edc|extrait)\b";
 
-    // Check the original spelling, before token cleanup can turn .5ml into
-    // 5ml or move EDP inside a range or multiplier such as 2*2ml.
-    private static bool HasSingleVolume(string title)
-    {
-        var text = title.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
-        var measure = Regex.Match(text, @"(?<![\w.,])\d{1,8}(?:[.,]\d{1,6})?\s*(?:ml|мл)\b");
-        if (!measure.Success || !Regex.IsMatch(measure.Value, "[1-9]") ||
-            Regex.Matches(text, @"\d\s*(?:ml|мл|l|л|oz|g|гр|г)\b").Count != 1 ||
-            Regex.IsMatch(text, @"\b(?:набор|комплект|set|kit|multipack|duo|trio)\b|\b\d+\s*(?:шт|pcs?|флакон\w*|bottles?|[- ]?packs?)\b"))
-            return false;
-        return !Regex.IsMatch(text[..measure.Index], @"(?:[×*/+−\-–—~≈±]|\d[.,]|(?<!\p{L})[xх]|\b(?:около|примерно|до|от|about|approx\.?)|\b\d+\s+)\s*\(?\s*$")
-            && !Regex.IsMatch(text[(measure.Index + measure.Length)..], @"^\s*\(?\s*(?:[xх×*/+−\-–—±]\s*\d|(?:примерно|approx\.?)(?!\w))");
-    }
+    private static bool HasSingleVolume(string title) =>
+        GingerBottleMeasure.Read(title.Normalize(System.Text.NormalizationForm.FormKC), allowLitres: false) is not null;
 
     private static bool HasExplicitVialLabel(string title)
     {

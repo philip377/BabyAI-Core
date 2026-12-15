@@ -22,6 +22,7 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatAnswerReview.cs" Link="GingerChatAnswerReview.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatLessonReview.cs" Link="GingerChatLessonReview.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerLearning.cs" Link="GingerLearning.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBottleMeasure.cs" Link="GingerBottleMeasure.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatIntent.cs" Link="GingerChatIntent.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerTaskNotification.cs" Link="GingerTaskNotification.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBottleResearch.cs" Link="GingerBottleResearch.cs" />

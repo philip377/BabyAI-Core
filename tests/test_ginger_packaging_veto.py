@@ -1,6 +1,8 @@
 import pytest
 
-from babyai.ginger_packaging_veto import has_single_to_set_conflict, has_unilateral_packaging_marker
+from babyai.ginger_packaging_veto import (
+    explain_unilateral_packaging, has_single_to_set_conflict, has_unilateral_packaging_marker,
+)
 
 
 SOURCE = "Mont Blanc Explorer 30ml EDP"
@@ -56,6 +58,7 @@ def test_uncertain_or_unlabelled_alternative_is_kept(candidate):
         "Travel Spray", "TRAVEL SPRAY", "travel  spray", "Travel\tSpray",
         "travel\nSpray", "Travel\u00a0Spray", "(Travel-Spray)", "Travel—Spray",
         "Travel / Spray", "vintage", "VINTAGE", "(vintage)", "винтаж", "ВИНТАЖ",
+        "tube", "(ПРОБИРКА)", "Vial",
     ],
 )
 def test_explicit_one_sided_packaging_withholds_approval_in_both_directions(label):
@@ -70,6 +73,7 @@ def test_explicit_one_sided_packaging_withholds_approval_in_both_directions(labe
         ("Travel-Spray", "travel / spray"), ("vintage", "ВИНТАЖ"),
         ("винтаж", "VINTAGE"), ("(Vintage)", "vintage"),
         ("Vintage Travel Spray", "TRAVEL-SPRAY ВИНТАЖ"),
+        ("tube", "(ПРОБИРКА)"), ("VIAL", "tube"), ("пробирка", "vial"),
     ],
 )
 def test_same_or_absent_categories_add_no_veto(source_label, candidate_label):
@@ -83,6 +87,7 @@ def test_same_or_absent_categories_add_no_veto(source_label, candidate_label):
         "супервинтаж", "aвинтаж", "Travel Sprayer", "Pretravel Spray",
         "Travel Spray2", "Travel Spray_name", "TravelSpray", "Travel new Spray",
         "Travel", "Spray", "travel_size", "vintagé",
+        "microtube", "пробирка2", "Vialette",
     ],
 )
 def test_substrings_and_other_descriptions_are_not_new_marker_rules(near_label):
@@ -94,6 +99,20 @@ def test_each_category_is_checked_independently():
     assert has_unilateral_packaging_marker(SOURCE + " vintage", CANDIDATE + " Travel Spray")
     assert has_unilateral_packaging_marker(SOURCE + " vintage Travel Spray", CANDIDATE + " винтаж")
     assert has_unilateral_packaging_marker(SOURCE + " Travel Spray", CANDIDATE + " Vintage Travel Spray")
+    assert has_unilateral_packaging_marker(SOURCE + " tube", CANDIDATE + " пробирка vintage")
+
+
+@pytest.mark.parametrize("suffix", ["tube?", "без пробирки (vial)", "tube vial", "пробирка или флакон"])
+def test_uncertain_vial_does_not_confirm_a_counterpart(suffix):
+    assert has_unilateral_packaging_marker(SOURCE + ' tube', CANDIDATE + ' ' + suffix)
+    assert has_unilateral_packaging_marker(SOURCE + ' ' + suffix, CANDIDATE + ' пробирка')
+
+
+def test_vial_after_volume_keeps_literal_label_and_side():
+    assert not has_unilateral_packaging_marker("Acme Tube Bloom 2ml EDP", "Acme Bloom EDP 2ml")
+    note = explain_unilateral_packaging("Acme Bloom 1,5 мл EDP", "Acme Bloom EDP 1.5ml (VIAL)")
+    assert "«VIAL» встречается только в названии кандидата" in note
+    assert "пробирк" in note and "тестер" not in note
 
 
 def test_empty_text_does_not_supply_missing_marker_evidence():

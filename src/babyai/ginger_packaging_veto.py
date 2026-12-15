@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from .ginger_volume_evidence import _read as read_single_bottle_measure
+from .ginger_volume_evidence import _MEASURE, _read as read_single_bottle_measure
 
 
 _MARKERS = (
@@ -38,6 +38,26 @@ _CARE_PRODUCT = re.compile(r'(?<![а-яёa-z])(?:гель|крем|бальза�
 _UNCERTAIN = re.compile(r'(?<!\w)(?:без|не|нет|not|non|no|without|or|или|либо|вместо|instead|'
                         r'возможно|maybe|около|примерно|approx|about)(?!\w)|[?/~≈±]', re.I)
 _EXTRA_CONTENTS = re.compile(r'[+×*]|(?<!\w)(?:with|с|плюс|лосьон|крем|гель|шампунь|lotion|cream|gel|shampoo)(?!\w)', re.I)
+_VIAL = re.compile(r'(?<!\w)(?:tube|vial|пробирка)(?!\w)', re.I)
+
+
+def _vial_note(source: str, candidate: str) -> str:
+    # A word in the fragrance name before the measure is not packaging.
+    # Never use the label to infer a tester or to resolve a model abstention.
+    labels = []
+    for title, side in ((source, 'поставщика'), (candidate, 'кандидата')):
+        measure = _MEASURE.search(title)
+        suffix = title[measure.end():] if measure else ''
+        matches = list(_VIAL.finditer(suffix))
+        if not matches:
+            continue
+        if len(matches) != 1 or _UNCERTAIN.search(suffix) or '+' in suffix:
+            return f'В названии {side} неоднозначно указана пробирка. Уточни форму выпуска.'
+        labels.append((matches[0].group(), side))
+    if len(labels) != 1:
+        return ''
+    label, side = labels[0]
+    return f'Пометка «{label}» встречается только в названии {side}. Уточни, оба ли товара в пробирках.'
 
 
 def _itemized_set(candidate: str) -> bool:
@@ -84,8 +104,8 @@ def _unilateral_markers(source: str, candidate: str):
 
 
 def has_unilateral_packaging_marker(source: str, candidate: str) -> bool:
-    """A marker on one side can withhold approval; it never confirms a match."""
-    return any(_unilateral_markers(source, candidate))
+    """Withhold approval for a missing counterpart or an unclear vial label."""
+    return any(_unilateral_markers(source, candidate)) or bool(_vial_note(source, candidate))
 
 
 def explain_unilateral_packaging(source: str, candidate: str) -> str:
@@ -93,4 +113,6 @@ def explain_unilateral_packaging(source: str, candidate: str) -> str:
     for label, in_source, clarification in _unilateral_markers(source, candidate):
         side = "в названии поставщика" if in_source else "в названии кандидата"
         notes.append(f"Пометка «{label}» встречается только {side}. {clarification}")
+    if note := _vial_note(source, candidate):
+        notes.append(note)
     return " ".join(notes)

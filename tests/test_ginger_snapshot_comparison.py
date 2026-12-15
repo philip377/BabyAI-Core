@@ -28,6 +28,26 @@ class Model:
                                reason='Сравнение полного названия.'))
 
 
+def test_snapshot_keeps_vial_packaging_separate_from_tester_status(monkeypatch):
+    def ordinary(provider, source, title, *, lesson, source_extractions):
+        fields = dict(concentration=dict(value='edp', evidence='EDP'), tester=dict(value='regular', evidence=None))
+        source_extractions.append(fields)
+        return dict(source=fields, candidate=dict(fields), attributes=dict(tester='match', concentration='match'),
+                    can_match=False)
+
+    monkeypatch.setattr(snapshot, 'review_markings', ordinary)
+    request = dict(request_id='1' * 32, supplier='Synthetic', source=SOURCE + ' tube', lesson='',
+                   candidates=[REGULAR, REGULAR + ' (ПРОБИРКА)', REGULAR + ' vial?'])
+    result = snapshot.review_snapshot(Model, request)
+    missing, paired, unclear = result['candidates']
+    assert missing['physical']['variant'] == unclear['physical']['variant'] == 'unknown'
+    assert '«tube» встречается только в названии поставщика' in missing['marking_note']
+    assert 'кандидата' in unclear['marking_note']
+    assert paired['physical']['variant'] == 'match'
+    assert all(row['physical']['tester'] == 'match' for row in result['candidates'])
+    assert 'candidate' not in result and result['can_match'] is False
+
+
 def test_snapshot_explains_the_observed_side_without_choosing_a_candidate(monkeypatch):
     def missing_markings(*args, **kwargs):
         raise ValueError('Недостаточно данных.')

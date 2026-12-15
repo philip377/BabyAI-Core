@@ -606,7 +606,7 @@ def test_travel_spray_difference_is_not_resolved_by_typography_lesson():
     assert result['lesson_evidence']['attributes']['variant'] == 'unknown'
 
 
-@pytest.mark.parametrize('marker', ['Travel Spray', 'TRAVEL\tSPRAY', 'vintage', 'винтаж'])
+@pytest.mark.parametrize('marker', ['Travel Spray', 'TRAVEL\tSPRAY', 'vintage', 'винтаж', 'tube', 'vial', 'ПРОБИРКА'])
 def test_explicit_packaging_withdraws_five_positive_model_checks(marker):
     request = REQUEST | {'source': REQUEST['source'] + ' ' + marker}
     provider = ScriptedProvider(request)
@@ -614,9 +614,11 @@ def test_explicit_packaging_withdraws_five_positive_model_checks(marker):
     assert result['candidate'] is None
     assert result['lesson_evidence']['attributes']['variant'] == 'unknown'
     assert 'marking-lessons' not in provider.calls
+    if marker in ('tube', 'vial', 'ПРОБИРКА'):
+        assert f'Пометка «{marker}» встречается только в названии поставщика.' in result['explanation']
 
 
-@pytest.mark.parametrize('marker', ['Travel Spray', 'vintage', 'винтаж'])
+@pytest.mark.parametrize('marker', ['Travel Spray', 'vintage', 'винтаж', 'tube', 'vial', 'ПРОБИРКА'])
 def test_recognition_also_withdraws_packaging_match_without_lessons(marker):
     request = REQUEST | {'source': REQUEST['source'] + ' ' + marker}
     class RecognitionProvider(ScriptedProvider):

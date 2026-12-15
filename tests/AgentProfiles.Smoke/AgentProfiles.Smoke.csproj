@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="../../desktop/BabyAI.Desktop/AgentProfiles.cs" Link="AgentProfiles.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerLearning.cs" Link="GingerLearning.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBottleMeasure.cs" Link="GingerBottleMeasure.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerClaims.cs" Link="GingerClaims.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatFlow.cs" Link="GingerChatFlow.cs" />
   </ItemGroup>

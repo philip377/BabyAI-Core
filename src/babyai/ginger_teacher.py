@@ -3,6 +3,7 @@ import json
 import re
 from .ginger_identity_evidence import review_identity
 from .ginger_volume_evidence import review_volume
+from .ginger_variant_evidence import VIAL_INSTRUCTION
 from .ginger_packaging_veto import explain_unilateral_packaging, has_single_to_set_conflict, has_unilateral_packaging_marker
 from .ginger_lesson_evidence import review_lesson_candidate, review_lesson_candidates
 
@@ -25,6 +26,7 @@ def _recognize(provider, supplier, source, candidates):
             "identity — бренд и название аромата; volume — объём; concentration — "
             "концентрация (парфюмерная вода = EDP, туалетная вода = EDT); "
             "tester — тестер; variant — явно указанные пол, vintage, комплектация, версия. "
+            f"{VIAL_INSTRUCTION}"
             "Отсутствие tester у обоих означает match; тестер только у одного — conflict. "
             "Если дополнительные признаки variant не указаны у обоих, это match. "
             "Не придумывай отсутствующие версии и различия. Если существенный признак "

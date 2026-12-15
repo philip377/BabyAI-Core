@@ -67,6 +67,17 @@ internal static class GingerAutomaticComparison
         new(@"(?<!\w)travel[\s/\-‐‑‒–—]+spray(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant),
         new(@"(?<!\w)(?:vintage|винтаж)(?!\w)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)
     ];
+    private static readonly Regex VialWord = new(@"(?<!\w)(?:tube|vial|пробирка)(?!\w)", Labels);
+
+    // As in ginger_packaging_veto, read only the suffix after the first
+    // measure. An unclear label on either side cannot support a selection.
+    private static bool? VialLabel(string suffix)
+    {
+        var count = VialWord.Matches(suffix).Count;
+        if (count == 0) return false;
+        if (count != 1 || UncertainPackaging.IsMatch(suffix) || suffix.Contains('+')) return null;
+        return true;
+    }
 
     internal static bool IsEligible(JsonElement result, string source, string[] candidates, string candidate, string lesson = "")
     {
@@ -100,8 +111,13 @@ internal static class GingerAutomaticComparison
             : Recognition(result, source, candidates, candidate, selected.ValueKind != JsonValueKind.Null);
         // Validate the entire report before applying this independent veto. Equal
         // labels grant nothing; a pair cannot prove a catalog-wide vintage fallback.
+        // A single-candidate lesson can legitimately omit volume_scope_evidence.
+        // Re-read both titles even when every reported attribute is positive.
         return eligible && GingerChatItem.SupplierExclusion(source) is null && !GingerChatItem.IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
-            !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate));
+            GingerBottleMeasure.Read(source) is { } left && GingerBottleMeasure.Read(candidate) is { } right &&
+            left.Millilitres == right.Millilitres &&
+            !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate)) &&
+            VialLabel(source[left.End..]) is bool vial && VialLabel(candidate[right.End..]) == vial;
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
@@ -356,15 +372,11 @@ internal static class GingerAutomaticComparison
             !decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var amount) || amount <= 0)
             throw Invalid("Invalid explicit volume.");
         var fragment = Text(spans[0], 500);
-        Span(title, fragment);
-        var parsed = Regex.Match(fragment, @"^(?<amount>\d{1,8}(?:[.,]\d{1,6})?)\s*(?<unit>ml|мл|l|л)$",
-            RegexOptions.CultureInvariant | RegexOptions.IgnoreCase);
-        if (!parsed.Success || !decimal.TryParse(parsed.Groups["amount"].Value.Replace(',', '.'),
-                NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var original))
-            throw Invalid("Volume fragment is not an explicit measure.");
-        if (parsed.Groups["unit"].Value.Equals("l", StringComparison.OrdinalIgnoreCase) ||
-            parsed.Groups["unit"].Value.Equals("л", StringComparison.OrdinalIgnoreCase)) original *= 1000;
-        if (amount != original) throw Invalid("Volume value contradicts its literal fragment.");
+        var quote = Span(title, fragment);
+        var parsed = GingerBottleMeasure.Label.Match(title, quote.Index);
+        if (!parsed.Success || parsed.Index != quote.Index || parsed.Value != fragment ||
+            GingerBottleMeasure.Amount(parsed) != amount)
+            throw Invalid("Volume evidence must cover one complete measure in the original title.");
         return amount;
     }
 
