@@ -162,6 +162,41 @@ var vial = "Acme Bloom пв 2 мл (ПРОБИРКА)";
 var vialTester = vial + " (тестер)";
 var ordinaryBloom = "Acme Bloom EDP 50ml";
 var testerBloom = ordinaryBloom + " tester";
+var printedTesters = new GingerLearning(Path.Combine(root, "printed-testers"));
+printedTesters.Teach(new("demo", "Approved Bloom", testerBloom, "Original choice", true, DateTimeOffset.UtcNow));
+foreach (var spelling in new[] { "TECTEP", "ТЕCТEР", "тестер" })
+{
+    var equivalent = ordinaryBloom + " (" + spelling + ")";
+    Check(learning.AutomaticCandidate("demo", equivalent, [ordinaryBloom, testerBloom]) == testerBloom
+        && learning.AutomaticCandidate("demo", testerBloom, [equivalent, ordinaryBloom]) == equivalent,
+        "printed tester alias keeps the original title on either side: " + spelling);
+    Check(learning.AutomaticCandidate("demo", testerBloom, [testerBloom, equivalent]) is null
+        && learning.AutomaticCandidate("demo", equivalent, [equivalent, testerBloom]) is null,
+        "two positive tester spellings cannot establish uniqueness: " + spelling);
+    Check(printedTesters.AutomaticCandidate("demo", "Approved Bloom", [equivalent, testerBloom]) is null
+        && printedTesters.AutomaticCandidate("demo", "Approved Bloom", [equivalent]) is null
+        && printedTesters.AutomaticCandidate("demo", "Approved Bloom", [ordinaryBloom, testerBloom]) == testerBloom,
+        "a learned pair cannot choose between tester aliases or silently change its target: " + spelling);
+    Check(learning.AutomaticCandidate("demo", ordinaryBloom, [testerBloom, equivalent, ordinaryBloom]) == ordinaryBloom,
+        "duplicates of a different presentation do not veto the ordinary bottle: " + spelling);
+}
+Check(learning.AutomaticCandidate("demo", tube + " TECTEP", [vial, vialTester]) == vialTester,
+    "printed tester spelling also works on a vial");
+Check(learning.AutomaticCandidate("demo", testerBloom, [testerBloom, "Acme Bloom TECTEP 50,00 мл пв"]) is null
+    && learning.AutomaticCandidate("demo", testerBloom, [testerBloom, "Acme Bloom TECTEP 100 мл пв"]) == testerBloom
+    && learning.AutomaticCandidate("demo", testerBloom, [testerBloom, "Acme Bloom NIGHT EDP 50ml TECTEP"]) == testerBloom,
+    "tester position alone does not distinguish products, unlike a different dose or fragrance");
+printedTesters.Teach(new("demo", "EDP 50ml", ordinaryBloom, "Old fragment", true, DateTimeOffset.UtcNow));
+printedTesters.Teach(new("demo", "Original source", "EDP 50ml", "Old fragment", true, DateTimeOffset.UtcNow));
+Check(printedTesters.AutomaticCandidate("demo", "EDP 50ml", [ordinaryBloom]) is null
+    && printedTesters.AutomaticCandidate("demo", "Original source", ["EDP 50ml"]) is null,
+    "an old approval cannot reuse a title consisting only of bottle attributes");
+Check(learning.AutomaticCandidate("demo", ordinaryBloom + " XTECTEP", [testerBloom]) is null
+    && learning.AutomaticCandidate("demo", ordinaryBloom + " TECTEPbrand", [testerBloom]) is null,
+    "tester alias normalization respects word boundaries");
+foreach (var fragment in new[] { "EDP 50ml", "EDP 50ml tester", "тестер пв 50 мл", "TECTEP EDP 50ml", "EDP 50ml (жен)" })
+    Check(learning.AutomaticCandidate("demo", fragment, [fragment]) is null,
+        "attributes alone do not identify a product: " + fragment);
 foreach (var spelling in new[] { " (тестер?)", " tester ?", " (TECTEP) ?", " НЕ тестер", " (not a tester)", " tester tester", " (тестер？)" })
 {
     var questioned = ordinaryBloom + spelling;

@@ -1,6 +1,6 @@
 ﻿using System.Text.Json;
-using System.Globalization;
 using System.Text.RegularExpressions;
+using static BabyAI.Desktop.GingerTitleKey;
 namespace BabyAI.Desktop;
 
 public sealed record GingerLearnedPair(string Supplier, string Source, string Candidate, string Reason,
@@ -187,7 +187,9 @@ public sealed class GingerLearning
                 return new(null, "Сохранённый кандидат с пометкой МАРКА исключён из сопоставления.");
             var count = list.Count(c => c == latest.Candidate);
             if (count != 1) return new(null, count == 0 ? "Обученный кандидат отсутствует в текущем списке." : "Обученный кандидат повторяется в текущем списке.");
-            if (UnclearTesterReason(latest.Candidate, list) is { } learnedReason)
+            if (AttributesOnly(Canonical(source)) || AttributesOnly(Canonical(latest.Candidate)))
+                return new(null, "В сохранённой паре есть строка без названия товара. Проверь пару вручную.");
+            if (TesterVeto(latest.Candidate, list) is { } learnedReason)
                 return new(null, learnedReason);
             return new(new(latest.Candidate, "learned_pair", "Подтверждённая точная пара этого поставщика. Объяснение пользователя: " + latest.Reason), "Применена обученная пара.");
         }
@@ -205,6 +207,8 @@ public sealed class GingerLearning
         }
         if (!HasSingleVolume(source) || !Regex.IsMatch(key, Concentration))
             return new(null, "В исходном названии не удалось подтвердить объём и концентрацию.");
+        if (AttributesOnly(key))
+            return new(null, "Указаны только характеристики товара. Проверь полное название аромата.");
         var vial = Regex.IsMatch(key, Volume + @".*" + VialWord);
         if (vial && !HasExplicitVialLabel(source))
             return new(null, "Не удалось подтвердить, что обозначение у поставщика относится к упаковке «пробирка».");
@@ -218,7 +222,7 @@ public sealed class GingerLearning
             string.Join("; ", list.Select(c => "«" + Canonical(c) + "»")) + ". Оставшиеся различия обозначений и порядка слов требуют проверки.");
         if (equal.Length > 1) return new(null, "В списке несколько кандидатов с одинаковыми признаками.");
         if (GingerChatItem.IsDeferredMark(equal[0])) return new(null, "Кандидат с пометкой МАРКА исключён из сопоставления.");
-        if (UnclearTesterReason(equal[0], list) is { } reason)
+        if (TesterVeto(equal[0], list) is { } reason)
             return new(null, reason);
         if (!HasSingleVolume(equal[0]))
             return new(null, "У кандидата не удалось подтвердить один точный объём.");
@@ -228,28 +232,6 @@ public sealed class GingerLearning
             conditionApplied ? "Включённое правило этого поставщика: немного подмят → тестер. Остальные признаки совпали; кандидат единственный."
                 : vial ? "У обоих товаров указана пробирка (tube, vial или «пробирка»). Метку тестера проверил отдельно. Остальные признаки совпали, кандидат один."
                 : "Все признаки названия совпали с учётом обозначений и соседнего порядка концентрации/объёма и написания линейки Moschino Cheap And Chic; кандидат единственный."), "Найдено единственное строгое совпадение.");
-    }
-    private const string VialWord = @"\b(?:tube|vial|пробирка)\b";
-    private const string Volume = @"\b\d+(?:[.,]\d+)?\s+ml\b";
-    private const string Concentration = @"\b(?:edp|edt|edc|extrait)\b";
-
-    private static string? UnclearTesterReason(string selected, string[] candidates)
-    {
-        if (GingerTesterLabel.Read(selected) is null)
-            return "У выбранного кандидата неоднозначная метка тестера. Проверь форму выпуска.";
-        // Never discard a possible duplicate just because one title says
-        // 'tester?'. This comparison can only withhold an existing proposal.
-        static string RivalKey(string title) =>
-            Regex.Replace(Canonical(GingerTesterLabel.WithoutLabelForVeto(title)), VialWord, "пробирка");
-        string? selectedKey = null;
-        foreach (var other in candidates)
-        {
-            if (other == selected || GingerChatItem.IsDeferredMark(other) || GingerTesterLabel.Read(other) is not null)
-                continue;
-            if (RivalKey(other) == (selectedKey ??= RivalKey(selected)))
-                return "У одноимённого кандидата неоднозначная метка тестера. Нужна проверка пары.";
-        }
-        return null;
     }
 
     private static bool HasSingleVolume(string title) =>
@@ -268,32 +250,5 @@ public sealed class GingerLearning
             VialWord + @"\s*\))(?:\s+(?:tester|\(\s*tester\s*\)))?\s*$");
         // Packaging and attributes alone cannot identify a fragrance.
         return suffix.Success && Regex.IsMatch(text[..suffix.Index], @"\b(?!tester\b)\p{L}{2,}");
-    }
-
-    private static string NormalizeAttributes(string title)
-    {
-        var text = title.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
-        // Normalize only the validated dose, before punctuation is lost. Count
-        // 1,50 ml and 1.5 ml as the same amount even when one is a literal hit.
-        if (GingerBottleMeasure.Read(text, allowLitres: false) is { } dose)
-            text = GingerBottleMeasure.Label.Replace(text,
-                dose.Millilitres.ToString("0.############################", CultureInfo.InvariantCulture) + " ml", 1);
-        // A spelling alias scoped to the exact brand, not general word joining.
-        text = Regex.Replace(text, @"\bmoschino\s+cheapandchic\b", "moschino cheap and chic");
-        text = Regex.Replace(text, @"\bтестер\b", "tester");
-        text = Regex.Replace(text, @"\bтв\b", "edt");
-        text = Regex.Replace(text, @"\bпв\b", "edp");
-        text = Regex.Replace(text, @"(\d)\s*(?:ml|мл)\b", "$1 ml");
-        // Reorder only a single adjacent volume/concentration pair. Do not sort
-        // name tokens or move attributes across words, punctuation or set components.
-        if (Regex.Matches(text, Volume).Count == 1 && Regex.Matches(text, Concentration).Count == 1)
-            text = Regex.Replace(text, @"\b(\d+(?:[.,]\d+)?\s+ml)\s+(edp|edt|edc|extrait)\b", "$2 $1");
-        return text;
-    }
-    private static string Canonical(string title)
-    {
-        var text = NormalizeAttributes(title);
-        // Keep every lexical token: vintage, lux, gender, concentration and flankers are not noise.
-        return string.Join(" ", Regex.Matches(text, @"[\p{L}\p{N}]+(?:[.,]\d+)?").Select(m => m.Value));
     }
 }

@@ -91,6 +91,8 @@ def literal_tester_warning(source, candidate, verdict):
             marked.append(side)
     if len(marked) == 1 and verdict != 'conflict':
         return f'Метка тестера есть только в названии {marked[0]}. Совпадение по тестеру не подтверждено.'
+    if len(marked) == 2 and verdict == 'conflict':
+        return 'Метка тестера есть в обоих названиях. Различие по этому признаку не подтверждено.'
     return ''
 
 

@@ -124,9 +124,12 @@ internal static class GingerAutomaticComparison
         return eligible && GingerChatItem.SupplierExclusion(source) is null && !GingerChatItem.IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
             GingerBottleMeasure.Read(source) is { } left && GingerBottleMeasure.Read(candidate) is { } right &&
             left.Millilitres == right.Millilitres &&
+            !GingerTitleKey.AttributesOnly(GingerTitleKey.Canonical(source)) &&
+            !GingerTitleKey.AttributesOnly(GingerTitleKey.Canonical(candidate)) &&
             !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate)) &&
             VialLabel(source[left.End..]) is bool vial && VialLabel(candidate[right.End..]) == vial &&
-            TesterSupported(source, candidate, withLessons ? Property(Property(result, "lesson_evidence"), "marking_evidence") : null);
+            TesterSupported(source, candidate, withLessons ? Property(Property(result, "lesson_evidence"), "marking_evidence") : null) &&
+            GingerTitleKey.TesterVeto(candidate, candidates) is null;
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
@@ -154,10 +157,12 @@ internal static class GingerAutomaticComparison
                 volumes[index] == "conflict" && attributes["volume"] != "conflict" ||
                 volumes[index] == "unknown" && attributes["volume"] != "unknown")
                 throw Invalid("Independent evidence was promoted into an unsupported comparison.");
-            // A questioned tester cannot be the sole reason to discard a
-            // same-name rival. Still validate the original report in full.
+            // A questioned label or two positive labels cannot justify a
+            // tester-only conflict. Still validate the original report in full.
             if (attributes["tester"] == "conflict" && attributes.Values.Count(v => v == "conflict") == 1 &&
-                !GingerChatItem.IsDeferredMark(candidates[index]) && GingerTesterLabel.Read(candidates[index]) is null)
+                !GingerChatItem.IsDeferredMark(candidates[index]) &&
+                (GingerTesterLabel.Read(candidates[index]) is not bool printed ||
+                 (printed && GingerTesterLabel.Read(source) is true)))
                 unresolvedTester = true;
             statuses[index] = status;
         }

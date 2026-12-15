@@ -618,6 +618,33 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
     }
     return result;
 }
+foreach (var (source, chosen) in new[] { ("EDP 50ml", Candidate), (Source, "EDP 50ml") })
+{
+    var report = PackagingReport(false, source, chosen);
+    var fields = source == Source ? report["identity_evidence"]!["candidates"]![0]!["candidate_fields"]!
+        : report["identity_evidence"]!["source_fields"]!;
+    fields["brand"] = "EDP";
+    fields["fragrance"] = "50ml";
+    Check(!Eligible(report, source, [chosen, Alternative], chosen), "A model cannot use concentration and volume as a brand and fragrance.");
+}
+foreach (var alias in new[] { "TECTEP", "ТЕCТEР", "тестер" })
+{
+    var source = Source + " tester";
+    var chosen = Candidate + " (tester)";
+    var rival = Candidate + " (" + alias + ")";
+    var report = PackagingReport(false, source, chosen);
+    report["identity_evidence"] = Identity(source, chosen, rival);
+    report["comparisons"]![1]!["candidate"] = rival;
+    report["volume_evidence"]!["candidates"]![1]!["candidate"] = rival;
+    foreach (var verdict in new[] { Attributes(tester: "conflict"), Attributes(variant: "conflict") })
+    {
+        report["comparisons"]![1]!["attributes"] = verdict;
+        Check(!Eligible(report, source, [chosen, rival], chosen),
+            "A model conflict cannot discard another spelling of the selected tester: " + alias);
+    }
+    report["comparisons"]![1]!["index"] = 0;
+    Invalid(() => Eligible(report, source, [chosen, rival], chosen), "Duplicate tester veto must still validate report order.");
+}
 foreach (var suffix in new[] { " (тестер)", " (тестер?)" })
 {
     var rival = Candidate + suffix;

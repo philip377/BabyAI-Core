@@ -666,24 +666,53 @@ def test_missed_tester_cannot_eliminate_a_same_name_alternative():
     assert result['candidate'] is None
 
 
+def recognize_with_tester_conflict(request, preferred):
+    class TesterProvider(ScriptedProvider):
+        def generate(self, prompt):
+            data = json.loads(prompt.rsplit('\n', 1)[1])
+            if set(data) == {'supplier', 'source', 'candidate'}:
+                status = 'match' if data['candidate'] == preferred else 'conflict'
+                return json.dumps(dict.fromkeys(FIELDS, 'match') | {'tester': status})
+            return super().generate(prompt)
+
+    return consult(TesterProvider(request), request, recognize=True)
+
+
 @pytest.mark.parametrize('tester_first', [True, False])
 @pytest.mark.parametrize('label,confirmed', [(' (тестер)', True), (' (тестер?)', False)])
 def test_recognition_keeps_the_ordinary_product_only_when_the_tester_difference_is_confirmed(tester_first, label, confirmed):
     ordinary = REQUEST['candidates'][1]
     titles = [ordinary, ordinary + label]
     request = REQUEST | dict(lesson='', candidates=titles[::-1] if tester_first else titles)
-
-    class TesterProvider(ScriptedProvider):
-        def generate(self, prompt):
-            data = json.loads(prompt.rsplit('\n', 1)[1])
-            if set(data) == {'supplier', 'source', 'candidate'}:
-                status = 'match' if data['candidate'] == ordinary else 'conflict'
-                return json.dumps(dict.fromkeys(FIELDS, 'match') | {'tester': status})
-            return super().generate(prompt)
-
-    result = consult(TesterProvider(request), request, recognize=True)
+    result = recognize_with_tester_conflict(request, ordinary)
     assert result['candidate'] == (ordinary if confirmed else None)
     assert {row['attributes']['tester'] for row in result['comparisons']} == {'match', 'conflict' if confirmed else 'unknown'}
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('source_label,rival_label', [('tester', 'TECTEP'), ('TECTEP', 'тестер'), ('тестер', 'ТEcТеP')])
+def test_recognition_cannot_exclude_a_second_printed_tester_by_spelling(reverse, source_label, rival_label):
+    base = REQUEST['candidates'][1]
+    preferred = base + ' tester'
+    rival = base + f' ({rival_label})'
+    titles = [rival, preferred] if reverse else [preferred, rival]
+    request = REQUEST | dict(lesson='', source=REQUEST['source'] + ' ' + source_label, candidates=titles)
+    result = recognize_with_tester_conflict(request, preferred)
+    assert result['candidate'] is None
+    assert [row['candidate'] for row in result['comparisons']] == titles
+    alternative = result['comparisons'][titles.index(rival)]
+    assert alternative['status'] == alternative['attributes']['tester'] == 'unknown'
+    assert 'в обоих названиях' in result['explanation']
+
+
+@pytest.mark.parametrize('rival_suffix,field', [('30ml', 'tester'), ('50ml TECTEP', 'volume')])
+def test_recognition_keeps_independent_differences_between_tester_candidates(rival_suffix, field):
+    preferred = REQUEST['candidates'][1] + ' (тестер)'
+    rival = REQUEST['candidates'][1].replace('30ml', rival_suffix)
+    request = REQUEST | dict(lesson='', source=REQUEST['source'] + ' tester', candidates=[preferred, rival])
+    result = recognize_with_tester_conflict(request, preferred)
+    assert result['candidate'] == preferred
+    assert result['comparisons'][1]['attributes'][field] == 'conflict'
 
 
 @pytest.mark.parametrize('source,status', [('Mont Blanc Explorer 50ml EDP', 'conflict'),
