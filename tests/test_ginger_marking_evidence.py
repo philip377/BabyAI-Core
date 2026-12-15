@@ -33,7 +33,7 @@ def payloads(model):
     return [json.loads(prompt.split('\n')[-1]) for prompt in model.calls]
 
 
-@pytest.mark.parametrize('label', ['tester?', '(tester) ?', 'не tester'])
+@pytest.mark.parametrize('label', ['tester?', '(tester) ?', 'не tester', 'tester？'])
 def test_unconfirmed_tester_is_not_rescued_by_an_unrelated_lesson(label):
     for source, candidate in [(SOURCE.replace('tester', label), CANDIDATE),
                               (SOURCE, CANDIDATE.replace('tester', label))]:

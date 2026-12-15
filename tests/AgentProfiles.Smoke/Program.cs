@@ -160,6 +160,42 @@ Check(learning.AutomaticCandidate("supplier", volumeFirst, [concentrationFirst, 
 var tube = "Acme Bloom 2ml EDP tube";
 var vial = "Acme Bloom пв 2 мл (ПРОБИРКА)";
 var vialTester = vial + " (тестер)";
+var ordinaryBloom = "Acme Bloom EDP 50ml";
+var testerBloom = ordinaryBloom + " tester";
+foreach (var spelling in new[] { " (тестер?)", " tester ?", " (TECTEP) ?", " НЕ тестер", " (not a tester)", " tester tester", " (тестер？)" })
+{
+    var questioned = ordinaryBloom + spelling;
+    Check(learning.AutomaticCandidate("demo", questioned, [testerBloom]) is null
+        && learning.AutomaticCandidate("demo", questioned, [questioned]) is null,
+        "uncertain printed supplier label must survive punctuation cleanup: " + spelling);
+    Check(learning.AutomaticCandidate("demo", testerBloom, [questioned]) is null,
+        "uncertain printed catalog label is not a tester: " + spelling);
+    Check(learning.AutomaticCandidate("demo", ordinaryBloom, [ordinaryBloom, questioned]) is null
+        && learning.AutomaticCandidate("demo", ordinaryBloom, [questioned, ordinaryBloom]) is null,
+        "an unresolved tester cannot exclude a same-product rival: " + spelling);
+}
+Check(learning.AssessAutomatic("demo", ordinaryBloom + " tester?", [testerBloom]).Reason.Contains("поставщика")
+    && learning.AssessAutomatic("demo", testerBloom, [testerBloom + "?"]).Reason.Contains("кандидат"),
+    "the reason identifies which side needs the tester check");
+Check(learning.AutomaticCandidate("demo", ordinaryBloom, [ordinaryBloom, testerBloom]) == ordinaryBloom
+    && learning.AutomaticCandidate("demo", testerBloom, [ordinaryBloom, testerBloom]) == testerBloom,
+    "ordinary and clearly marked tester remain distinct");
+foreach (var other in new[] { "Acme Bloom Night EDP 50ml", "Acme Bloom EDP 100ml", "Acme Bloom EDT 50ml",
+    ordinaryBloom + " МАРКА", ordinaryBloom + " vintage" })
+    Check(learning.AutomaticCandidate("demo", ordinaryBloom, [other + " tester?", ordinaryBloom]) == ordinaryBloom,
+        "unrelated or excluded questioned candidate is not a veto: " + other);
+Check(learning.AutomaticCandidate("demo", tube, [vial, "Acme Bloom 2,00ml EDP tube (тестер?)"]) is null,
+    "an unclear tester on another vial spelling cannot establish uniqueness");
+var ambiguousLearning = new GingerLearning(Path.Combine(root, "uncertain-labels"));
+ambiguousLearning.Teach(new("demo", testerBloom + "?", testerBloom, "Old choice", true, DateTimeOffset.UtcNow));
+ambiguousLearning.Teach(new("demo", "Old source", testerBloom + "?", "Old choice", true, DateTimeOffset.UtcNow));
+ambiguousLearning.Teach(new("demo", "Old ordinary", ordinaryBloom, "Old choice", true, DateTimeOffset.UtcNow));
+Check(ambiguousLearning.AutomaticCandidate("demo", testerBloom + "?", [testerBloom]) is null
+    && ambiguousLearning.AutomaticCandidate("demo", "Old source", [testerBloom + "?"]) is null
+    && ambiguousLearning.AutomaticCandidate("demo", "Old ordinary", [ordinaryBloom, testerBloom + "?"]) is null,
+    "old exact approvals cannot bypass unclear tester checks");
+Check(ambiguousLearning.AutomaticCandidate("demo", "Old ordinary", [ordinaryBloom, testerBloom]) == ordinaryBloom,
+    "a confirmed learned choice remains available when the uncertainty is gone");
 var vialDecision = learning.DecideAutomatic("demo", tube, [vialTester, vial]);
 Check(vialDecision?.Candidate == vial && vialDecision.Basis == "exact_identity"
     && vialDecision.Explanation.Contains("пробирк", StringComparison.OrdinalIgnoreCase),
@@ -257,6 +293,9 @@ var reloaded = new GingerLearning(Path.Combine(root, "learning"));
 var dented = "Acme Bloom edt 100 ml (немного подмят)";
 var tester = "Acme Bloom edt 100 ml tester";
 Check(reloaded.AutomaticCandidate("supplier", dented, [tester]) == tester, "condition rule persists and applies to a new source title");
+foreach (var note in new[] { "немного подмят?", "немного? подмят", "немного подмят) ?", "немного подмят немного подмят" })
+    Check(reloaded.AutomaticCandidate("supplier", dented.Replace("немного подмят", note), [tester]) is null,
+        "unclear condition cannot activate a supplier tester rule: " + note);
 Check(reloaded.DecideAutomatic("supplier", dented, [tester])?.Basis == "dented_tester_rule", "decision records applied supplier condition");
 Check(reloaded.DecideAutomatic("supplier", tester, [tester])?.Basis == "exact_identity", "enabled but unused rule is not claimed as decision basis");
 reloaded.Teach(new("supplier", "Learned source", tester, "Explicit user explanation", true, DateTimeOffset.UtcNow));

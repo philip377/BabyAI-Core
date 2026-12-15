@@ -75,7 +75,7 @@ def _printed_tester(title):
     if not labels:
         return False
     if (len(labels) != 1 or _negated_at(title, labels[0].start())
-            or re.match(r'\s*[)\]]?\s*\?', title[labels[0].end():])):
+            or re.match(r'\s*[)\]]?\s*[?？]', title[labels[0].end():])):
         return None
     return True
 

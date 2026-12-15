@@ -56,11 +56,7 @@ internal static class GingerAutomaticComparison
         }
         return hasCareProduct;
     }
-    private static readonly Regex CatalogTester = new(@"(?<!\w)(?:tester|[tт][eе][cс][tт][eе][pр])(?!\w)",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex CatalogRegular = new(@"\A(?:regular|ordinary|обычный(?:\s+товар)?)\z",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-    private static readonly Regex NegativeMarkingPrefix = new(@"(?<!\w)(?:не|not|non|no|без|without)(?:\s+|[-–—])(?:(?:a|an)\s+)?[([]?\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex[] PackagingMarkers =
     [
@@ -81,19 +77,9 @@ internal static class GingerAutomaticComparison
 
     // Recheck the printed labels even on a single proposal. Supplier lessons
     // can explain a nonliteral supplier code, but cannot erase a printed tester.
-    private static bool? PrintedTester(string title)
-    {
-        var labels = CatalogTester.Matches(title);
-        if (labels.Count == 0) return false;
-        if (labels.Count != 1 || NegativeMarkingPrefix.IsMatch(title[..labels[0].Index]) ||
-            Regex.IsMatch(title[(labels[0].Index + labels[0].Length)..], @"^\s*[)\]]?\s*\?", Labels))
-            return null;
-        return true;
-    }
-
     private static bool TesterSupported(string source, string candidate, JsonElement? markings)
     {
-        if (PrintedTester(source) is not bool left || PrintedTester(candidate) is not bool right) return false;
+        if (GingerTesterLabel.Read(source) is not bool left || GingerTesterLabel.Read(candidate) is not bool right) return false;
         if (markings is not { } proof) return left == right;
         // Markings() has already verified the two extracted values agree.
         var tester = Property(Property(proof, "candidate"), "tester");
@@ -171,7 +157,7 @@ internal static class GingerAutomaticComparison
             // A questioned tester cannot be the sole reason to discard a
             // same-name rival. Still validate the original report in full.
             if (attributes["tester"] == "conflict" && attributes.Values.Count(v => v == "conflict") == 1 &&
-                !GingerChatItem.IsDeferredMark(candidates[index]) && PrintedTester(candidates[index]) is null)
+                !GingerChatItem.IsDeferredMark(candidates[index]) && GingerTesterLabel.Read(candidates[index]) is null)
                 unresolvedTester = true;
             statuses[index] = status;
         }
@@ -298,7 +284,7 @@ internal static class GingerAutomaticComparison
         return testerStatuses[selectedIndex] == "match" &&
             testerStatuses.Where((_, index) => identities[index] == "match" && index != selectedIndex)
                 .All(status => status == "conflict") &&
-            candidates.Where((_, index) => identities[index] == "match").All(title => PrintedTester(title) is not null);
+            candidates.Where((_, index) => identities[index] == "match").All(title => GingerTesterLabel.Read(title) is not null);
     }
 
     private static void RequireCatalogTesterProof(JsonElement fields, string title)
@@ -308,7 +294,7 @@ internal static class GingerAutomaticComparison
         var field = Property(fields, "tester");
         var value = Text(Property(field, "value"), 20);
         if (value == "unknown") return;
-        var literalTesters = CatalogTester.Matches(title);
+        var literalTesters = GingerTesterLabel.Literal.Matches(title);
         var evidence = Property(field, "evidence");
         if (value == "regular")
         {
@@ -317,14 +303,14 @@ internal static class GingerAutomaticComparison
             if (evidence.ValueKind == JsonValueKind.Null) return;
             var text = Text(evidence, 500);
             var span = Span(title, text);
-            if (!CatalogRegular.IsMatch(text) || NegativeMarkingPrefix.IsMatch(title[..span.Index]))
+            if (!CatalogRegular.IsMatch(text) || GingerTesterLabel.NegativePrefix.IsMatch(title[..span.Index]))
                 throw Invalid("Catalog regular status requires a non-negated literal label.");
             return;
         }
         var testerText = Text(evidence, 500);
-        var literal = CatalogTester.Match(testerText);
+        var literal = GingerTesterLabel.Literal.Match(testerText);
         if (!literal.Success || literal.Index != 0 || literal.Length != testerText.Length || literalTesters.Count != 1 ||
-            literalTesters[0].Value != testerText || NegativeMarkingPrefix.IsMatch(title[..literalTesters[0].Index]))
+            literalTesters[0].Value != testerText || GingerTesterLabel.NegativePrefix.IsMatch(title[..literalTesters[0].Index]))
             throw Invalid("Catalog tester status requires one exact non-negated tester label.");
     }
 

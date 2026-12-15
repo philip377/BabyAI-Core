@@ -9,6 +9,7 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerChatFlow.cs" Link="GingerChatFlow.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerAutomaticComparison.cs" Link="GingerAutomaticComparison.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBottleMeasure.cs" Link="GingerBottleMeasure.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerTesterLabel.cs" Link="GingerTesterLabel.cs" />
     <None Update="actual-*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

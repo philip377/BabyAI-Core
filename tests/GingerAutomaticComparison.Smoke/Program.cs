@@ -666,7 +666,7 @@ foreach (var spelling in new[] { "0.05L", "0,05 л", "50,0 мл" })
 [
     ("", " (тестер)", true), (" TECTEP", "", true),
     (" tester", " (не тестер)", true), (" (тестер?)", " tester", true),
-    (" tester", " tester tester", true),
+    (" tester", " tester tester", true), (" TECTEP？", " tester", true),
     (" tube", "", true), ("", " (ПРОБИРКА)", true), (" VIAL", " (тестер)", true),
     (" tube", " (пробирка)", false), (" ПРОБИРКА", " Vial", false),
     (" (3 пробирки)", "", true), ("", " (5 пробирок)", true),

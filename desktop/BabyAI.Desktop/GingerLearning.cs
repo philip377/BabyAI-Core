@@ -175,6 +175,8 @@ public sealed class GingerLearning
         // Check the raw title before punctuation is stripped or old decisions are loaded.
         if (GingerChatItem.SupplierExclusion(source) is { } mark)
             return new(null, $"Строка исключена из сопоставления по метке {mark}.");
+        if (GingerTesterLabel.Read(source) is null)
+            return new(null, "Метка тестера у поставщика неоднозначна. Проверь исходное название.");
         var list = candidates.ToArray();
         var learned = Read().Where(p => p.Supplier == supplier && p.Source == source).ToArray();
         if (learned.Length > 0)
@@ -185,6 +187,8 @@ public sealed class GingerLearning
                 return new(null, "Сохранённый кандидат с пометкой МАРКА исключён из сопоставления.");
             var count = list.Count(c => c == latest.Candidate);
             if (count != 1) return new(null, count == 0 ? "Обученный кандидат отсутствует в текущем списке." : "Обученный кандидат повторяется в текущем списке.");
+            if (UnclearTesterReason(latest.Candidate, list) is { } learnedReason)
+                return new(null, learnedReason);
             return new(new(latest.Candidate, "learned_pair", "Подтверждённая точная пара этого поставщика. Объяснение пользователя: " + latest.Reason), "Применена обученная пара.");
         }
         // Exact token identity only. Similarity scores, variant research and guessed aliases never authorize input.
@@ -192,6 +196,8 @@ public sealed class GingerLearning
         var conditionApplied = false;
         if (HasDentedTesterRule(supplier) && Regex.IsMatch(key, @"\bнемного подмят\b"))
         {
+            if (!GingerTesterLabel.ConfirmedDentedCondition(source))
+                return new(null, "Уточни пометку «немного подмят» у поставщика. Статус тестера не подтверждён.");
             conditionApplied = true;
             key = Regex.Replace(key, @"\bнемного подмят\b", "");
             key = Regex.Replace(key, @"\s+", " ").Trim();
@@ -212,6 +218,8 @@ public sealed class GingerLearning
             string.Join("; ", list.Select(c => "«" + Canonical(c) + "»")) + ". Оставшиеся различия обозначений и порядка слов требуют проверки.");
         if (equal.Length > 1) return new(null, "В списке несколько кандидатов с одинаковыми признаками.");
         if (GingerChatItem.IsDeferredMark(equal[0])) return new(null, "Кандидат с пометкой МАРКА исключён из сопоставления.");
+        if (UnclearTesterReason(equal[0], list) is { } reason)
+            return new(null, reason);
         if (!HasSingleVolume(equal[0]))
             return new(null, "У кандидата не удалось подтвердить один точный объём.");
         if (vial && !HasExplicitVialLabel(equal[0]))
@@ -224,6 +232,25 @@ public sealed class GingerLearning
     private const string VialWord = @"\b(?:tube|vial|пробирка)\b";
     private const string Volume = @"\b\d+(?:[.,]\d+)?\s+ml\b";
     private const string Concentration = @"\b(?:edp|edt|edc|extrait)\b";
+
+    private static string? UnclearTesterReason(string selected, string[] candidates)
+    {
+        if (GingerTesterLabel.Read(selected) is null)
+            return "У выбранного кандидата неоднозначная метка тестера. Проверь форму выпуска.";
+        // Never discard a possible duplicate just because one title says
+        // 'tester?'. This comparison can only withhold an existing proposal.
+        static string RivalKey(string title) =>
+            Regex.Replace(Canonical(GingerTesterLabel.WithoutLabelForVeto(title)), VialWord, "пробирка");
+        string? selectedKey = null;
+        foreach (var other in candidates)
+        {
+            if (other == selected || GingerChatItem.IsDeferredMark(other) || GingerTesterLabel.Read(other) is not null)
+                continue;
+            if (RivalKey(other) == (selectedKey ??= RivalKey(selected)))
+                return "У одноимённого кандидата неоднозначная метка тестера. Нужна проверка пары.";
+        }
+        return null;
+    }
 
     private static bool HasSingleVolume(string title) =>
         GingerBottleMeasure.Read(title.Normalize(System.Text.NormalizationForm.FormKC), allowLitres: false) is not null;
