@@ -145,6 +145,44 @@ def test_model_cannot_reclassify_digits_in_compact_sku_even_if_another_word_is_a
     assert result['word'] is None and result['search_evidence']['source_evidence']['quote'] == '26'
 
 
+@pytest.mark.parametrize('label,word', [
+    ('SKU N37', 'N37'), ('SKU N37', '37'), ('артикул #37', '#37'),
+    ('batch #37', '37'), ('batch #37', '#37'), ('партия # 37', '37'),
+    ('ref. #37', '#37'), ('год #2024', '2024'), ('year N2024', 'N2024'),
+    ('N2024', 'N2024'), ('N037', 'N037'), ('N37 37ml', 'N37'),
+    ('N37 N41', 'N37'), ('#37-41', '#37'), ('#37.5', '#37'),
+])
+def test_metadata_and_ambiguous_numbers_cannot_bypass_veto_as_one_visible_word(label, word):
+    source = f'Oria Bloom {label} 80ml edt'
+    assert consult_search_word(Script(), request(source, word))['word'] is None
+    for role in ('name', 'variant', 'brand'):
+        model = Script(choice(word, role))  # Deliberately ignore the allowed list.
+        result = consult_search_word(model, request(source, 'Bloom', word))
+        assert model.calls[0]['eligible_words'] == ['Bloom']
+        assert result['word'] is None and result['can_match'] is False
+        assert result['search_evidence']['blocked_reason']
+
+
+@pytest.mark.parametrize('label,word', [('N37', 'N37'), ('n37', 'N37'), ('#37', '#37'), ('# 37', '# 37')])
+def test_whole_numbered_word_uses_exact_visible_token_and_cites_the_source(label, word):
+    payload = request(f'Oria {label} 80ml edt', word)
+    for role in ('name', 'variant', 'brand'):
+        model = Script(choice(word, role))
+        result = consult_search_word(model, payload)
+        assert model.calls[0]['numbered_name_words'] == [word]
+        assert result['word'] == (None if role == 'brand' else word)
+        assert result['search_evidence']['source_evidence']['quote'] == label
+        assert result['can_match'] is False
+
+
+@pytest.mark.parametrize('term', ['N', '37', 'N37'])
+def test_whole_numbered_word_respects_supplier_code_lessons(term):
+    quote = f'{term} — складской код.'
+    model = Script(dict(rules=[dict(term=term, role='service', quote=quote)]))
+    result = consult_search_word(model, request('Oria N37 80ml edt', 'N37', lesson=quote))
+    assert result['word'] is None and len(model.calls) == 1
+
+
 @pytest.mark.parametrize('source,word', [
     ('Oria 5 100ml', '5'), ('Oria No.5 100ml', '5'), ('Oria №5 100ml', '5'),
     ('Oria #05 100ml', '05'), ('Oria #0 100ml', '0'), ('Oria #５ 100ml', '５'),

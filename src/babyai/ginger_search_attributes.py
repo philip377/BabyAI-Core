@@ -16,7 +16,7 @@ _NEGATED_ATTRIBUTE_PREFIX = re.compile(
     r"(?:объ[её]м|volume|концентрация|concentration)\s*[:=]?\s*[([]?\s*$",
     re.IGNORECASE,
 )
-_NUMBERED = re.compile(r"(?<![\w#])(?:#[^\S\r\n]*|(?P<n_prefix>[Nn]))(?P<number>[0-9]+)")
+_NUMBERED = re.compile(r"(?<![\w#])(?:#[^\S\r\n]*|(?P<n_prefix>[Nn]))(?P<number>\d+)")
 _CODE_OR_YEAR = re.compile(
     r"(?<!\w)(?:id|ref\.?|item|lot|batch|ean|barcode|serial|year|год|партия|штрихкод)\s*[:#№=]?\s*[([]?\s*$",
     re.IGNORECASE,
@@ -29,8 +29,8 @@ _NUMBERED_AFTER = re.compile(
 
 
 def literal_attribute(word):
-    """Known metadata cannot become identity even when no safe attribute exists."""
-    return bool(_CANONICAL_CONCENTRATION.fullmatch(word) or _VIAL.fullmatch(word)
+    """Keep attributes and numbered tokens out of the generic identity path."""
+    return bool(_NUMBERED.fullmatch(word) or _CANONICAL_CONCENTRATION.fullmatch(word) or _VIAL.fullmatch(word)
                 or _LITERAL_TESTER.fullmatch(word) or re.fullmatch(
         r"(?:ml|мл|oz|g|гр|г|\d+(?:[.,]\d+)?\s*(?:ml|мл|l|л|oz|g|гр|г)?)",
         word, re.IGNORECASE))
@@ -74,16 +74,22 @@ def numbered_name_spans(word, source):
     names a fragrance nor interprets search aliases; an unlabelled stock number
     can still look like #5 or N26, so the model must assess the role or abstain.
     """
-    if not re.fullmatch(r"[1-9][0-9]*", word):
+    # Ginger may expose the entire designation or just the digits. Validate
+    # the same number in both cases, but never substitute one row for another.
+    whole = _NUMBERED.fullmatch(word)
+    digits = whole['number'] if whole else word
+    if not re.fullmatch(r"[1-9][0-9]*", digits):
         return []  # No fractional/negative numbers, leading zeroes, or conversion.
     marked = list(_NUMBERED.finditer(source))
-    if len(marked) != 1 or marked[0]['number'] != word:
+    if len(marked) != 1 or marked[0]['number'] != digits:
         return []
     match = marked[0]
+    if whole and match[0].casefold() != word.casefold():
+        return []
     span = match.span('number')
-    if match['n_prefix'] and (len(word) > 3 or _CODE_OR_YEAR.search(source[:match.start()])):
-        return []  # Compact N-codes can also be identifiers or abbreviated years.
-    if (re.match(r"\w", source[span[1]:]) or not _only_occurrence(word, source, span)
+    if _CODE_OR_YEAR.search(source[:match.start()]) or (match['n_prefix'] and len(digits) > 3):
+        return []
+    if (re.match(r"\w", source[span[1]:]) or not _only_occurrence(digits, source, span)
             or _blocked_prefix(source, match.start()) or _blocked_prefix(source, span[0])
             or _COMPOSITE.search(source) or _NUMBERED_BEFORE.search(source[:match.start()])
             or _NUMBERED_AFTER.search(source[span[1]:])):
@@ -96,7 +102,7 @@ def numbered_name_spans(word, source):
         a, b = (span[1] + offset for offset in following.span('number'))
         if not any(measure.start() <= a and b <= measure.end() for measure in measures):
             return []  # #5 6 is not one unambiguous numbered designation.
-    return [span]
+    return [match.span() if whole else span]
 
 
 def attribute_spans(word, source, role):
