@@ -13,6 +13,7 @@ public sealed class GingerLearning
         DateTimeOffset RecordedAt, string LessonId = "legacy");
     public LanguageLesson? LessonForReview(string supplier, string source)
     {
+        if (GingerChatItem.SupplierExclusion(source) is not null) return null;
         // Never replace an explicit pair decision (including revocation) with a model guess.
         if (Read().Any(pair => pair.Supplier == supplier && pair.Source == source)) return null;
         var active = ReadLanguageLessons(supplier).Where(lesson => lesson.Enabled).ToArray();
@@ -170,12 +171,17 @@ public sealed class GingerLearning
         => AssessAutomatic(supplier, source, candidates).Decision;
     public AutomaticAssessment AssessAutomatic(string supplier, string source, IEnumerable<string> candidates)
     {
+        // Check the raw title before punctuation is stripped or old decisions are loaded.
+        if (GingerChatItem.SupplierExclusion(source) is { } mark)
+            return new(null, $"Строка исключена из сопоставления по метке {mark}.");
         var list = candidates.ToArray();
         var learned = Read().Where(p => p.Supplier == supplier && p.Source == source).ToArray();
         if (learned.Length > 0)
         {
             var latest = learned[^1];
             if (!latest.AllowAutomatic) return new(null, "Последнее решение пользователя запрещает автоматическое применение этой пары.");
+            if (GingerChatItem.IsDeferredMark(latest.Candidate))
+                return new(null, "Сохранённый кандидат с пометкой МАРКА исключён из сопоставления.");
             var count = list.Count(c => c == latest.Candidate);
             if (count != 1) return new(null, count == 0 ? "Обученный кандидат отсутствует в текущем списке." : "Обученный кандидат повторяется в текущем списке.");
             return new(new(latest.Candidate, "learned_pair", "Подтверждённая точная пара этого поставщика. Объяснение пользователя: " + latest.Reason), "Применена обученная пара.");
@@ -197,6 +203,7 @@ public sealed class GingerLearning
             "Нет единственного строгого совпадения. Название для сравнения: «" + key + "». Кандидаты: " +
             string.Join("; ", list.Select(c => "«" + Canonical(c) + "»")) + ". Оставшиеся различия обозначений и порядка слов требуют проверки.");
         if (equal.Length > 1) return new(null, "В списке несколько кандидатов с одинаковыми признаками.");
+        if (GingerChatItem.IsDeferredMark(equal[0])) return new(null, "Кандидат с пометкой МАРКА исключён из сопоставления.");
         return new(new(equal[0], conditionApplied ? "dented_tester_rule" : "exact_identity",
             conditionApplied ? "Включённое правило этого поставщика: немного подмят → тестер. Остальные признаки совпали; кандидат единственный."
                 : "Все признаки названия совпали с учётом обозначений и соседнего порядка концентрации/объёма и написания линейки Moschino Cheap And Chic; кандидат единственный."), "Найдено единственное строгое совпадение.");

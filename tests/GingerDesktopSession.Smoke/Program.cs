@@ -12,6 +12,7 @@ internal static class FilterFlowTests
     internal static async Task RunAsync()
     {
         ObservationContract();
+        AgentPassExclusionsAndBounds();
         await OnePlanAndFreshChain();
         await CandidateTargetStopsEarly();
         await CandidateTargetBoundaries();
@@ -150,6 +151,56 @@ internal static class FilterFlowTests
         Throws<InvalidDataException>(() => new GingerDesktopObservation("other", doc.RootElement), "Wrong context directory");
         using var duplicate = JsonDocument.Parse(Fixture("dup", 278).ToJsonString().Replace("\"process_id\":123", "\"process_id\":123,\"process_id\":456"));
         Throws<InvalidDataException>(() => new GingerDesktopObservation("dup", duplicate.RootElement), "Duplicate identity field");
+    }
+
+    private static void AgentPassExclusionsAndBounds()
+    {
+        static JsonObject Row(int position, string title, int count = 1)
+        {
+            var data = Fixture("agent-" + position, count);
+            data["source"]!["ObservedRowPosition"] = position;
+            data["source"]!["Title"] = title;
+            return data;
+        }
+        var marked = Read(Row(7, "Demo *", 310));
+        Check(ReferenceEquals(marked, GingerAgentPass.RequireNavigable(marked)),
+            "The agent cannot move past an excluded source with a large panel");
+        Throws<InvalidDataException>(() => _ = marked.Candidates, "Navigation exposed an incomplete list");
+        Throws<InvalidDataException>(marked.RequireComplete, "Navigation granted permission to match");
+        Throws<InvalidDataException>(() => GingerAgentPass.RequireNavigable(Read(Row(7, "Demo", 310))),
+            "Ordinary overflow became an excluded source");
+        var mismatch = Row(7, "Demo *", 0);
+        mismatch["status"] = "source_query_mismatch";
+        mismatch.Remove("words");
+        mismatch.Remove("candidates");
+        mismatch["query_words_match_source"] = false;
+        mismatch["can_match"] = false;
+        Throws<InvalidDataException>(() => GingerAgentPass.RequireNavigable(Read(mismatch)),
+            "Exclusion bypassed a mismatched source");
+
+        var pass = new GingerAgentPass(marked);
+        Check(pass.LastPosition == 16 && pass.Visit(marked) == "*", "Pass did not start at the selected row");
+        Throws<InvalidDataException>(() => pass.Visit(marked), "Duplicate row accepted");
+        Throws<InvalidDataException>(() => pass.Visit(Read(Row(9, "Demo"))), "Row jump accepted");
+        foreach (var field in new[] { "DocumentNumber", "Supplier", "TableHandle" })
+        {
+            var other = Row(8, "Demo МАРКА", 300);
+            other["source"]![field] = field == "TableHandle" ? JsonValue.Create(77) : JsonValue.Create("Different");
+            Throws<InvalidDataException>(() => pass.Visit(Read(other)), "Changed " + field + " accepted");
+        }
+        Check(pass.Visited == 1 && pass.SkippedByMark == 1, "Rejected rows advanced the range");
+        Check(pass.Visit(Read(Row(8, "Demo (марка)", 300))) == "МАРКА", "Missing mark on overflow");
+        Check(pass.Visit(Read(Row(9, "Demo L*eau Ярмарка"))) is null, "Embedded marker blocked an ordinary row");
+        for (var index = 10; index <= 16; index++)
+            Check(pass.Visit(Read(Row(index, "Demo *", 0))) == "*", "An empty excluded row entered search");
+        Check(pass.Visited == 10 && pass.SkippedByMark == 9, "Excluded rows did not consume the ten-row bound");
+        Throws<InvalidDataException>(() => pass.Visit(Read(Row(17, "Demo"))), "Eleventh row accepted");
+        var last = Read(Row(165, "Last"));
+        var tail = new GingerAgentPass(last);
+        Check(tail.LastPosition == 165 && tail.Visit(last) is null && tail.Visited == 1,
+            "The range did not stop at the actual end of the price list");
+        Throws<InvalidDataException>(() => new GingerAgentPass(last).Visit(Read(Row(165, "Changed"))),
+            "Different first source accepted");
     }
 
     private static async Task OnePlanAndFreshChain()

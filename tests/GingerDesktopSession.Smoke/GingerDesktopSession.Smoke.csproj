@@ -7,5 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/BabyAI.Desktop/GingerDesktopFilterFlow.cs" Link="GingerDesktopFilterFlow.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerChatFlow.cs" Link="GingerChatFlow.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerAgentPass.cs" Link="GingerAgentPass.cs" />
   </ItemGroup>
 </Project>

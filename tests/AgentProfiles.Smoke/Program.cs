@@ -125,6 +125,26 @@ Check(GingerLearning.ComposeLanguageLessons(bounded.ReadLanguageLessons("Дем�
     "disabled lesson does not consume active context budget");
 var volumeFirst = "Acme Bloom (муж) 30ml EDP";
 var concentrationFirst = "Acme Bloom (муж) edp 30 мл";
+var markedLearning = new GingerLearning(Path.Combine(root, "exclusion-fixtures"));
+markedLearning.SaveLanguageLesson(new("demo", "Demo lesson", "Understood", true, DateTimeOffset.UtcNow));
+foreach (var marked in new[] { volumeFirst + " *", "* " + volumeFirst, volumeFirst + " (МАРКА)" })
+{
+    Check(markedLearning.AutomaticCandidate("demo", marked, [concentrationFirst, marked]) is null,
+        "Excluded source cannot authorize a pair");
+    Check(markedLearning.AutomaticCandidate("demo", marked, [concentrationFirst]) is null,
+        "Normalization cannot discard the supplier's exclusion");
+    Check(markedLearning.LessonForReview("demo", marked) is null, "Excluded source cannot start lesson review");
+    markedLearning.Teach(new("demo", marked, concentrationFirst, "Old decision", true, DateTimeOffset.UtcNow));
+    Check(markedLearning.AutomaticCandidate("demo", marked, [concentrationFirst]) is null,
+        "Previously learned pair cannot override source exclusion");
+}
+var markedTarget = concentrationFirst + " (марка)";
+markedLearning.Teach(new("demo", volumeFirst, markedTarget, "Old decision", true, DateTimeOffset.UtcNow));
+Check(markedLearning.AutomaticCandidate("demo", volumeFirst, [markedTarget, concentrationFirst]) is null,
+    "Excluded learned candidate cannot cause a write or an automatic fallback");
+var literalStar = "Demo L*eau Ярмарка edt 50ml";
+Check(markedLearning.AutomaticCandidate("demo", literalStar, [literalStar]) == literalStar,
+    "Embedded asterisk and letters inside another word remain ordinary product text");
 Check(learning.AutomaticCandidate("supplier", volumeFirst, [concentrationFirst]) == concentrationFirst,
     "single adjacent volume concentration order normalized");
 foreach (var candidate in new[] { "Acme Bloom (муж) edt 30ml", "Acme Bloom (муж) edp 50ml",

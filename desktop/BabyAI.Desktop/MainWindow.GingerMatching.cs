@@ -50,7 +50,7 @@ public sealed partial class MainWindow
         var remember = new CheckBox { Content = "Разрешить эту точную пару в следующих проходах у этого поставщика" };
         var conditionRule = new CheckBox { Content = "Правило поставщика: «немного подмят» означает тестер" };
         var saveRule = new Button { Content = "Сохранить или отозвать правило поставщика", IsEnabled = false };
-        var permit = new CheckBox { Content = "Разрешаю сопоставлять однозначные и обученные пары в этом открытом прайсе" };
+        var permit = new CheckBox { Content = $"Разрешаю один проход с текущей строки, до {GingerAgentPass.MaximumRows} строк. Только однозначные и обученные пары." };
         var approve = new CheckBox { Content = "Проверил исходный товар и выбранного кандидата — подтверждаю сопоставление" };
         var read = new Button { Content = "Прочитать прайс" };
         var run = new Button { Content = "Автоматический проход", IsEnabled = false };
@@ -90,12 +90,14 @@ public sealed partial class MainWindow
         void UpdateLessonControls()
         {
             var available = observation is not null && !_gingerRunning && !teaching && !ratingBusy && !fatal && !dialogClosed;
-            lessonPicker.IsEnabled = loadLesson.IsEnabled = askTeacher.IsEnabled = reason.IsEnabled = available;
+            lessonPicker.IsEnabled = loadLesson.IsEnabled = reason.IsEnabled = available;
+            askTeacher.IsEnabled = available && GingerChatItem.SupplierExclusion(observation!.Title) is null;
             revokeLesson.IsEnabled = available && selectedLesson is { Enabled: true };
             confirmLesson.IsEnabled = available && draftLesson is not null && draftLessonSnapshot is not null
                 && ReferenceEquals(observation, draftLessonObservation) && observation?.Supplier == draftLesson.Supplier
                 && selectedLesson?.LessonId == draftSelectedLessonId && reason.Text.Trim() == draftLesson.Text;
             diagnostics.IsEnabled = !_gingerRunning && !teaching && !ratingBusy && !dialogClosed;
+            UpdatePairControls();
         }
         static IEnumerable<GingerLearning.LanguageLesson> WithLesson(
             IReadOnlyList<GingerLearning.LanguageLesson> existing, GingerLearning.LanguageLesson replacement)
@@ -140,29 +142,45 @@ public sealed partial class MainWindow
             InvalidateLessonDraft();
             ratedReport = null; answerId = null;
             rateAnswer.IsEnabled = revokeAnswer.IsEnabled = false;
+            var mark = observation is null ? null : GingerChatItem.SupplierExclusion(observation.Title);
             if (observation is not null)
             {
                 if (lessonSupplier != observation.Supplier)
                     try { RefreshLessons(); } catch (Exception ex) { Log("Не удалось прочитать объяснения: " + ex.Message); }
                 source.Text = $"{observation.Supplier} · документ {observation.Document} · строка {observation.Position}/{observation.Count}\n{observation.Title}\nТовар: {observation.Source.GetProperty("LinkedProductText").GetString()}";
-                candidates.ItemsSource = observation.Candidates;
+                if (mark is not null)
+                {
+                    source.Text += $"\nМетка {mark}. Строка исключена из поиска и сопоставления.";
+                    lessonPreview.Text = "";
+                }
+                candidates.ItemsSource = mark is null ? observation.Candidates : null;
                 candidates.SelectedIndex = -1;
             }
+            skip.Content = mark is null ? "На ручную проверку → дальше" : "Пропустить → дальше";
             approve.IsChecked = false;
             queue.ItemsSource = pending.ToArray();
             read.IsEnabled = !_gingerRunning && !fatal;
             run.IsEnabled = skip.IsEnabled = review.IsEnabled = observation is not null && !_gingerRunning && !fatal;
-            match.IsEnabled = observation is { Linked: false } && !_gingerRunning && !fatal;
             stop.IsEnabled = _gingerRunning;
             diagnostics.IsEnabled = !_gingerRunning;
             saveRule.IsEnabled = conditionRule.IsEnabled = observation is not null && !_gingerRunning && !fatal;
             if (observation is not null) conditionRule.IsChecked = learning.HasDentedTesterRule(observation.Supplier);
-            permit.IsEnabled = approve.IsEnabled = candidates.IsEnabled = reason.IsEnabled = remember.IsEnabled = !_gingerRunning;
+            permit.IsEnabled = !_gingerRunning && !fatal && observation is not null;
+            candidates.IsEnabled = remember.IsEnabled = mark is null && !_gingerRunning && !fatal;
             UpdateLessonControls();
+        }
+        void UpdatePairControls()
+        {
+            var chosen = candidates.SelectedItem as string;
+            var blocked = chosen is not null && GingerChatItem.IsDeferredMark(chosen);
+            candidateFull.Text = blocked ? chosen + "\nКандидат с пометкой МАРКА исключён из сопоставления." : chosen ?? "";
+            approve.IsEnabled = match.IsEnabled = observation is { Linked: false } &&
+                GingerChatItem.SupplierExclusion(observation.Title) is null && chosen is not null && !blocked &&
+                !_gingerRunning && !teaching && !ratingBusy && !fatal && !dialogClosed;
         }
         void QueueCurrent()
         {
-            if (observation is null || observation.Linked) return;
+            if (observation is null || observation.Linked || GingerChatItem.SupplierExclusion(observation.Title) is not null) return;
             pending.RemoveAll(p => p.Position == observation.Position);
             pending.Add(observation);
             File.WriteAllText(Path.Combine(session!.DirectoryPath, "manual-review.json"), JsonSerializer.Serialize(pending.Select(p => p.Data).ToArray()));
@@ -172,6 +190,7 @@ public sealed partial class MainWindow
             Func<GingerNotificationKind>? successKind = null, bool notify = true)
         {
             if (_gingerRunning || teaching || ratingBusy || fatal) return null;
+            permit.IsChecked = false;
             var outcome = GingerNotificationKind.Failed;
             _gingerRunning = true;
             _gingerCancellation = new CancellationTokenSource();
@@ -215,7 +234,7 @@ public sealed partial class MainWindow
         async Task Next(CancellationToken token)
         {
             if (observation!.Position >= observation.Count) { Log("Достигнут конец прайса."); return; }
-            observation = await session!.ObserveAsync(token, observation, observation.Position + 1);
+            observation = await session!.ReadAgentRowAsync(token, observation, observation.Position + 1);
         }
         async Task<GingerDesktopObservation> MatchWithoutOverlay(GingerDesktopObservation before, string candidate,
             CancellationToken token, Action? onVerified = null)
@@ -233,15 +252,14 @@ public sealed partial class MainWindow
                 Log($"Строка {before.Position}: сопоставление проверено в Ginger.");
                 onVerified?.Invoke();
                 var cursor = await session.ReadAfterMatchAsync(before, matchResult.ReceiptDirectory, token);
-                cursor.RequireComplete();
-                return cursor;
+                return GingerAgentPass.RequireNavigable(cursor);
             }
             finally { presenter.Restore(false); }
         }
         async Task ReadCurrentPrice(bool prepare = true)
         {
             permit.IsChecked = false;
-            await Execute(async token => { observation = await session!.ObserveAsync(token, prepare: prepare); Log("Прайс прочитан. Полные названия доступны выше. " + session.DirectoryPath); },
+            await Execute(async token => { observation = await session!.ReadAgentRowAsync(token, prepare: prepare); Log("Прайс прочитан. Полные названия доступны выше. " + session.DirectoryPath); },
                 () => observation?.Linked == true ? GingerNotificationKind.AlreadyLinked : GingerNotificationKind.ReadReady);
         }
         reason.TextChanged += (_, _) => InvalidateLessonDraft();
@@ -271,6 +289,7 @@ public sealed partial class MainWindow
         askTeacher.Click += async (_, _) =>
         {
             if (_gingerRunning || teaching || ratingBusy || observation is null || fatal || dialogClosed) return;
+            if (GingerChatItem.SupplierExclusion(observation.Title) is not null) return;
             if (observation.Candidates.Length == 0)
             {
                 lessonPreview.Text = "Кандидатов пока нет. Подготавливаю поиск по словам слева…";
@@ -342,6 +361,11 @@ public sealed partial class MainWindow
                     || string.IsNullOrWhiteSpace(explanation) || explanation.Length > 4000
                     || (candidate is not null && before.Candidates.Count(item => item == candidate) != 1))
                     throw new InvalidDataException("Модель вернула непроверяемое понимание объяснения или кандидата.");
+                if (candidate is not null && GingerChatItem.IsDeferredMark(candidate))
+                {
+                    Log("Предложенный кандидат с пометкой МАРКА исключён из сопоставления.");
+                    candidate = null;
+                }
                 lessonPreview.Text = understanding + "\nПример: " + before.Title + "\nКандидат: " + (candidate ?? "нужна ручная проверка")
                     + "\n" + explanation;
                 approve.IsChecked = false;
@@ -392,7 +416,7 @@ public sealed partial class MainWindow
                 if (ReferenceEquals(teachingCancellation, previewCancellation)) teachingCancellation = null;
                 teaching = false;
                 diagnostics.IsEnabled = true; stop.IsEnabled = false;
-                candidates.IsEnabled = approve.IsEnabled = true;
+                candidates.IsEnabled = true;
                 UpdateLessonControls();
                 NotifyGingerOutcome(outcome);
             }
@@ -503,11 +527,13 @@ public sealed partial class MainWindow
             }
             catch (Exception ex) { Log("Не удалось сохранить правило: " + ex.Message); }
         };
-        candidates.SelectionChanged += (_, _) => { approve.IsChecked = false; candidateFull.Text = candidates.SelectedItem as string ?? ""; };
+        candidates.SelectionChanged += (_, _) => { approve.IsChecked = false; UpdatePairControls(); };
         match.Click += async (_, _) =>
         {
             if (observation is null || candidates.SelectedItem is not string chosen || approve.IsChecked != true)
             { Log("Выбери кандидата и подтверди показанную пару."); return; }
+            if (GingerChatItem.SupplierExclusion(observation.Title) is not null || GingerChatItem.IsDeferredMark(chosen))
+            { Log("Эта пара исключена из сопоставления по метке товара."); return; }
             var before = observation; var explanation = reason.Text; var allow = remember.IsChecked == true;
             await Execute(async token =>
             {
@@ -524,24 +550,28 @@ public sealed partial class MainWindow
         review.Click += async (_, _) =>
         {
             if (queue.SelectedItem is not GingerDesktopObservation chosen) return;
-            await Execute(async token => observation = await session!.ObserveAsync(token, observation, chosen.Position));
+            await Execute(async token => observation = await session!.ReadAgentRowAsync(token, observation, chosen.Position));
         };
         run.Click += async (_, _) =>
         {
             if (permit.IsChecked != true || observation is null) { Log("Нужно разрешение на показанный прайс."); return; }
-            var authorizedSupplier = observation.Supplier; var authorizedDocument = observation.Document;
+            var pass = new GingerAgentPass(observation);
+            var verified = 0;
             string? lessonCandidate = null;
-            await Execute(async token =>
+            var outcome = await Execute(async token =>
             {
-                var visited = new HashSet<int>();
                 while (observation is not null)
                 {
                     token.ThrowIfCancellationRequested();
-                    if (observation.Supplier != authorizedSupplier || observation.Document != authorizedDocument)
-                        throw new InvalidDataException("Открыт другой прайс; разрешение не распространяется на него.");
-                    if (!visited.Add(observation.Position)) throw new InvalidDataException("Повтор строки запрещён.");
+                    var mark = pass.Visit(observation);
                     var currentPosition = observation.Position;
-                    if (!observation.Linked && session!.HasPriorAttempt(observation))
+                    if (mark is not null)
+                    {
+                        var message = $"Строка {currentPosition}: пропущена по метке {mark}.";
+                        session!.Record(message);
+                        Log(message);
+                    }
+                    else if (!observation.Linked && session!.HasPriorAttempt(observation))
                     {
                         QueueCurrent();
                         var message = $"Строка {currentPosition}: есть защитная запись прежней попытки. Повтор запрещён; оставлена для разбора.";
@@ -573,6 +603,11 @@ public sealed partial class MainWindow
                                     proposal.GetProperty("understanding").GetString() + "\n" +
                                     proposal.GetProperty("explanation").GetString();
                                 lessonCandidate = proposal.GetProperty("candidate").GetString();
+                                if (lessonCandidate is not null && GingerChatItem.IsDeferredMark(lessonCandidate))
+                                {
+                                    Log("Предложенный по уроку кандидат с пометкой МАРКА исключён.");
+                                    lessonCandidate = null;
+                                }
                                 if (lessonCandidate is not null)
                                 {
                                     if (observation.Candidates.Count(c => c == lessonCandidate) != 1)
@@ -592,11 +627,11 @@ public sealed partial class MainWindow
                                     position = observation.Position, source = observation.Title, observation_directory = observation.Directory, decision }));
                             session.Record("Основание выбора: " + decision.Explanation);
                             Log("Основание выбора: " + decision.Explanation);
-                            observation = await MatchWithoutOverlay(observation, decision.Candidate, token);
+                            observation = await MatchWithoutOverlay(observation, decision.Candidate, token, () => verified++);
                         }
                     }
                     else Log($"Строка {currentPosition} уже сопоставлена; пропускаю.");
-                    if (currentPosition >= observation.Count) break;
+                    if (currentPosition >= pass.LastPosition) break;
                     if (observation.Position == currentPosition) await Next(token);
                     else if (observation.Position != currentPosition + 1) throw new InvalidDataException("После действия выделение переместилось неожиданно.");
                 }
@@ -604,6 +639,8 @@ public sealed partial class MainWindow
                 if (session is not null) Log("Результаты: " + session.DirectoryPath);
             }, () => lessonCandidate is not null ? GingerNotificationKind.PairReady
                 : pending.Count > 0 ? GingerNotificationKind.ManualReview : GingerNotificationKind.RunFinished);
+            if (outcome is not null)
+                Log($"За этот проход просмотрено строк: {pass.Visited}. Пропущено по меткам: {pass.SkippedByMark}. Сопоставлено и проверено в Ginger: {verified}.");
             if (!fatal && lessonCandidate is not null) candidates.SelectedItem = lessonCandidate;
         };
         stop.Click += (_, _) => { _gingerCancellation?.Cancel(); if (teaching) teachingCancellation?.Cancel(); Log("Останавливаю перед следующим действием. Если сопоставление уже отправлено, сначала проверю его результат."); };

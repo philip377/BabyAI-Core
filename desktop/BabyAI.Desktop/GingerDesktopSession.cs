@@ -40,6 +40,16 @@ internal sealed class GingerDesktopSession : IDisposable
         foreach (var value in new[] { "-NoProfile", "-NonInteractive", "-STA", "-File", path }.Concat(args)) info.ArgumentList.Add(value);
         return info;
     }
+    // The agent dialog may move past an excluded source without reading the whole
+    // candidate panel. Do not relax ordinary observations or pre-match rereads.
+    public async Task<GingerDesktopObservation> ReadAgentRowAsync(CancellationToken token,
+        GingerDesktopObservation? previous = null, int? position = null, bool prepare = false)
+    {
+        var row = await ReadOnceAsync(token, previous, position, word: null, prepare: prepare);
+        token.ThrowIfCancellationRequested();
+        return GingerAgentPass.RequireNavigable(row);
+    }
+
     public async Task<GingerDesktopObservation> ObserveAsync(CancellationToken token,
         GingerDesktopObservation? previous = null, int? position = null, string? word = null, bool prepare = false,
         bool prepareFiltersOnOverflow = false, bool allowScanSearchReview = false)
@@ -113,10 +123,15 @@ internal sealed class GingerDesktopSession : IDisposable
         return observed;
     }
     public Task<GingerDesktopObservation> PrepareFiltersAsync(GingerDesktopObservation observed, CancellationToken token)
-        => ChooseSearchWord is { } choose
+    {
+        token.ThrowIfCancellationRequested();
+        if (ChooseSearchWord is null && GingerChatItem.SupplierExclusion(observed.Title) is { } mark)
+            throw new InvalidDataException($"Для строки с меткой {mark} фильтры не применяются.");
+        return ChooseSearchWord is { } choose
             ? _reasonedFilters.PrepareAsync(observed, choose,
                 (before, refreshToken) => ReadOnceAsync(refreshToken, before), ReadReasonedFilterOnceAsync, token, ReportFilter)
             : GingerDesktopFilterFlow.PrepareFiltersAsync(observed, PlanFiltersAsync, ReadFilterOnceAsync, token, ReportFilter, FilterCandidateTarget);
+    }
 
     private void ReportFilter(string message)
     {
@@ -166,6 +181,8 @@ internal sealed class GingerDesktopSession : IDisposable
         token.ThrowIfCancellationRequested();
         before.RequireComplete();
         if (before.Linked || before.Candidates.Count(c => c == candidate) != 1) throw new InvalidDataException("Пара не уникальна или строка уже сопоставлена.");
+        if (GingerChatItem.SupplierExclusion(before.Title) is not null || GingerChatItem.IsDeferredMark(candidate))
+            throw new InvalidDataException("Эта пара исключена из сопоставления по метке товара.");
         var inputDeadline = MatchInputDeadlineUtc;
         var budget = GingerMatchBudget.Create(Stopwatch.GetTimestamp(), DateTimeOffset.UtcNow, inputDeadline);
         var receipt = Path.Combine(DirectoryPath, "match-" + Guid.NewGuid().ToString("N"));
