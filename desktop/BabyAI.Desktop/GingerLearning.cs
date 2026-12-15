@@ -196,19 +196,64 @@ public sealed class GingerLearning
             key = Regex.Replace(key, @"\s+", " ").Trim();
             if (!Regex.IsMatch(key, @"\btester\b")) key += " tester";
         }
-        if (!Regex.IsMatch(key, @"\b\d+(?:[.,]\d+)? ml\b") || !Regex.IsMatch(key, @"\b(edp|edt|edc|extrait)\b"))
+        if (!HasSingleVolume(source) || !Regex.IsMatch(key, Concentration))
             return new(null, "В исходном названии не удалось подтвердить объём и концентрацию.");
-        var equal = list.Where(c => Canonical(c) == key).ToArray();
+        var vial = Regex.IsMatch(key, Volume + @".*" + VialWord);
+        if (vial && !HasExplicitVialLabel(source))
+            return new(null, "Не удалось подтвердить, что обозначение у поставщика относится к упаковке «пробирка».");
+        // Count aliases together before accepting even a literal hit. Keep the
+        // original candidate for the writer and check punctuation on both sides.
+        string ComparisonKey(string value) => vial ? Regex.Replace(value, VialWord, "пробирка") : value;
+        var expected = ComparisonKey(key);
+        var equal = list.Where(c => ComparisonKey(Canonical(c)) == expected).ToArray();
         if (equal.Length == 0) return new(null, list.Length == 0 ? "Список кандидатов пуст." :
             "Нет единственного строгого совпадения. Название для сравнения: «" + key + "». Кандидаты: " +
             string.Join("; ", list.Select(c => "«" + Canonical(c) + "»")) + ". Оставшиеся различия обозначений и порядка слов требуют проверки.");
         if (equal.Length > 1) return new(null, "В списке несколько кандидатов с одинаковыми признаками.");
         if (GingerChatItem.IsDeferredMark(equal[0])) return new(null, "Кандидат с пометкой МАРКА исключён из сопоставления.");
+        if (!HasSingleVolume(equal[0]))
+            return new(null, "У кандидата не удалось подтвердить один точный объём.");
+        if (vial && !HasExplicitVialLabel(equal[0]))
+            return new(null, "У кандидата неоднозначное обозначение упаковки «пробирка».");
         return new(new(equal[0], conditionApplied ? "dented_tester_rule" : "exact_identity",
             conditionApplied ? "Включённое правило этого поставщика: немного подмят → тестер. Остальные признаки совпали; кандидат единственный."
+                : vial ? "У обоих товаров указана пробирка (tube, vial или «пробирка»). Метку тестера проверил отдельно. Остальные признаки совпали, кандидат один."
                 : "Все признаки названия совпали с учётом обозначений и соседнего порядка концентрации/объёма и написания линейки Moschino Cheap And Chic; кандидат единственный."), "Найдено единственное строгое совпадение.");
     }
-    private static string Canonical(string title)
+    private const string VialWord = @"\b(?:tube|vial|пробирка)\b";
+    private const string Volume = @"\b\d+(?:[.,]\d+)?\s+ml\b";
+    private const string Concentration = @"\b(?:edp|edt|edc|extrait)\b";
+
+    // Check the original spelling, before token cleanup can turn .5ml into
+    // 5ml or move EDP inside a range or multiplier such as 2*2ml.
+    private static bool HasSingleVolume(string title)
+    {
+        var text = title.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+        var measure = Regex.Match(text, @"(?<![\w.,])\d{1,8}(?:[.,]\d{1,6})?\s*(?:ml|мл)\b");
+        if (!measure.Success || !Regex.IsMatch(measure.Value, "[1-9]") ||
+            Regex.Matches(text, @"\d\s*(?:ml|мл|l|л|oz|g|гр|г)\b").Count != 1 ||
+            Regex.IsMatch(text, @"\b(?:набор|комплект|set|kit|multipack|duo|trio)\b|\b\d+\s*(?:шт|pcs?|флакон\w*|bottles?|[- ]?packs?)\b"))
+            return false;
+        return !Regex.IsMatch(text[..measure.Index], @"(?:[×*/+−\-–—~≈±]|\d[.,]|(?<!\p{L})[xх]|\b(?:около|примерно|до|от|about|approx\.?)|\b\d+\s+)\s*\(?\s*$")
+            && !Regex.IsMatch(text[(measure.Index + measure.Length)..], @"^\s*\(?\s*(?:[xх×*/+−\-–—±]\s*\d|(?:примерно|approx\.?)(?!\w))");
+    }
+
+    private static bool HasExplicitVialLabel(string title)
+    {
+        var text = NormalizeAttributes(title);
+        // Only a standalone packaging suffix after a single dose. A word in
+        // the name, an alternative, negation or question is not a label.
+        if (Regex.Matches(text, VialWord).Count != 1 || Regex.Matches(text, Volume).Count != 1 ||
+            Regex.Matches(text, Concentration).Count != 1 ||
+            Regex.IsMatch(text, @"[?+/×]|\b(?:не|без|нет|или|not|non|no|without|or)\b"))
+            return false;
+        var suffix = Regex.Match(text, Concentration + @"\s+" + Volume + @"\s+(?:" + VialWord + @"|\(\s*" +
+            VialWord + @"\s*\))(?:\s+(?:tester|\(\s*tester\s*\)))?\s*$");
+        // Packaging and attributes alone cannot identify a fragrance.
+        return suffix.Success && Regex.IsMatch(text[..suffix.Index], @"\b(?!tester\b)\p{L}{2,}");
+    }
+
+    private static string NormalizeAttributes(string title)
     {
         var text = title.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
         // A spelling alias scoped to the exact brand, not general word joining.
@@ -219,9 +264,13 @@ public sealed class GingerLearning
         text = Regex.Replace(text, @"(\d)\s*(?:ml|мл)\b", "$1 ml");
         // Reorder only a single adjacent volume/concentration pair. Do not sort
         // name tokens or move attributes across words, punctuation or set components.
-        if (Regex.Matches(text, @"\b\d+(?:[.,]\d+)?\s+ml\b").Count == 1 &&
-            Regex.Matches(text, @"\b(?:edp|edt|edc|extrait)\b").Count == 1)
+        if (Regex.Matches(text, Volume).Count == 1 && Regex.Matches(text, Concentration).Count == 1)
             text = Regex.Replace(text, @"\b(\d+(?:[.,]\d+)?\s+ml)\s+(edp|edt|edc|extrait)\b", "$2 $1");
+        return text;
+    }
+    private static string Canonical(string title)
+    {
+        var text = NormalizeAttributes(title);
         // Keep every lexical token: vintage, lux, gender, concentration and flankers are not noise.
         return string.Join(" ", Regex.Matches(text, @"[\p{L}\p{N}]+(?:[.,]\d+)?").Select(m => m.Value));
     }

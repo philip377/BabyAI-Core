@@ -157,6 +157,59 @@ Check(learning.AutomaticCandidate("supplier", "Acme Bloom 30ml Travel Spray edp"
     "attributes never move across intervening words");
 Check(learning.AutomaticCandidate("supplier", volumeFirst, [concentrationFirst, volumeFirst]) is null,
     "equivalent spellings remain duplicate candidates");
+var tube = "Acme Bloom 2ml EDP tube";
+var vial = "Acme Bloom пв 2 мл (ПРОБИРКА)";
+var vialTester = vial + " (тестер)";
+var vialDecision = learning.DecideAutomatic("demo", tube, [vialTester, vial]);
+Check(vialDecision?.Candidate == vial && vialDecision.Basis == "exact_identity"
+    && vialDecision.Explanation.Contains("пробирк", StringComparison.OrdinalIgnoreCase),
+    "tube matches the original catalog vial label and explains the packaging");
+Check(learning.AutomaticCandidate("demo", vial, [tube]) == tube
+    && learning.AutomaticCandidate("demo", tube.Replace("tube", "VIAL"), [vial]) == vial,
+    "vial packaging is symmetric and case insensitive");
+Check(learning.AutomaticCandidate("demo", tube + " tester", [vial, vialTester]) == vialTester,
+    "a separate tester label is retained on both sides");
+Check(learning.AutomaticCandidate("demo", tube, [tube, vial]) is null
+    && learning.AutomaticCandidate("demo", vial, [tube, vial]) is null,
+    "two equivalent vial labels are ambiguous even with a literal match");
+foreach (var other in new[] { vialTester, "Acme Bloom edp 2ml", "Acme Bloom edp 2ml tubeless",
+    vial.Replace("2 мл", "3 мл"), vial.Replace("пв", "тв"), vial + " vintage", vial + " МАРКА",
+    vial + "?", vial + "/", vial + "+", vial.Replace("ПРОБИРКА", "не пробирка") })
+    Check(learning.AutomaticCandidate("demo", tube, [other]) is null
+        && learning.AutomaticCandidate("demo", other, [tube]) is null, "unsafe vial inference rejected: " + other);
+foreach (var uncertain in new[] { "Acme Tube Bloom edp 2ml", "Acme Bloom edp 2ml Tube Tube",
+    "Acme Bloom 5ml + edp 2ml Tube", "Acme Bloom edp 2ml без Tube", "Acme Bloom edp 2ml Tube?",
+    "Acme Bloom edp 2ml Tube / tester", "Acme Bloom edp 2ml MicroTube", "Acme Bloom edp 2ml Tube-Pack" })
+    Check(learning.AutomaticCandidate("demo", uncertain, [uncertain.Replace("Tube", "пробирка")]) is null,
+        "only a single explicit packaging label can be translated: " + uncertain);
+Check(learning.AutomaticCandidate("demo", tube + " *", [vial]) is null, "vial spelling cannot bypass supplier exclusion");
+var tubeName = "Acme Tube Bloom edp 2ml";
+Check(learning.AutomaticCandidate("demo", tubeName, [tubeName]) == tubeName,
+    "a word inside a fragrance name remains literal");
+Check(learning.AutomaticCandidate("demo", "Acme Flux 0.5ml EDP tube", ["Acme Flux пв 0.5мл пробирка"]) is not null,
+    "a complete positive decimal is preserved");
+Check(learning.AutomaticCandidate("demo", "Acme Bloom, 2ml EDP tube", [vial]) == vial,
+    "a separator after the fragrance name is not a fractional dose");
+Check(learning.AutomaticCandidate("demo", "EDP 2ml tube", ["пв 2мл пробирка"]) is null
+    && learning.AutomaticCandidate("demo", "tester EDP 2ml tube", ["тестер пв 2мл пробирка"]) is null,
+    "matching packaging and attributes alone do not identify a fragrance");
+foreach (var (bad, other) in new[] {
+    ("Acme .5ml EDP", "Acme EDP 5ml"), ("Acme ,5ml EDP", "Acme EDP 5ml"),
+    ("Acme 2*2ml EDP", "Acme 2 EDP 2ml"), ("Acme 1-2ml EDP", "Acme 1 EDP 2ml"),
+    ("Acme 2 x 2ml EDP", "Acme 2 x EDP 2ml"), ("Acme EDP 2ml × 3", "Acme EDP 2ml 3"),
+    ("Acme 1L EDP 2ml", "Acme 1L EDP 2ml"), ("Acme EDP 0ml", "Acme EDP 0ml"),
+    ("Acme 2 шт EDP 2ml", "Acme 2 шт EDP 2ml") })
+{
+    Check(learning.AutomaticCandidate("demo", bad + " tube", [other + " пробирка"]) is null
+        && learning.AutomaticCandidate("demo", other + " пробирка", [bad + " tube"]) is null,
+        "vial spelling cannot hide a composite or malformed dose: " + bad);
+    Check(learning.AutomaticCandidate("demo", bad, [other]) is null
+        && learning.AutomaticCandidate("demo", other, [bad]) is null,
+        "raw volume ambiguity must survive token cleanup: " + bad);
+}
+var veto = new GingerLearning(Path.Combine(root, "vial-revocation"));
+veto.Teach(new("demo", tube, vial, "Review this pair", false, DateTimeOffset.UtcNow));
+Check(veto.AutomaticCandidate("demo", tube, [vial]) is null, "vial spelling cannot override a revoked pair");
 var travelReview = learning.AssessAutomatic("Демопоставщик", "Mont Blanc Explorer (M) 30ml EDP Travel Spray",
     ["Mont Blanc EXPLORER (муж) edp 30ml ", "Mont Blanc EXPLORER (муж) edp 30ml (тестер)"]);
 Check(travelReview.Decision is null && travelReview.Reason.Contains("travel spray") && travelReview.Reason.Contains("муж"),
