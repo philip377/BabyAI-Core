@@ -459,6 +459,22 @@
                                 <StackPanel x:Name="ConversationStack"
                                             Padding="2,2,6,2"
                                             Spacing="4" />
+                                <StackPanel x:Name="QuickPrompts" HorizontalAlignment="Center"
+                                            MaxWidth="310" Margin="12,0" Spacing="5">
+                                    <StackPanel.Resources>
+                                        <Style TargetType="Button" BasedOn="{StaticResource IconButtonStyle}">
+                                            <Setter Property="HorizontalAlignment" Value="Stretch" />
+                                            <Setter Property="HorizontalContentAlignment" Value="Left" />
+                                            <Setter Property="Padding" Value="11,6" />
+                                            <Setter Property="CornerRadius" Value="12" />
+                                            <Setter Property="FontSize" Value="11" />
+                                            <Setter Property="Background" Value="#14FFFFFF" />
+                                        </Style>
+                                    </StackPanel.Resources>
+                                    <Button Content="Кто ты и чем можешь помочь?" Click="QuickPrompt_Click" />
+                                    <Button Content="Помоги мне разобрать задачу" Click="QuickPrompt_Click" />
+                                    <Button Content="Что ты умеешь делать локально?" Click="QuickPrompt_Click" />
+                                </StackPanel>
                                 <Border x:Name="GingerChatActivity" Visibility="Collapsed"
                                         Background="#141D2437" CornerRadius="12" Padding="12">
                                     <StackPanel Orientation="Horizontal" Spacing="9">

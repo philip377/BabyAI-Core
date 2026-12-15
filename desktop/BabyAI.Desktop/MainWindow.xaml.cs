@@ -547,10 +547,12 @@ public sealed partial class MainWindow : Window
 
     private void RenderConversation()
     {
+        var empty = _conversation.Count == 0;
+        QuickPrompts.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         ConversationText.Text = string.Join("\n\n", _conversation);
         RestoreGingerProgressTurn();
         ConversationScroller.UpdateLayout();
-        ConversationScroller.ChangeView(null, ConversationScroller.ScrollableHeight, null);
+        ConversationScroller.ChangeView(null, empty ? 0 : ConversationScroller.ScrollableHeight, null);
     }
 
     private void ApplyChatStreamState(DesktopChatState? state)

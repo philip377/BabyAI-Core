@@ -85,8 +85,8 @@ public static class ConversationTranscriptBehavior
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(18, 36, 18, 22),
-            Spacing = 7,
+            Margin = new Thickness(12, 4, 12, 0),
+            Spacing = 4,
             Children =
             {
                 new Border
@@ -118,6 +118,8 @@ public static class ConversationTranscriptBehavior
                 new TextBlock
                 {
                     Text = "Начни разговор или дай задачу",
+                    TextWrapping = TextWrapping.Wrap,
+                    TextAlignment = TextAlignment.Center,
                     FontSize = 11,
                     Foreground = Brush(255, 255, 255, 112),
                     HorizontalAlignment = HorizontalAlignment.Center,
