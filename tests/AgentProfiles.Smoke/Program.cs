@@ -188,6 +188,25 @@ Check(learning.AutomaticCandidate("demo", tubeName, [tubeName]) == tubeName,
     "a word inside a fragrance name remains literal");
 Check(learning.AutomaticCandidate("demo", "Acme Flux 0.5ml EDP tube", ["Acme Flux пв 0.5мл пробирка"]) is not null,
     "a complete positive decimal is preserved");
+var decimalTube = "Acme Bloom 1.5ml EDP tube";
+var decimalVial = "Acme Bloom пв 1,50 мл (пробирка)";
+var decimalAlias = "Acme Bloom пв 1.5 мл (пробирка)";
+Check(learning.AutomaticCandidate("demo", decimalTube, [decimalAlias, decimalVial]) is null
+    && learning.AutomaticCandidate("demo", decimalTube, [decimalVial, decimalAlias]) is null,
+    "equivalent decimal doses count as duplicates in either order");
+Check(learning.AutomaticCandidate("demo", decimalTube, [decimalVial]) == decimalVial
+    && learning.AutomaticCandidate("demo", decimalVial, [decimalTube]) == decimalTube,
+    "the original catalog spelling is retained for a unique equivalent decimal dose");
+Check(learning.AutomaticCandidate("demo", decimalTube, [decimalVial.Replace("1,50", "1,05")]) is null
+    && learning.AutomaticCandidate("demo", decimalTube, [decimalVial + " (тестер)"]) is null
+    && learning.AutomaticCandidate("demo", decimalTube, [decimalVial + " (тестер)", decimalVial]) == decimalVial,
+    "decimal dose normalization preserves significant digits and tester status");
+Check(learning.AutomaticCandidate("demo", "Acme 1,5 Bloom EDP 50.00ml", ["Acme 1,5 Bloom пв 50 мл"]) == "Acme 1,5 Bloom пв 50 мл"
+    && learning.AutomaticCandidate("demo", "Acme 1,5 Bloom EDP 50.00ml", ["Acme 1.5 Bloom пв 50 мл"]) is null,
+    "decimal notation is normalized in a measured dose only, never in the fragrance name");
+Check(learning.AutomaticCandidate("demo", "Acme Bloom EDP 0.000001ml", ["Acme Bloom пв 0,000001 мл"]) is not null
+    && learning.AutomaticCandidate("demo", "Acme Bloom EDP 0.000001ml", ["Acme Bloom пв 0,000002 мл"]) is null,
+    "the smallest supported decimal doses do not round together");
 Check(learning.AutomaticCandidate("demo", "Acme Bloom, 2ml EDP tube", [vial]) == vial,
     "a separator after the fragrance name is not a fractional dose");
 Check(learning.AutomaticCandidate("demo", "EDP 2ml tube", ["пв 2мл пробирка"]) is null

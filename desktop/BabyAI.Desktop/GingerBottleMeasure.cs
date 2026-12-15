@@ -12,7 +12,8 @@ internal readonly record struct GingerBottleMeasure(decimal Millilitres, int End
         @"(?<![\w.,])(?<amount>\d{1,8}(?:[.,]\d{1,6})?)\s*(?<unit>ml|мл|l|л)(?!\w)", Options);
     private static readonly Regex AnyQuantity = new(@"\d\s*(?:ml|мл|l|л|oz|g|гр|г)\b", Options);
     private static readonly Regex Composite = new(
-        @"\b(?:набор|комплект|set|kit|multipack|duo|trio)\b|\b\d+\s*(?:шт|pcs?|флакон\w*|bottles?|[- ]?packs?)\b", Options);
+        @"\b(?:набор|комплект|set|kit|multipack|duo|trio)\b|\b\d+\s*(?:шт|pcs?|флакон\w*|bottles?|[- ]?packs?)\b|" +
+        @"\b\d+\s*(?:[-‐‑–—]\s*)?(?:vials|tubes|пробирки|пробирок)\b", Options);
     private static readonly Regex Before = new(
         @"(?:[×*/+−\-–—~≈±]|\d[.,]|(?<!\p{L})[xх]|\b(?:около|примерно|до|от|about|approx\.?)|\b\d+\s+)\s*\(?\s*$", Options);
     private static readonly Regex After = new(

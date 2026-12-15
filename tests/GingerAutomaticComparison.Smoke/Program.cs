@@ -618,6 +618,17 @@ JsonObject PackagingReport(bool lessons, string source, string chosen)
     }
     return result;
 }
+foreach (var suffix in new[] { " (тестер)", " (тестер?)" })
+{
+    var rival = Candidate + suffix;
+    var report = Recognition();
+    report["identity_evidence"] = Identity(Source, Candidate, rival);
+    report["comparisons"]![1]!["candidate"] = rival;
+    report["comparisons"]![1]!["attributes"] = Attributes(tester: "conflict");
+    report["volume_evidence"]!["candidates"]![1]!["candidate"] = rival;
+    Check(Eligible(report, Source, [Candidate, rival]) == !suffix.Contains('?'),
+        "A questioned tester label alone cannot exclude a same-name rival.");
+}
 foreach (var spelling in new[] { "1.50ml", "0,50ml", ".50ml", "1.3.50ml" })
 {
     var changedSource = Source.Replace("50ml", spelling);
@@ -653,8 +664,14 @@ foreach (var spelling in new[] { "0.05L", "0,05 л", "50,0 мл" })
 }
 (string SourceSuffix, string CandidateSuffix, bool Veto)[] packagingCases =
 [
+    ("", " (тестер)", true), (" TECTEP", "", true),
+    (" tester", " (не тестер)", true), (" (тестер?)", " tester", true),
+    (" tester", " tester tester", true),
     (" tube", "", true), ("", " (ПРОБИРКА)", true), (" VIAL", " (тестер)", true),
     (" tube", " (пробирка)", false), (" ПРОБИРКА", " Vial", false),
+    (" (3 пробирки)", "", true), ("", " (5 пробирок)", true),
+    (" tube", " vial (3 vials)", true), (" (2 TUBES)", "", true),
+    ("", " 3‑vials", true), (" 2-пробирки", "", true),
     (" tube?", " пробирка", true), (" tube", " без пробирки (vial)", true),
     (" vial tube", " vial", true), (" tube", " (пробирка) или флакон", true),
     (" microtube", "", false), ("", " пробирка2", false),
@@ -684,6 +701,19 @@ foreach (var spelling in new[] { "0.05L", "0,05 л", "50,0 мл" })
 ];
 foreach (var lessons in new[] { false, true })
 {
+    var testedSource = Source + " TECTEP";
+    var testedTitle = Candidate + " (тестер)";
+    var tested = PackagingReport(lessons, testedSource, testedTitle);
+    if (lessons)
+    {
+        Check(!Eligible(tested, testedSource, [testedTitle], testedTitle, Lesson),
+            "Lesson regular/null fields cannot contradict two printed tester labels.");
+        var proof = tested["lesson_evidence"]!["marking_evidence"]!;
+        proof["source"]!["tester"] = new JsonObject { ["value"] = "tester", ["evidence"] = "TECTEP" };
+        proof["candidate"]!["tester"] = new JsonObject { ["value"] = "tester", ["evidence"] = "тестер" };
+    }
+    Check(Eligible(tested, testedSource, lessons ? [testedTitle] : [testedTitle, Alternative], testedTitle, lessons ? Lesson : ""),
+        "Two independently supported tester labels are compatible.");
     var named = "Acme Tube Bloom EDP 50ml";
     Check(Eligible(PackagingReport(lessons, named, Candidate), named, lessons ? [Candidate] : Candidates,
         Candidate, lessons ? Lesson : ""), "Tube in the fragrance name is not packaging evidence.");

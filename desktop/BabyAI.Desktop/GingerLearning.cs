@@ -1,4 +1,5 @@
 ﻿using System.Text.Json;
+using System.Globalization;
 using System.Text.RegularExpressions;
 namespace BabyAI.Desktop;
 
@@ -245,6 +246,11 @@ public sealed class GingerLearning
     private static string NormalizeAttributes(string title)
     {
         var text = title.Normalize(System.Text.NormalizationForm.FormKC).ToLowerInvariant();
+        // Normalize only the validated dose, before punctuation is lost. Count
+        // 1,50 ml and 1.5 ml as the same amount even when one is a literal hit.
+        if (GingerBottleMeasure.Read(text, allowLitres: false) is { } dose)
+            text = GingerBottleMeasure.Label.Replace(text,
+                dose.Millilitres.ToString("0.############################", CultureInfo.InvariantCulture) + " ml", 1);
         // A spelling alias scoped to the exact brand, not general word joining.
         text = Regex.Replace(text, @"\bmoschino\s+cheapandchic\b", "moschino cheap and chic");
         text = Regex.Replace(text, @"\bтестер\b", "tester");

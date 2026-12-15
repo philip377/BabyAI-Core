@@ -8,6 +8,8 @@ from babyai.ginger_volume_evidence import review_volume
     ('Acme 0.1L EDP', 'Acme 100 мл EDP', '100'),
     ('Acme 1 л', 'Acme 1000ML', '1000'),
     ('Acme 30 ml.', 'Acme (30мл)', '30'),
+    ('Acme No5 EDP 1.5ml tube', 'Acme No5 пв 1,50мл (пробирка)', '1.5'),
+    ('Acme 5 Tube EDP 2ml', 'Acme 5 Tube пв 2 мл', '2'),
 ])
 def test_explicit_units_and_decimal_quantities(source, target, ml):
     result = review_volume(source, [target])
@@ -35,6 +37,8 @@ def test_digits_within_words_do_not_make_the_following_measure_a_quantity(name):
     '30ml (x2)', '2x(30ml)', '2 × (30ml)', '30ml 2-pack',
     '30ml+30ml', '30ml + 30ml', '30ml 30ml', '100/50ml', '30-50ml',
     'набор 30ml', 'set 30ml', '2 шт. 30ml', '30ml 2pcs', '2 bottles 30ml',
+    '3 vials of 30ml', '30ml (3 пробирки)', '30ml (5 пробирок)', '30ml (2 TUBES)',
+    '30ml vial (3 vials)', '30ml 2-пробирки', '30ml (3‑vials)', '30ml (2tubes)',
     'примерно 100ml', '~100ml', '100ml ±5', 'about 100ml', '100ml approx.',
     '-100ml', '0ml', '100', 'EDP100ml', '100ml2', '.5ml', '1e3ml',
     '1,234.5ml', '1 250ml', '2 100ml', '12 100ml', '123 100ml', '100mi',

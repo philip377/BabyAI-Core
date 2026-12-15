@@ -79,6 +79,28 @@ internal static class GingerAutomaticComparison
         return true;
     }
 
+    // Recheck the printed labels even on a single proposal. Supplier lessons
+    // can explain a nonliteral supplier code, but cannot erase a printed tester.
+    private static bool? PrintedTester(string title)
+    {
+        var labels = CatalogTester.Matches(title);
+        if (labels.Count == 0) return false;
+        if (labels.Count != 1 || NegativeMarkingPrefix.IsMatch(title[..labels[0].Index]) ||
+            Regex.IsMatch(title[(labels[0].Index + labels[0].Length)..], @"^\s*[)\]]?\s*\?", Labels))
+            return null;
+        return true;
+    }
+
+    private static bool TesterSupported(string source, string candidate, JsonElement? markings)
+    {
+        if (PrintedTester(source) is not bool left || PrintedTester(candidate) is not bool right) return false;
+        if (markings is not { } proof) return left == right;
+        // Markings() has already verified the two extracted values agree.
+        var tester = Property(Property(proof, "candidate"), "tester");
+        var isTester = Text(Property(tester, "value"), 20) == "tester";
+        return right == isTester && (!left || isTester);
+    }
+
     internal static bool IsEligible(JsonElement result, string source, string[] candidates, string candidate, string lesson = "")
     {
         RequireText(source, 2000);
@@ -117,7 +139,8 @@ internal static class GingerAutomaticComparison
             GingerBottleMeasure.Read(source) is { } left && GingerBottleMeasure.Read(candidate) is { } right &&
             left.Millilitres == right.Millilitres &&
             !PackagingMarkers.Any(marker => marker.IsMatch(source) != marker.IsMatch(candidate)) &&
-            VialLabel(source[left.End..]) is bool vial && VialLabel(candidate[right.End..]) == vial;
+            VialLabel(source[left.End..]) is bool vial && VialLabel(candidate[right.End..]) == vial &&
+            TesterSupported(source, candidate, withLessons ? Property(Property(result, "lesson_evidence"), "marking_evidence") : null);
     }
 
     private static bool Recognition(JsonElement result, string source, string[] candidates, string candidate, bool selected)
@@ -128,6 +151,7 @@ internal static class GingerAutomaticComparison
         var identities = Identity(Property(result, "identity_evidence"), source, candidates);
         var volumes = Volume(Property(result, "volume_evidence"), source, candidates);
         var statuses = new string[candidates.Length];
+        var unresolvedTester = false;
         for (var index = 0; index < candidates.Length; index++)
         {
             var comparison = comparisons[index];
@@ -144,13 +168,18 @@ internal static class GingerAutomaticComparison
                 volumes[index] == "conflict" && attributes["volume"] != "conflict" ||
                 volumes[index] == "unknown" && attributes["volume"] != "unknown")
                 throw Invalid("Independent evidence was promoted into an unsupported comparison.");
+            // A questioned tester cannot be the sole reason to discard a
+            // same-name rival. Still validate the original report in full.
+            if (attributes["tester"] == "conflict" && attributes.Values.Count(v => v == "conflict") == 1 &&
+                !GingerChatItem.IsDeferredMark(candidates[index]) && PrintedTester(candidates[index]) is null)
+                unresolvedTester = true;
             statuses[index] = status;
         }
         var available = statuses.Where((_, index) => !GingerChatItem.IsDeferredMark(candidates[index])).ToArray();
         var unique = !GingerChatItem.IsDeferredMark(source) && available.Count(status => status == "match") == 1 && !available.Contains("unknown");
         if (selected != unique || selected && statuses[System.Array.IndexOf(candidates, candidate)] != "match")
             throw Invalid("Selected candidate contradicts the complete comparison.");
-        return unique;
+        return unique && !unresolvedTester;
     }
 
     private static bool Lesson(JsonElement result, string source, string[] candidates, string candidate, string lesson, bool selected)
@@ -268,7 +297,8 @@ internal static class GingerAutomaticComparison
         }
         return testerStatuses[selectedIndex] == "match" &&
             testerStatuses.Where((_, index) => identities[index] == "match" && index != selectedIndex)
-                .All(status => status == "conflict");
+                .All(status => status == "conflict") &&
+            candidates.Where((_, index) => identities[index] == "match").All(title => PrintedTester(title) is not null);
     }
 
     private static void RequireCatalogTesterProof(JsonElement fields, string title)

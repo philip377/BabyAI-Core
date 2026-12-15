@@ -634,8 +634,61 @@ def test_recognition_also_withdraws_packaging_match_without_lessons(marker):
     assert all(row['attributes']['variant'] == 'unknown' for row in result['comparisons'])
 
 
+@pytest.mark.parametrize('left,right,side', [
+    ('', ' (тестер)', 'кандидата'), (' TECTEP', '', 'поставщика'),
+    (' tester', ' (не тестер)', 'кандидата'), (' (тестер?)', ' tester', 'поставщика'),
+    (' tester', ' tester tester', 'кандидата'),
+])
+def test_recognition_withdraws_false_tester_agreement(left, right, side):
+    request = REQUEST | dict(lesson='', source=REQUEST['source'] + left,
+                             candidates=[REQUEST['candidates'][1] + right])
+    provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
+    result = consult(provider, request, recognize=True)
+    assert result['candidate'] is None
+    assert result['comparisons'][0]['attributes']['tester'] == 'unknown'
+    assert side in result['explanation'] and 'тестер' in result['explanation']
+
+
+@pytest.mark.parametrize('left,right', [('', ''), (' TECTEP', ' (тестер)'), (' tester', ' TESTER')])
+def test_literal_tester_guard_preserves_independently_supported_pairs(left, right):
+    request = REQUEST | dict(lesson='', source=REQUEST['source'] + left,
+                             candidates=[REQUEST['candidates'][1] + right])
+    provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
+    assert consult(provider, request, recognize=True)['candidate'] == request['candidates'][0]
+
+
+def test_missed_tester_cannot_eliminate_a_same_name_alternative():
+    ordinary = REQUEST['candidates'][1]
+    request = REQUEST | dict(lesson='', candidates=[ordinary, ordinary + ' (тестер)'])
+    provider = ScriptedProvider(request, replies={'recognition-attributes': dict.fromkeys(FIELDS, 'match')})
+    result = consult(provider, request, recognize=True)
+    assert [row['status'] for row in result['comparisons']] == ['match', 'unknown']
+    assert result['candidate'] is None
+
+
+@pytest.mark.parametrize('tester_first', [True, False])
+@pytest.mark.parametrize('label,confirmed', [(' (тестер)', True), (' (тестер?)', False)])
+def test_recognition_keeps_the_ordinary_product_only_when_the_tester_difference_is_confirmed(tester_first, label, confirmed):
+    ordinary = REQUEST['candidates'][1]
+    titles = [ordinary, ordinary + label]
+    request = REQUEST | dict(lesson='', candidates=titles[::-1] if tester_first else titles)
+
+    class TesterProvider(ScriptedProvider):
+        def generate(self, prompt):
+            data = json.loads(prompt.rsplit('\n', 1)[1])
+            if set(data) == {'supplier', 'source', 'candidate'}:
+                status = 'match' if data['candidate'] == ordinary else 'conflict'
+                return json.dumps(dict.fromkeys(FIELDS, 'match') | {'tester': status})
+            return super().generate(prompt)
+
+    result = consult(TesterProvider(request), request, recognize=True)
+    assert result['candidate'] == (ordinary if confirmed else None)
+    assert {row['attributes']['tester'] for row in result['comparisons']} == {'match', 'conflict' if confirmed else 'unknown'}
+
+
 @pytest.mark.parametrize('source,status', [('Mont Blanc Explorer 50ml EDP', 'conflict'),
-                                         ('Mont Blanc Explorer EDP', 'unknown')])
+                                         ('Mont Blanc Explorer EDP', 'unknown'),
+                                         ('Mont Blanc Explorer 30ml EDP (3 пробирки)', 'unknown')])
 def test_explicit_volume_withdraws_an_all_match_model_verdict(source, status):
     request = REQUEST | {'source': source}
     result = consult(ScriptedProvider(request), request, identity_first=True)

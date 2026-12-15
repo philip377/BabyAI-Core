@@ -69,6 +69,31 @@ def _negated_at(text, start):
     return bool(_NEGATIVE_PREFIX.search(text[:start]))
 
 
+def _printed_tester(title):
+    """Return None for a repeated, negated or questioned literal label."""
+    labels = list(_LITERAL_TESTER.finditer(title))
+    if not labels:
+        return False
+    if (len(labels) != 1 or _negated_at(title, labels[0].start())
+            or re.match(r'\s*[)\]]?\s*\?', title[labels[0].end():])):
+        return None
+    return True
+
+
+def literal_tester_warning(source, candidate, verdict):
+    """Unclear labels cannot exclude rivals. A clear difference may stand."""
+    marked = []
+    for title, side in ((source, 'поставщика'), (candidate, 'кандидата')):
+        printed = _printed_tester(title)
+        if printed is None:
+            return f'В названии {side} неоднозначная пометка тестера. Проверь статус товара.'
+        if printed:
+            marked.append(side)
+    if len(marked) == 1 and verdict != 'conflict':
+        return f'Метка тестера есть только в названии {marked[0]}. Совпадение по тестеру не подтверждено.'
+    return ''
+
+
 def _literal_bottle_concentration(title):
     """Recover only a single literal abbreviation on a single, measured item."""
     matches = list(_CANONICAL_CONCENTRATION.finditer(title))
@@ -140,13 +165,13 @@ def _parse(raw, title, literal=None, raw_fields=None):
     concentrations = _concentrations(title)
     if concentrations and concentrations != {fields['concentration']['value']}:
         fields['concentration'] = dict(value='unknown', evidence=None)
-    if fields['tester']['value'] == 'regular' and _LITERAL_TESTER.search(title):
+    printed = _printed_tester(title)
+    if printed is None or (printed and fields['tester']['value'] == 'regular'):
         fields['tester'] = dict(value='unknown', evidence=None)
     # A clipped positive label cannot prove a negated concentration/tester claim.
     # Abstain rather than infer the opposite status from a negative phrase.
-    for name, pattern in (('concentration', _CANONICAL_CONCENTRATION), ('tester', _LITERAL_TESTER)):
-        if any(_negated_at(title, match.start()) for match in pattern.finditer(title)):
-            fields[name] = dict(value='unknown', evidence=None)
+    if any(_negated_at(title, match.start()) for match in _CANONICAL_CONCENTRATION.finditer(title)):
+        fields['concentration'] = dict(value='unknown', evidence=None)
     return fields
 
 

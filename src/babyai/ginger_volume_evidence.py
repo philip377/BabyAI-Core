@@ -10,6 +10,8 @@ _MEASURE = re.compile(
 _COMPOSITE = re.compile(
     r'(?<!\w)(?:набор|комплект|set|kit|multipack|duo|trio)(?!\w)|'
     r'(?<!\w)\d+\s*(?:шт\.?|pcs?\.?|флакон\w*|bottles?|[- ]?packs?)(?!\w)|'
+    # Counted vials are not a single dose. Keep singular Tube in a name intact.
+    r'(?<!\w)\d+\s*(?:[-‐‑–—]\s*)?(?:vials|tubes|пробирки|пробирок)(?!\w)|'
     r'(?<!\w)[xх×*]\s*\d+(?!\w)',
     re.IGNORECASE,
 )
@@ -24,7 +26,7 @@ def _read(title):
     evidence = [m.group(0) for m in measures]
     result = dict(evidence=evidence, millilitres=None)
     if _COMPOSITE.search(title):
-        return dict(result, reason='Набор или количество флаконов требует отдельной проверки.')
+        return dict(result, reason='Набор или количество флаконов и пробирок требует отдельной проверки.')
     if len(measures) != 1:
         return dict(result, reason=('Не найден один явный объём в мл или л.' if not measures else
                                     'Указано несколько объёмов; состав не сводится к одному флакону.'))
