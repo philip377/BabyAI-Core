@@ -252,6 +252,7 @@ public sealed partial class MainWindow : Window
         if (message.Length == 0)
             return;
 
+        if (await TryControlChatAsync(message)) return;
         if (await TryRunBottleResearchFromChatAsync(message))
         {
             ClearGingerFollowUp();

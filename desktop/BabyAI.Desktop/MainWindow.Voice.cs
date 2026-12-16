@@ -31,6 +31,7 @@ public sealed partial class MainWindow
         if (_voiceListening || _busy)
             return;
 
+        if (!TryLeaveControl()) return;
         if (ApprovalCard.Visibility == Visibility.Visible)
         {
             ReplyText.Text = "Сначала решите текущий запрос разрешения, затем включите микрофон.";

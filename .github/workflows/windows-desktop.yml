@@ -22,6 +22,9 @@ jobs:
       - name: Test window restoration, DPI and work areas without desktop input
         shell: pwsh
         run: dotnet run --project tests/WindowFrame.Smoke/WindowFrame.Smoke.csproj -c Release
+      - name: Test UNIX Control reminders, recovery and local notification actions
+        shell: pwsh
+        run: dotnet run --project tests/UnixControl.Smoke/UnixControl.Smoke.csproj -c Release
       - name: Test Ginger diagnostics subprocess safety
         # Runs only fixed synthetic subprocesses, not a live Ginger session.
         shell: pwsh

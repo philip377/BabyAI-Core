@@ -58,6 +58,8 @@ public partial class App : Application
 
             _window.Closed += (_, _) => GingerNotifications.Dispose();
             GingerNotifications.Initialize(OpenNotificationChat);
+            if (_window is MainWindow controlWindow)
+                controlWindow.StartControl(GingerNotifications);
             _window.Activate();
             StartupDiagnostics.Log(_window is MainWindow
                 ? "MainWindow activated"

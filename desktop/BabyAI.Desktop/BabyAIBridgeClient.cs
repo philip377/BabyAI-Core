@@ -259,6 +259,23 @@ public sealed class BabyAIBridgeClient : IDisposable
     public Task SetHistoryEnabledAsync(bool enabled) =>
         ExecuteAsync("history.set_enabled", JsonSerializer.Serialize(new { enabled }));
 
+    internal async Task<string> PreviewReminderAsync(string text, DateTimeOffset now, CancellationToken token)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var json = await ExecuteAsync("control.reminder.preview",
+            JsonSerializer.Serialize(new { request_id = id, text, now }), token);
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (!root.GetProperty("ok").GetBoolean() ||
+            root.GetProperty("command").GetString() != "control.reminder.preview" ||
+            root.GetProperty("request_id").GetString() != id)
+            throw new InvalidDataException("Не удалось проверить ответ на запрос напоминания.");
+        return root.GetProperty("phrase").GetString() ?? "";
+    }
+
+    internal Task RecordControlChatAsync(string chatId, string message, string result) =>
+        ExecuteAsync("control.chat.record", JsonSerializer.Serialize(new { chat_id = chatId, message, result }));
+
     public Task RecordGingerChatAsync(string chatId, string message, string result) =>
         ExecuteAsync("ginger.chat.record", JsonSerializer.Serialize(new { chat_id = chatId, message, result }));
 

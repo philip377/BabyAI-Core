@@ -237,6 +237,7 @@ public sealed partial class MainWindow
         ProfileLabel.Visibility = labelVisibility;
         SettingsNavigationLabel.Visibility = labelVisibility;
         GingerNavigationLabel.Visibility = labelVisibility;
+        ControlNavigationLabel.Visibility = labelVisibility;
         VoiceNavigationLabel.Visibility = labelVisibility;
 
         NavigationToggleButton.HorizontalAlignment = _navigationExpanded

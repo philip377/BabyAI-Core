@@ -33,6 +33,7 @@ public sealed partial class MainWindow
             ? "История сохраняется" : "История выключена · тексты только до перезапуска";
         if (restoreTranscript || !_navigationReady || activeChat != _selectedChatId)
         {
+            _controlConversation.Reset();
             ClearGingerFollowUp();
             InvalidateGingerChatContext();
             _conversation.Clear();
@@ -69,6 +70,7 @@ public sealed partial class MainWindow
     private async Task SwitchNavigationAsync(string command, string? id = null)
     {
         if (_busy) return;
+        if (!TryLeaveControl()) return;
         if (ApprovalCard.Visibility == Visibility.Visible)
         {
             ReplyText.Text = "Сначала подтвердите или отклоните ожидающее действие.";

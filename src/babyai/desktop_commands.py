@@ -224,6 +224,17 @@ class DesktopCommands:
 
     def execute(self, command: str, payload: dict[str, object] | None = None) -> dict[str, object]:
         payload = payload or {}
+        if command == "control.reminder.preview":
+            from .control_reminder import preview_reminder
+
+            if self.config.provider != "native":
+                raise DesktopCommandError("Для разбора напоминания нужна локальная Qwen.")
+            try:
+                preview = preview_reminder(self._provider, payload)
+            except ValueError as exc:
+                raise DesktopCommandError(str(exc)) from None
+            return {"ok": True, "command": command, **preview}
+
         if command == "ginger.preview":
             # This narrow local-only command reads the OCR result from the
             # bundled read-only Ginger script. It does NOT start UI automation,

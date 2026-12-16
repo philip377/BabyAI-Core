@@ -10,8 +10,8 @@ using Microsoft.Win32;
 
 namespace BabyAI.Desktop;
 
-/// <summary>Local Windows notifications whose only activation action is opening a chat.</summary>
-internal sealed class WindowsAppNotifications : IDisposable
+/// <summary>Shared registration. Ginger opens a chat. Control uses its own occurrence tokens.</summary>
+internal sealed partial class WindowsAppNotifications : IDisposable
 {
     private const string InstalledAppId = "BabyAI.Desktop";
     private const string OpenChatAction = "open-ginger-chat";
@@ -152,6 +152,14 @@ internal sealed class WindowsAppNotifications : IDisposable
     private void HandleNotification(AppNotificationActivatedEventArgs args)
     {
         var arguments = args.Arguments;
+        if (arguments.TryGetValue("control", out var verb))
+        {
+            arguments.TryGetValue("task", out var task);
+            arguments.TryGetValue("delivery", out var delivery);
+            if (!arguments.ContainsKey("action") && ControlActivation.Parse(verb, task, delivery) is { } control)
+                QueueControl(control);
+            return;
+        }
         // Never interpret notification input as a command, consent, script, or task to run.
         if (!arguments.TryGetValue("action", out var action) || action != OpenChatAction) return;
         if (!arguments.TryGetValue("notification", out var id) || !Guid.TryParseExact(id, "N", out var notificationId)) return;
@@ -263,6 +271,8 @@ internal sealed class WindowsAppNotifications : IDisposable
             if (_disposed) return;
             _disposed = true;
             _pending.Clear();
+            _controlPending.Clear();
+            _onControl = null;
             _openChat = null;
         }
         try { if (_instance is not null && _isPrimary) _instance.Activated -= OnRedirectedActivation; }
