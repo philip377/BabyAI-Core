@@ -57,7 +57,7 @@ public static class GingerMenuAccess {
    ObservedPosition=1,Title="Exact candidate",DescriptionText="description",DefaultAction="\u0434\u0432\u043e\u0439\u043d\u043e\u0439 \u0449\u0435\u043b\u0447\u043e\u043a",
    Bounds=new[]{10,20,100,20},ActionOwner=new Accessible(),ActionChild=1}}};
  }
- public static GingerProductRow[] ReadProductRows(IntPtr root,uint owner) {
+ public static GingerProductRow[] ReadProductValues(IntPtr root,uint owner) {
   RowReads++;var rows=Rows();
   if(Inputs>0) {
    PostReads++;

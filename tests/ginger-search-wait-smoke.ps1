@@ -63,7 +63,7 @@ public static class GingerMenuAccess {
   if(next!="ready")throw new Exception("Unexpected filter-only fallback");
   return new Context {QueryWordsMatchSource=true};
  }
- public static object ReadProductRows(IntPtr w,uint p) {return new object();}
+ public static object ReadProductValues(IntPtr w,uint p) {return new object();}
  public static void RequireSameSelectedProduct(SourceRow before,SourceRow after) {
   if(!Object.ReferenceEquals(before,after))throw new Exception("Stale selected source");
  }

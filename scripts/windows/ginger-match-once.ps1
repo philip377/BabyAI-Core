@@ -67,7 +67,7 @@ try {
  Assert-MatchInputBudget
  [GingerMenuAccess]::ActivateForRead($window,$ownerId)
  Write-MatchPhase 'initial_table_started'
- $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+ $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
  [GingerMenuAccess]::RequireSameProductRows([GingerProductRow[]]$expectedRows.rows,$rows,$true)
  Write-MatchPhase 'initial_table_verified'
  if($ConfirmMatch) {
@@ -79,7 +79,7 @@ try {
   Assert-MatchInputBudget
   Write-MatchPhase 'source_focus_started'
   [void][GingerMenuAccess]::RestoreProductSelection($window,$ownerId,$rows,$sourcePosition,$true)
-  $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+  $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
   [GingerMenuAccess]::RequireActiveBlueSource($window,$ownerId,$rows,$sourcePosition)
   Write-MatchPhase 'source_blue_verified'
  }
@@ -125,7 +125,7 @@ try {
   if($reconciliationClock.Elapsed.TotalSeconds -ge $ReconciliationTimeoutSeconds){break}
   Write-MatchPhase 'post_read_started' $true ($readAttempt+1)
   try {
-   $observed=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+   $observed=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
    Write-MatchPhase 'post_read_finished' $true ($readAttempt+1)
    if($observed.Length -eq $rows.Length -and $observed[$position-1].Observation.LinkedProductText -ceq $CandidateTitle){$after=$observed;break}
   } catch {

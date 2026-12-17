@@ -42,7 +42,7 @@ public static class GingerMenuAccess {
   Pending="";PendingThenOverflow=RepeatPending=false;
   InitialFailure=PostTabFailure=""; WrongRowDocument=false;
  }
- public static GingerProductRow[] ReadProductRows(IntPtr window,uint owner) {
+ public static GingerProductRow[] ReadProductValues(IntPtr window,uint owner) {
   RowReads++;
   if(RowReads==1 && InitialFailure!="") throw new InvalidOperationException(InitialFailure);
   if(RowReads==1 && PostTabFailure!="") throw new InvalidOperationException(PostTabFailure);
@@ -77,7 +77,7 @@ public static class GingerMenuAccess {
   progress("select_recheck_table");progress("select_read_target");progress("select_dispatching");
   SelectInputs++;
   progress("select_verify_table");
-  return ReadProductRows(window,owner);
+  return ReadProductValues(window,owner);
  }
  public static void SetSearchWord(IntPtr window,uint owner,GingerCandidateSnapshot words,string word,bool enabled,bool confirmed) {
   if(!confirmed || !enabled || word!="needle" || words.Marker!="expected") throw new Exception("Wrong Filter input");

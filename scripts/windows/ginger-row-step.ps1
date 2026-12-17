@@ -65,7 +65,7 @@ if($Operation -eq 'InspectSelection') {
     return
 }
 if($Operation -in @('Recover','Compare')) {$rows=[GingerMenuAccess]::ReadProductRowsForRecovery($window,$ownerId)}
-else {$rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)}
+else {$rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)}
 $before=Save-Rows $rows 'before.json'
 if($Operation -eq 'Compare') {$result=Invoke-Journal 'compare' $before}
 elseif($Operation -eq 'Initialize') {$result=Invoke-Journal 'create' $before}
@@ -74,7 +74,7 @@ elseif($Operation -eq 'FinishReview') {
     $first=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
     Start-Sleep -Milliseconds 500
     $second=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
-    $afterRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+    $afterRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
     [GingerMenuAccess]::RequireSameProductRows($rows,$afterRows,$true)
     $reportPath=Join-Path $diagnostics 'finish-review.json'
     [pscustomobject]@{first=$first;second=$second;rows_report=[pscustomobject]@{rows=@($afterRows);process_id=$ownerId;can_write=$false}} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $reportPath -Encoding UTF8
@@ -87,7 +87,7 @@ elseif($Operation -eq 'FinishReview') {
 }
 elseif($Operation -in @('PrepareFilters','PrepareRemoval')) {
     $context=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
-    $afterRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+    $afterRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
     [GingerMenuAccess]::RequireSameProductRows($rows,$afterRows,$true)
     $reportPath=Join-Path $diagnostics 'prepare-filters.json'
     [pscustomobject]@{context=$context;rows_report=[pscustomobject]@{rows=@($afterRows);process_id=$ownerId;can_write=$false}} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $reportPath -Encoding UTF8
@@ -107,7 +107,7 @@ elseif($Operation -in @('PrepareFilters','PrepareRemoval')) {
 }
 elseif($Operation -eq 'InspectQuery') {
     $query=[GingerMenuAccess]::ReadSearchWords($window,$ownerId)
-    $afterRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+    $afterRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
     [GingerMenuAccess]::RequireSameProductRows($rows,$afterRows,$true)
     $selected=@($afterRows | Where-Object Selected)
     if($selected.Count -ne 1){throw 'Exactly one selected source required'}
@@ -117,7 +117,7 @@ elseif($Operation -eq 'InspectQuery') {
 }
 elseif($Operation -eq 'InspectSearch') {
     $context=[GingerMenuAccess]::ReadSearchContext($window,$ownerId)
-    $afterRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+    $afterRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
     [GingerMenuAccess]::RequireSameProductRows($rows,$afterRows,$true)
     $selected=@($afterRows | Where-Object Selected)
     if($selected.Count -ne 1){throw 'Exactly one selected product required'}
@@ -128,7 +128,7 @@ elseif($Operation -eq 'InspectSearch') {
 }
 elseif($Operation -eq 'Read') {
     $reading=[GingerMenuAccess]::ReadMatchingCandidates($window,$ownerId)
-    $afterRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+    $afterRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
     [GingerMenuAccess]::RequireSameProductRows($rows,$afterRows,$true)
     $path=Join-Path $diagnostics 'sample.json'
     [pscustomobject]@{rows=@($afterRows);process_id=$ownerId;can_write=$false;candidate_snapshot=$reading} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $path -Encoding UTF8
@@ -137,7 +137,7 @@ elseif($Operation -eq 'Read') {
 elseif($Operation -eq 'Recover') {
     $intent=Invoke-Journal 'recover' $before
     [void][GingerMenuAccess]::RestoreProductSelection($window,$ownerId,$rows,[int]$intent.position,$true)
-    $after=Save-Rows ([GingerMenuAccess]::ReadProductRows($window,$ownerId)) 'after.json'
+    $after=Save-Rows ([GingerMenuAccess]::ReadProductValues($window,$ownerId)) 'after.json'
     $result=Invoke-Journal 'restored' $after ([string]$intent.attempt)
 }
 elseif($Operation -eq 'Observe') {
@@ -148,7 +148,7 @@ else {
     # Persist before input. A crash, timeout or uncertain result leaves this unresolved.
     $intent=Invoke-Journal 'begin' $before
     [void][GingerMenuAccess]::SelectNextProduct($window,$ownerId,$rows,$true)
-    $after=Save-Rows ([GingerMenuAccess]::ReadProductRows($window,$ownerId)) 'after.json'
+    $after=Save-Rows ([GingerMenuAccess]::ReadProductValues($window,$ownerId)) 'after.json'
     $result=Invoke-Journal 'observe' $after ([string]$intent.attempt)
 }
 [pscustomobject]@{status=$result;diagnostics=$diagnostics;can_write=$false;products_processed=$false} | ConvertTo-Json -Depth 5

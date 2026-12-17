@@ -121,7 +121,7 @@ try {
   if($AllowSelectedPrice -and $RecentDocumentFile){$recent=Get-Content -Raw -Encoding UTF8 -LiteralPath $RecentDocumentFile | ConvertFrom-Json}
   $document=Get-PreparationDocument $window $ownerId $AllowSelectedPrice ([ref]$openingSelectedPrice) $recent
  } else {
-  $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+  $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
  }
 } catch {
  $initialFailure=$_.Exception.GetBaseException()
@@ -140,7 +140,7 @@ if($Operation -eq 'Prepare') {
  # The active tab can legitimately change the entire table. Establish the row
  # baseline only now; all later panel/search changes retain strict row guards.
  Write-ReadStage 'table_after_tab'
- $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+ $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
  if($rows.Length -eq 0){throw 'Product rows missing after tab selection; no further input'}
  foreach($row in $rows) {
   if($row.Observation.DocumentNumber -cne $document.Number -or $row.Observation.Supplier -cne $document.Supplier) {
@@ -172,7 +172,7 @@ if($Operation -eq 'Prepare') {
  # observable. Search always ends with a complete table/selection recheck.
  if($recheckPreparedTable){
   Write-ReadStage 'prepared_table'
-  $preparedRows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+  $preparedRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
   [GingerMenuAccess]::RequireSameProductRows($rows,$preparedRows,$true)
   $rows=$preparedRows
  }
@@ -218,7 +218,7 @@ if($Operation -in @('Select','Filter')) {
   Write-ReadStage 'filter_word_verified'
   Start-Sleep -Milliseconds 600
   Write-ReadStage 'table_after_input'
-  $rows=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
+  $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
  }
 }
 $searchDeadline=[Diagnostics.Stopwatch]::StartNew()
@@ -249,7 +249,7 @@ do {
    # Discard the partial context. A stale query or a newly bounded product list
    # permits another observation only, never another Select/Filter/Prepare input.
    Write-ReadStage 'table_recheck'
-   [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductRows($window,$ownerId),$true)
+   [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductValues($window,$ownerId),$true)
    # A full read on a large price can already take over ten seconds. Permit
    # exactly one fresh read rather than expiring before the first retry. The
    # desktop session's process deadline still bounds the operation.
@@ -269,7 +269,7 @@ do {
   continue
  }
  Write-ReadStage 'table_recheck'
- [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductRows($window,$ownerId),$true)
+ [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductValues($window,$ownerId),$true)
  if($second.QueryWordsMatchSource) {
   break
  }

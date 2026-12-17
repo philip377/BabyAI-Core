@@ -14,11 +14,14 @@ function Definition([string]$signature) {
     if($depth){throw 'Incomplete production definition'}
     $source.Substring($start,$end-$start)
 }
-$types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','GingerPriceDocument') |
+$types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode') |
     ForEach-Object {Definition "public sealed class $_ "}
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
 $methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
     'private static int CheckAccessibilityResult(','private static GingerSelectedProduct ReadProductSnapshot(',
+    'private static void Walk(','public static string Normalize(',
+    'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
+    'public static GingerSelectedProduct SelectNextProduct(',
     'public static GingerSelectionEvidence[] InspectProductSelection(',
     'private static GingerProductRow[] ReadProductRowsOnce(','public static GingerProductRow[] ReadProductRowsForRecovery(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
@@ -36,14 +39,18 @@ public sealed class IAccessible {
     public object[] Children=new object[0];
     public int? DeclaredWidth;
     public int accChildCount {get {CountReads++;return DeclaredWidth ?? Children.Length;}}
+    public string get_accName(object child){return Text;}
     public int get_accRole(int child){return Role;}
     public int get_accState(int child){StateReads++;return State;}
+    public int get_accRole(object child){return get_accRole((int)child);}
+    public int get_accState(object child){return get_accState((int)child);}
     public void accSelect(int flags,int child){Fixture.SelectCell(this,flags,child);}
 }
 '@ + ($types -join "`n") + @'
 
 public static class Fixture {
-    static IAccessible table,header,row;
+    static IAccessible table,header,row,failedMenu;
+    static object[] lastRows;
     static int checks,rowFetches;
     static int capacityReads,blockAt,documentReads,valuesRead;
     static ProductReadSession session;
@@ -56,7 +63,7 @@ public static class Fixture {
     static bool growTable;
     static int selects;
     static IAccessible otherRow;
-    static string postSelectChange;
+    static string postSelectChange,secondSnapshotChange;
     static bool expectPause;
     static readonly System.Diagnostics.Stopwatch sinceFirstRead=new System.Diagnostics.Stopwatch();
     static IAccessible Node(int role,params object[] children){return new IAccessible{Role=role,Children=children};}
@@ -66,7 +73,15 @@ public static class Fixture {
     static IAccessible Client(IntPtr hwnd){return table;}
     static void RequireWindow(IntPtr root,uint p){}
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
-    static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){documentReads++;return new GingerPriceDocument{Number="1",Supplier="S"};}
+    static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){
+        documentReads++;
+        if(documentReads==3 && secondSnapshotChange!=null){
+            var last=(IAccessible)table.Children[table.Children.Length-1];
+            if(secondSnapshotChange=="selection"){row.State=0;last.State=2;}
+            if(secondSnapshotChange=="linked")((IAccessible)last.Children[2]).Text="changed";
+        }
+        return new GingerPriceDocument{Number="1",Supplier=documentReads>=3 && secondSnapshotChange=="supplier"?"other":"S"};
+    }
     static string[] TableHeaders(IAccessible t){return new[]{"A","B","C"};}
     static int Column(string[] headers,params string[] names){
         if(names.Length==1)return 2;
@@ -81,6 +96,8 @@ public static class Fixture {
     }
     static int AccessibleChildren(IAccessible parent,int start,int requested,object[] result,out int obtained){
         if(throwRpc)throw new System.Runtime.InteropServices.COMException("synthetic",unchecked((int)0x80010100));
+        if(parent==failedMenu){obtained=0;return unchecked((int)0x80010100);}
+        if(parent==table)lastRows=result;
         bool target=parent==row;
         if(target){
             rowFetches++;
@@ -103,11 +120,12 @@ public static class Fixture {
     }
     static void Reset(){
         session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
+        failedMenu=null;lastRows=null;
         header=Node(28,Node(25),Node(25),Node(25));
         row=Node(28,Node(29),Node(29),Node(29));
         table=Node(24,header,row);
         rowFetches=0;forcedHresult=forcedObtained=null;growTable=throwRpc=false;
-        selects=0;postSelectChange="";expectPause=false;
+        selects=0;postSelectChange="";secondSnapshotChange=null;expectPause=false;
     }
     static void Read(){ReadSelectedProductOnce(new IntPtr(1),5);}
     static void Reject(string reason){
@@ -125,6 +143,20 @@ public static class Fixture {
     }
     static void CheckSelection(){
         var root=new IntPtr(1);
+        SelectionFixture(false);
+        var detached=ReadProductValues(root,5);
+        Check(Array.TrueForAll(detached,r=>r.Target==null),"Comparison snapshot retained a cell");
+        var next=SelectNextProduct(root,5,detached,true);
+        Check(next.ObservedRowPosition==2 && selects==1 && rowFetches==2,"Fresh target or readback lost");
+        var end=ReadProductValues(root,5);
+        Check(SelectNextProduct(root,5,end,true)==null && selects==1,"Navigation wrapped or repeated");
+        SelectionFixture(false);
+        var stale=ReadProductValues(root,5);
+        ((IAccessible)otherRow.Children[1]).Text="changed";
+        try {SelectNextProduct(root,5,stale,true);throw new Exception("Stale values accepted");}
+        catch(InvalidOperationException failure) {
+            Check(failure.Message.Contains("Selected product changed") && selects==0,"Stale snapshot dispatched input");
+        }
         foreach(bool alreadySelected in new[]{false,true}){
             var before=SelectionFixture(alreadySelected);
             expectPause=true;
@@ -173,6 +205,8 @@ public static class Fixture {
         Reset();blockAt=1;
         MustStop(delegate{ReadStableProductRows(root,5,false);},"budget exhausted");
         Check(documentReads==0 && rowFetches==0 && selects==0,"MSAA or input before preflight");
+        Reset();failedMenu=Node(12,1);
+        MustStop(delegate{Walk(failedMenu,0,"",0,new List<GingerMenuNode>());},"0x80010100");
         Reset();row.State=2;forcedHresult=unchecked((int)0x80010100);
         MustStop(delegate{ReadStableProductRows(root,5,false);},"0x80010100");
         Check(rowFetches==1 && documentReads==1 && selects==0,"Returned RPC failure retried");
@@ -197,10 +231,27 @@ public static class Fixture {
         MustStop(delegate{ReadStableProductRows(root,5,false);},"budget exhausted");
         Check(valuesRead==15*3 && documentReads==1 && selects==0,"Read beyond the first batch after pressure");
         Reset();table.Children=many;
-        var stable=ReadStableProductRows(root,5,false);
+        var stable=ReadProductRows(root,5);
         Check(stable.Length==500 && stable[0].Selected && stable[499].Target==((IAccessible)many[500]).Children[0],
             "Final product snapshot missing selection or target");
         Check(documentReads==4 && valuesRead==500*3*2 && capacityReads==70,"Two complete bounded snapshots required");
+        var detached=ReadProductValues(root,5);
+        RequireSameProductRows(stable,detached,true);
+        Check(detached.Length==500 && Array.TrueForAll(detached,r=>r.Target==null),"Live cells in comparison result");
+        Check(Array.TrueForAll(lastRows,r=>r==null) && table.Children[500]!=null,"Processed row references retained or provider changed");
+        Check(documentReads==8 && valuesRead==500*3*4 && capacityReads==140,"Detached read skipped a snapshot or a guard");
+        foreach(string mutation in new[]{"supplier","linked","selection"}){
+            Reset();row.State=2;secondSnapshotChange=mutation;
+            table.Children=new object[]{header,row,Node(28,Node(29),Node(29),Node(29))};
+            try{ReadProductValues(root,5);throw new Exception("Conflicting detached snapshot accepted");}
+            catch(InvalidOperationException failure){
+                string reason=mutation=="selection"?"Product selection changed":"Selected product changed";
+                Check(failure.Message.Contains(reason) && documentReads==4 && selects==0,"Detached read lost the "+mutation+" check");
+            }
+        }
+        Reset();row.State=2;blockAt=8;
+        MustStop(delegate{ReadProductValues(root,5);},"budget exhausted");
+        Check(rowFetches==2 && selects==0,"Last safety check skipped or retried");
         var expected=SelectionFixture(false);
         blockAt=capacityReads+1;
         MustStop(delegate{RestoreProductSelectionRows(root,5,expected,2,true,false);},"budget exhausted");

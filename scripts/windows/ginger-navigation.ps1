@@ -230,7 +230,7 @@ public static class GingerMenuAccess {
         if (count < 0 || count > 2000 - nodes.Count) throw new InvalidOperationException("Invalid child count");
         if (count == 0) return;
         object[] children = new object[count]; int obtained;
-        if (AccessibleChildren(owner, 0, count, children, out obtained) < 0 || obtained != count)
+        if (CheckAccessibilityResult(AccessibleChildren(owner, 0, count, children, out obtained)) < 0 || obtained != count)
             throw new InvalidOperationException("Incomplete accessibility read");
         foreach (object item in children) {
             IAccessible nested = item as IAccessible;
@@ -872,12 +872,12 @@ public static class GingerMenuAccess {
             if(count<1 || count>503) throw new InvalidOperationException("Product read limit exceeded");
             RequireProductReadCapacity(root,process);
             bool headerSeen=false;
-            int inspected=0;
             object[] items=FirstChildren(table,503);
             if(items.Length!=count) throw new InvalidOperationException("Product rows changed");
-            foreach(object item in items) {
-                if(inspected++%16==0) RequireProductReadCapacity(root,process);
-                IAccessible row=item as IAccessible;
+            for(int index=0;index<items.Length;index++) {
+                if(index%16==0) RequireProductReadCapacity(root,process);
+                IAccessible row=items[index] as IAccessible;
+                items[index]=null; // Do not root processed row proxies until the end of the table.
                 if(row==null) throw new InvalidOperationException("Unsupported product row");
                 int role=Convert.ToInt32(row.get_accRole(0));
                 if(role==3) continue;
@@ -982,13 +982,18 @@ public static class GingerMenuAccess {
     public static GingerProductRow[] ReadProductRows(IntPtr root,uint process) {
         return ReadStableProductRows(root,process,false);
     }
-    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput) {
+    // For comparison or journaling. Neither snapshot needs live cells. Geometry,
+    // selection and diagnostic scrolling keep their own fresh target-bearing reads.
+    public static GingerProductRow[] ReadProductValues(IntPtr root,uint process) {
+        return ReadStableProductRows(root,process,false,false);
+    }
+    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true) {
         // Equality needs values and selection flags only. Do not retain hundreds
         // of MSAA cell proxies while collecting the independent second snapshot.
         GingerProductRow[] first=ReadProductRowsOnce(root,process,false,false);
         // For desktop Select the two complete snapshots must agree across the settling pause.
         if(settleAfterInput) System.Threading.Thread.Sleep(600);
-        GingerProductRow[] second=ReadProductRowsOnce(root,process);
+        GingerProductRow[] second=ReadProductRowsOnce(root,process,false,retainTargets);
         RequireSameProductRows(first,second,true);
         return second;
     }
@@ -1127,7 +1132,7 @@ public static class GingerMenuAccess {
     // One explicit navigation step only. It does not certify candidate freshness.
     public static GingerSelectedProduct SelectNextProduct(IntPtr root,uint process,GingerProductRow[] expected,bool confirmed) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
-        GingerProductRow[] fresh=ReadProductRows(root,process);
+        GingerProductRow[] fresh=ReadProductValues(root,process);
         RequireSameProductRows(expected,fresh,true);
         int current=Array.FindIndex(fresh,r=>r.Selected);
         if(current<0 || Array.FindAll(fresh,r=>r.Selected).Length!=1)
@@ -1146,7 +1151,7 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Next product is not visibly selectable");
         RequireWindow(root,process);
         target.Target.accSelect(3,0);
-        GingerProductRow[] after=ReadProductRows(root,process);
+        GingerProductRow[] after=ReadProductValues(root,process);
         RequireSameProductRows(fresh,after,false);
         if(!after[current+1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Next product selection unverified; no automatic retry");
@@ -1272,7 +1277,7 @@ public static class GingerMenuAccess {
             }
         } finally {ReleaseDC(IntPtr.Zero,dc);}
         RequireForeground(root,process);
-        RequireSameProductRows(rows,ReadProductRows(root,process),true);
+        RequireSameProductRows(rows,ReadProductValues(root,process),true);
         if(blue*100<total*70)throw new InvalidOperationException("Source must be actively blue, not light blue; matching blocked");
     }
     private static Point CandidatePoint(IntPtr root,uint process,GingerCandidateSnapshot snapshot,GingerCatalogueCandidate target) {
@@ -1331,7 +1336,7 @@ public static class GingerMenuAccess {
         RequireMatchingInputDeadline(deadlineTimestamp,deadlineUtcTicks,stopEventName);
         if(expected==null || expected.Candidates==null || position<1 || position>expected.Candidates.Length ||
            String.IsNullOrWhiteSpace(exactTitle))throw new InvalidOperationException("Explicit candidate required");
-        GingerProductRow[] rows=ReadProductRows(root,process);
+        GingerProductRow[] rows=ReadProductValues(root,process);
         RequireSameProductRows(expectedRows,rows,true);
         GingerCandidateSnapshot fresh=ReadMatchingCandidates(root,process);
         RequireSameCandidates(expected,fresh);
@@ -1345,7 +1350,7 @@ public static class GingerMenuAccess {
            target.Bounds[2]<4 || target.Bounds[3]<4 || Normalize(target.DefaultAction)!="двойной щелчок")
             throw new InvalidOperationException("Candidate is not visibly actionable");
         RequireForeground(root,process);
-        RequireSameProductRows(rows,ReadProductRows(root,process),true);
+        RequireSameProductRows(rows,ReadProductValues(root,process),true);
         RequireSameCandidates(fresh,ReadMatchingCandidates(root,process));
         RequireForeground(root,process);
         Point point=CandidatePoint(root,process,fresh,target);
