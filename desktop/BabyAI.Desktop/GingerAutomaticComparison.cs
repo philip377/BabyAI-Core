@@ -122,6 +122,7 @@ internal static class GingerAutomaticComparison
         // A single-candidate lesson can legitimately omit volume_scope_evidence.
         // Re-read both titles even when every reported attribute is positive.
         return eligible && GingerChatItem.SupplierExclusion(source) is null && !GingerChatItem.IsDeferredMark(candidate) && !SingleToSet(source, candidate) &&
+            GingerSupplierGender.Read(source, lesson)?.Compatible(candidate) is not false &&
             GingerBottleMeasure.Read(source) is { } left && GingerBottleMeasure.Read(candidate) is { } right &&
             left.Millilitres == right.Millilitres &&
             !GingerTitleKey.AttributesOnly(GingerTitleKey.Canonical(source)) &&

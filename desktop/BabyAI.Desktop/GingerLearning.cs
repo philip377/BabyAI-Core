@@ -216,18 +216,43 @@ public sealed class GingerLearning
         // original candidate for the writer and check punctuation on both sides.
         string ComparisonKey(string value) => vial ? Regex.Replace(value, VialWord, "пробирка") : value;
         var expected = ComparisonKey(key);
-        var equal = list.Where(c => ComparisonKey(Canonical(c)) == expected).ToArray();
+        var keys = new HashSet<string>(StringComparer.Ordinal) { expected };
+        // The supplier can explain an abbreviation, not nominate an arbitrary
+        // product. The complete remaining key and all vetoes still have to agree.
+        // Count rivals across all spellings before accepting even a literal hit.
+        var gender = !conditionApplied && source.Contains('(')
+            ? GingerSupplierGender.Read(source, ComposeLanguageLessons(ReadLanguageLessons(supplier))) : null;
+        if (gender is not null)
+        {
+            keys.Add(ComparisonKey(Canonical(gender.Replace(source, gender.Label))));
+            if (gender.Code is "m" or "l")
+                keys.Add(ComparisonKey(Canonical(gender.Replace(source, gender.Code == "m" ? "мужской" : "женский"))));
+            if (gender.Code == "u")
+            {
+                keys.Add(ComparisonKey(Canonical(gender.Replace(source, "unisex"))));
+                if (gender.MayOmit) keys.Add(ComparisonKey(Canonical(gender.Replace(source, ""))));
+            }
+        }
+        var equal = list.Where(c => keys.Contains(ComparisonKey(Canonical(c)))).ToArray();
         if (equal.Length == 0) return new(null, list.Length == 0 ? "Список кандидатов пуст." :
             "Нет единственного строгого совпадения. Название для сравнения: «" + key + "». Кандидаты: " +
             string.Join("; ", list.Select(c => "«" + Canonical(c) + "»")) + ". Оставшиеся различия обозначений и порядка слов требуют проверки.");
         if (equal.Length > 1) return new(null, "В списке несколько кандидатов с одинаковыми признаками.");
         if (GingerChatItem.IsDeferredMark(equal[0])) return new(null, "Кандидат с пометкой МАРКА исключён из сопоставления.");
+        var translated = gender is not null && ComparisonKey(Canonical(equal[0])) != expected;
+        if (translated && !gender!.Compatible(equal[0]))
+            return new(null, "Обозначение пола в каталоге не подтверждено уроком поставщика.");
         if (TesterVeto(equal[0], list) is { } reason)
             return new(null, reason);
         if (!HasSingleVolume(equal[0]))
             return new(null, "У кандидата не удалось подтвердить один точный объём.");
         if (vial && !HasExplicitVialLabel(equal[0]))
             return new(null, "У кандидата неоднозначное обозначение упаковки «пробирка».");
+        if (translated)
+            return new(new(equal[0], "supplier_gender_identity",
+                $"По действующему уроку поставщика ({gender!.Code.ToUpperInvariant()}) означает «{gender.Label}». " +
+                (gender.MayOmit ? "По уроку унисекс в каталоге может быть без метки. " : "") +
+                "Остальные признаки совпали полностью. Кандидат один."), "Совпадение с учётом обозначения пола.");
         return new(new(equal[0], conditionApplied ? "dented_tester_rule" : "exact_identity",
             conditionApplied ? "Включённое правило этого поставщика: немного подмят → тестер. Остальные признаки совпали; кандидат единственный."
                 : vial ? "У обоих товаров указана пробирка (tube, vial или «пробирка»). Метку тестера проверил отдельно. Остальные признаки совпали, кандидат один."

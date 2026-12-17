@@ -5,8 +5,9 @@ from .ginger_identity_evidence import review_identity
 from .ginger_marking_evidence import literal_tester_warning
 from .ginger_volume_evidence import review_volume
 from .ginger_variant_evidence import VIAL_INSTRUCTION
-from .ginger_packaging_veto import explain_unilateral_packaging, has_single_to_set_conflict, has_unilateral_packaging_marker
-from .ginger_lesson_evidence import review_lesson_candidate, review_lesson_candidates
+from .ginger_packaging_veto import explain_unilateral_packaging
+from .ginger_lesson_evidence import _guard_variant, review_lesson_candidate, review_lesson_candidates
+from .ginger_variant_guard import variant_veto
 
 
 def _recognize(provider, supplier, source, candidates):
@@ -62,10 +63,7 @@ def _recognize(provider, supplier, source, candidates):
             # Unsupported notation cannot prove a difference either. Retaining
             # that conflict could wrongly eliminate a plausible alternative.
             attributes['volume'] = 'unknown'
-        if has_single_to_set_conflict(source, candidate):
-            attributes['variant'] = 'conflict'
-        elif attributes['variant'] == 'match' and has_unilateral_packaging_marker(source, candidate):
-            attributes['variant'] = 'unknown'
+        attributes['variant'] = _guard_variant(source, candidate, attributes['variant'])
         if note := literal_tester_warning(source, candidate, attributes['tester']):
             attributes['tester'] = 'unknown'
             tester_notes[index] = note
@@ -139,7 +137,7 @@ def _identity_abstention(scope):
     return '\n'.join(details)[:4000]
 
 
-def _unresolved_attributes(evidence, source_title, candidate_title):
+def _unresolved_attributes(evidence, source_title, candidate_title, lesson):
     labels = {'identity': 'полное название', 'volume': 'объём',
               'concentration': 'концентрация', 'tester': 'тестер', 'variant': 'версия/комплектация'}
     unresolved = []
@@ -147,6 +145,8 @@ def _unresolved_attributes(evidence, source_title, candidate_title):
         if value == 'match':
             continue
         detail = labels[key] + (': различается' if value == 'conflict' else ': не определено')
+        if key == 'variant' and (veto := variant_veto(source_title, candidate_title, lesson)):
+            detail += '. ' + veto[1].rstrip('.')
         if key == 'variant' and value == 'unknown':
             note = explain_unilateral_packaging(source_title, candidate_title)
             if note:
@@ -176,7 +176,7 @@ def _consult_identity_first(provider, supplier, source, lesson, candidates):
     result['understanding'] = "Проверены названия и пять признаков пары с учётом всех переданных уроков."
     result['lesson_evidence'] = evidence
     result['identity_evidence'] = evidence['identity_evidence']
-    unresolved = _unresolved_attributes(evidence, source, candidate)
+    unresolved = _unresolved_attributes(evidence, source, candidate, lesson)
     if unresolved:
         result['explanation'] = ('Нужна ручная проверка. Пара «' + candidate +
             '» не прошла отдельную проверку применения уроков: ' + '; '.join(unresolved) + '.')
@@ -280,7 +280,7 @@ def consult(provider, payload, *, recognize=False, identity_first=False):
         result['lesson_evidence'] = evidence
         if 'identity_evidence' in evidence:
             result['identity_evidence'] = evidence['identity_evidence']
-        unresolved = _unresolved_attributes(evidence, source, candidate)
+        unresolved = _unresolved_attributes(evidence, source, candidate, lesson)
         if unresolved:
             result['candidate'] = None
             result['explanation'] = ('Нужна ручная проверка. Предложение «' + candidate +

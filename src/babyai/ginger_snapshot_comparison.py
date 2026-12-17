@@ -5,6 +5,7 @@ from .ginger_identity_evidence import saved_identity_report
 from .ginger_lesson_evidence import _guard_variant, _review_attribute, _validate_scope_markings
 from .ginger_marking_evidence import review_markings
 from .ginger_packaging_veto import explain_unilateral_packaging
+from .ginger_variant_guard import variant_veto
 
 
 def review_snapshot(provider_factory, payload):
@@ -28,9 +29,11 @@ def review_snapshot(provider_factory, payload):
                     fields[key] = _review_attribute(provider(), key, supplier, source, lesson, title)
                 except ValueError:
                     fields[key] = 'unknown'
-            fields['variant'] = _guard_variant(source, title, fields['variant'])
+            fields['variant'] = _guard_variant(source, title, fields['variant'], lesson)
             raw_source = []
             details = []
+            if veto := variant_veto(source, title, lesson):
+                details.append(veto[1])
             try:
                 marks = review_markings(provider(), source, title, lesson=lesson, source_extractions=raw_source)
                 _validate_scope_markings(marks, source, title, lesson)
@@ -55,7 +58,7 @@ def review_snapshot(provider_factory, payload):
                 note = explain_unilateral_packaging(source, title)
                 if note:
                     details.append(note)
-            notes[title] = ' '.join(details)
+            notes[title] = ' '.join(details)[:500]  # Windows archive report field limit.
         row['physical'] = physical.get(title) if row['identity'] == 'match' else None
         row['marking_note'] = notes.get(title, '')
     inconsistent = any(reading != source_readings[0] for reading in source_readings[1:])

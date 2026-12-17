@@ -162,6 +162,57 @@ var vial = "Acme Bloom пв 2 мл (ПРОБИРКА)";
 var vialTester = vial + " (тестер)";
 var ordinaryBloom = "Acme Bloom EDP 50ml";
 var testerBloom = ordinaryBloom + " tester";
+var notation = new GingerLearning(Path.Combine(root, "notation"));
+var glossary = new GingerLearning.LanguageLesson("fixture", "Метки означают пол, где (L) - жен, (U) - унисекс, (M) - муж.\n" +
+    "Унисекс в каталоге не указан.", "Пояснение", true, DateTimeOffset.UtcNow);
+const string coded = "Nova D^Or NOVA (M) 50ml edt ТЕСТЕР";
+const string standard = "Nova D'Or NOVA (муж) тв 50ml";
+const string sample = standard + " (тестер)";
+Check(notation.AutomaticCandidate("fixture", coded, [standard, sample]) is null, "unexplained gender abbreviation is not a rule");
+notation.SaveLanguageLesson(glossary);
+Check(notation.DecideAutomatic("fixture", coded, [standard, sample]) is { Candidate: sample, Basis: "supplier_gender_identity" }
+    && notation.AutomaticCandidate("fixture", coded, [sample, standard]) == sample,
+    "scoped gender explanation preserves a repeated name and selects only a printed tester");
+Check(notation.AutomaticCandidate("other", coded, [sample]) is null &&
+    notation.AutomaticCandidate("fixture", coded, [standard]) is null &&
+    notation.AutomaticCandidate("fixture", coded, [sample, sample]) is null &&
+    notation.AutomaticCandidate("fixture", coded, [sample, coded]) is null,
+    "no cross-supplier, tester fallback, or duplicate across aliases");
+foreach (var alternative in new[] { sample.Replace("(муж)", "(жен)"), sample.Replace("(муж)", ""),
+    sample.Replace("(муж)", "(муж)?"), sample.Replace("50ml", "51ml"), sample + " vintage",
+    sample.Replace("тв", "пв"), sample + " МАРКА", sample + "?", sample.Replace("NOVA", "NOVA BLUE") })
+    Check(notation.AutomaticCandidate("fixture", coded, [alternative]) is null, "gender mapping preserves every other distinction");
+Check(notation.AutomaticCandidate("fixture", "Acme Bloom (L) 50ml EDP", [ordinaryBloom]) is null &&
+    notation.AutomaticCandidate("fixture", "Acme Bloom (U) 50ml EDP", [ordinaryBloom]) == ordinaryBloom &&
+    notation.AutomaticCandidate("fixture", "Acme Bloom (U) 50ml EDP", [ordinaryBloom, "Acme Bloom (унисекс) EDP 50ml"]) is null,
+    "only explicitly taught unisex omission and no ambiguity");
+Check(notation.AutomaticCandidate("fixture", coded, [sample.Replace("(муж)", "(мужской)")]) is not null &&
+    notation.AutomaticCandidate("fixture", coded, [sample, sample.Replace("(муж)", "(мужской)")]) is null &&
+    notation.AutomaticCandidate("fixture", "(женский) 50ml Extrait de Parfum", ["(женский) extrait de parfum 50 ml"]) is null,
+    "full labels count as aliases, never as product names");
+foreach (var ambiguous in new[] { "Унисекс в каталоге не указан?", "Унисекс в каталоге не указан.\nУнисекс указан в каталоге." })
+{
+    notation.SaveLanguageLesson(glossary with { Text = "(U) - унисекс.\n" + ambiguous });
+    Check(notation.AutomaticCandidate("fixture", "Acme Bloom (U) 50ml EDP", [ordinaryBloom]) is null,
+        "question or contradiction prevents unisex omission");
+}
+notation.SaveLanguageLesson(glossary);
+Check(notation.AutomaticCandidate("fixture", "Acme Bloom (L) 50ml Extrait de Parfum",
+        ["Acme Bloom (жен) extrait de parfum 50 ml"]) is not null &&
+    notation.AutomaticCandidate("fixture", "Acme Bloom (L) 50ml Extrait de Parfum",
+        ["Acme Bloom (жен) extrait 50 ml", "Acme Bloom (жен) parfum 50 ml", "Acme Bloom (жен) edp 50 ml"]) is null,
+    "move the full multiword concentration, never change its meaning");
+Check(notation.AutomaticCandidate("fixture", "Acme Bloom ТЕСТЕР 50ml EDP", [ordinaryBloom, testerBloom]) == testerBloom &&
+    notation.AutomaticCandidate("fixture", "Acme Bloom (тестер) EDP 50ml", [ordinaryBloom]) is null &&
+    notation.AutomaticCandidate("fixture", "Acme Bloom ТЕСТЕР 50ml EDP", [testerBloom, "Acme Bloom tester 50ml edp"]) is null &&
+    notation.AutomaticCandidate("fixture", "Acme ТЕСТЕР Bloom 50ml EDP", [testerBloom]) is null,
+    "only trailing adjacent tester attributes reorder, never the name or a competing duplicate");
+notation.SaveLanguageLesson(glossary with { Text = "(M) - жен", LessonId = Guid.NewGuid().ToString("N") });
+Check(notation.AutomaticCandidate("fixture", coded, [sample]) is null, "contradictory gender lessons abstain");
+notation.SaveLanguageLesson(glossary with { Enabled = false });
+Check(notation.AutomaticCandidate("fixture", coded, [sample]) is null, "disabled definition and unsupported inverse do not match");
+notation.SaveLanguageLesson(glossary with { Text = "(U) - унисекс" });
+Check(notation.AutomaticCandidate("fixture", "Acme Bloom (U) 50ml EDP", [ordinaryBloom]) is null, "unisex definition does not imply omission");
 var printedTesters = new GingerLearning(Path.Combine(root, "printed-testers"));
 printedTesters.Teach(new("demo", "Approved Bloom", testerBloom, "Original choice", true, DateTimeOffset.UtcNow));
 foreach (var spelling in new[] { "TECTEP", "ТЕCТEР", "тестер" })

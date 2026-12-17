@@ -184,6 +184,19 @@ public static class GingerMenuAccess {
    Reject(mode,"Selected product changed");
   Pending("word_between","do not describe",278);
   Pending("stale_query","do not describe",278);
+  Reset("stale_query");
+  var mismatch=ReadFilterOnlyContext(IntPtr.Zero,7,0,true);
+  Check(!mismatch.QueryWordsMatchSource && !mismatch.CanMatch && !mismatch.SearchCompletionVerified &&
+      mismatch.ProductRows==278 && WordReads==2 && WindowChecks==2 && CountReads==4 && ProductReads==0,
+      "A scan-only mismatch must keep the negative finding and both guarded reads");
+  bool leaked=false;
+  try {RequireSameFilterOnlyContext(mismatch,mismatch);leaked=true;} catch(InvalidOperationException) {}
+  Check(!leaked,"Scan mismatch accepted by default filter guard");
+  foreach(string mode in new[]{"word_between","count_between","state_between","document_between","row_between","source_after"}) {
+   Reset(mode);bool rejected=false;
+   try {ReadFilterOnlyContext(IntPtr.Zero,7,0,true);} catch(InvalidOperationException) {rejected=true;}
+   Check(rejected && ProductReads==0,mode+": scan review hid a conflict");
+  }
   Reject("valid_words_between","Candidate rows changed");
   foreach(string mode in new[]{"state_between","description_between","bounds_between"})Reject(mode,"Candidate rows changed");
   Reject("owner_changed","count unavailable");

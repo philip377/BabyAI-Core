@@ -42,6 +42,10 @@ _COMPARE = (
 # catalogue prefix must not disappear merely because two shorter quotes match.
 _CATALOG_ATTRIBUTE_START = re.compile(
     r'\(\s*(?:m|l|w|f|u|муж|жен|унисекс)\s*\)|'
+    # Long parenthesized labels end the name only at a physical attribute
+    # or the end of the title. Do not truncate a following edition name.
+    r'\(\s*(?:мужской|женский|unisex)\s*\)'
+    r'(?=\s*(?:\Z|(?:edp|edt|edc|parfum|extrait)\b|(?:(?:тв|пв)\s*)?\d+(?:[.,]\d+)?\s*(?:ml|мл)\b))|'
     r'(?<!\w)(?:edp|edt|edc|parfum|extrait(?:\s+de\s+parfum)?|'
     r'eau\s+de\s+(?:parfum|toilette|cologne)|парфюмерная\s+вода|'
     r'туалетная\s+вода|одеколон|tester|тестер)(?!\w)|'
@@ -52,6 +56,9 @@ _MEASURE = re.compile(r'(?<!\d)\d+(?:[.,]\d+)?\s*(?:ml|мл|l|л)(?!\w)', re.IGN
 _FINAL_YEAR = re.compile(r'\s+\(((?:19|20)[0-9]{2})\)\s*\Z')
 _STANDALONE_YEAR = re.compile(r'(?<![^\s(])(?:19|20)[0-9]{2}(?=[\s)]|\Z)')
 _NUMBER_RANGE = re.compile(r'\d{2,4}\s*[-–—/]\s*\d{2,4}')
+_DEFINITE_NAME_REASON = re.compile(
+    r'(?:полное\s+)?название(?:\s+аромата)?\s+(?:не\s+)?совпадает|'
+    r'(?:полные\s+)?названия(?:\s+ароматов)?\s+(?:(?:не\s+)?совпадают|различаются)', re.I)
 
 
 def _overlaps(left, right):
@@ -123,6 +130,43 @@ def _ask(provider, instruction, payload):
     return json.loads(raw)
 
 
+def _name_spans(title, fields):
+    """Resolve the two literal quotes together, without guessing which repeat to keep."""
+    hits = {}
+    for key, value in fields.items():
+        if value is None:
+            return None
+        if not isinstance(value, str) or not value.strip() or len(value) > 500:
+            raise ValueError("Некорректный фрагмент названия.")
+        # A lookahead counts overlapping occurrences of a multiword quote too.
+        pattern = r'(?<!\w)(?=(' + re.escape(value) + r')(?!\w))'
+        hits[key] = [m.span(1) for m in re.finditer(pattern, title)]
+    if len(hits['fragrance']) != 1:
+        return None
+    name = hits['fragrance'][0]
+    brands = [span for span in hits['brand'] if not _overlaps(span, name)]
+    if len(brands) != 1:
+        return None
+    brand = brands[0]
+    if len(hits['brand']) > 1:
+        # Only the brand may recur, wholly inside the quoted fragrance. Require
+        # the complete leading pair on both sides, including the supplier.
+        if (any(span != brand and not (name[0] <= span[0] and span[1] <= name[1])
+                for span in hits['brand'])
+                or brand[1] > name[0] or title[:brand[0]].strip() or title[brand[1]:name[0]].strip()
+                or _CATALOG_ATTRIBUTE_START.search(title[:name[1]])):
+            return None
+        # Don't lose a suffix such as an edition after a volume. A possible
+        # final (YYYY) still goes through the independent year veto below.
+        suffix = _FINAL_YEAR.sub('', title[name[1]:])
+        suffix = _CATALOG_ATTRIBUTE_START.sub(' ', suffix)
+        suffix = _MEASURE.sub(' ', suffix)  # Compact catalogue notation, e.g. тв50ml.
+        suffix = re.sub(r'(?<!\w)[tт][eе][cс][tт][eе][pр](?!\w)', ' ', suffix, flags=re.I)
+        if suffix.strip(' \t\r\n()'):
+            return None
+    return [brand, name]
+
+
 def _extract(provider, title, hints, *, lesson='', catalogue=False):
     payload = dict(title=title, catalog_brands=hints)
     instruction = _EXTRACT
@@ -132,17 +176,8 @@ def _extract(provider, title, hints, *, lesson='', catalogue=False):
     fields = _ask(provider, instruction, payload)
     if not isinstance(fields, dict) or set(fields) != {'brand', 'fragrance'}:
         raise ValueError("Модель не выделила поля названия.")
-    spans = []
-    for value in fields.values():
-        if value is None:
-            return None, None
-        if not isinstance(value, str) or not value.strip() or len(value) > 500:
-            raise ValueError("Некорректный фрагмент названия.")
-        matches = list(re.finditer(r'(?<!\w)' + re.escape(value) + r'(?!\w)', title))
-        if len(matches) != 1:
-            return None, None
-        spans.append(matches[0].span())
-    if _overlaps(*spans) or (catalogue and _unaccounted_catalogue_prefix(title, spans)):
+    spans = _name_spans(title, fields)
+    if spans is None or (catalogue and _unaccounted_catalogue_prefix(title, spans)):
         return None, None
     if _unaccounted_year(title, spans):
         separate_year = _separate_year(title, spans)
@@ -210,6 +245,10 @@ def _review_frozen_names(provider, source, candidates, lesson):
                     or not isinstance(decision['reason'], str) or not decision['reason'].strip()
                     or len(decision['reason']) > 1000):
                 raise ValueError("Модель не объяснила проверку полного названия.")
+            if (decision['identity'] == 'unknown'
+                    and _DEFINITE_NAME_REASON.fullmatch(decision['reason'].strip().rstrip('.!'))):
+                decision = dict(identity='unknown', reason=(
+                    'Модель дала противоречивый ответ. Совпадение полного названия требует проверки.'))
             if (decision['identity'] == 'match'
                     and set(_YEAR.findall(source_fields['fragrance']))
                     != set(_YEAR.findall(candidate_fields['fragrance']))):

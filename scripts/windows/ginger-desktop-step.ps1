@@ -223,6 +223,7 @@ $searchDeadline=[Diagnostics.Stopwatch]::StartNew()
 $busyObservationRetried=$false
 $pendingObservationRetried=$false
 $priorMismatch=$false
+$priorOverflowMismatch=$null
 do {
  Write-ReadStage 'search_pair'
  # A product overflow permits only a separate, verified filter-only context.
@@ -234,7 +235,11 @@ do {
   } catch {
    if($_.Exception.GetBaseException() -isnot [GingerCandidateLimitException]){throw}
    Write-ReadStage 'search_filters_only'
-   $second=[GingerMenuAccess]::ReadFilterOnlyContext($window,$ownerId,700)
+   if($AllowScanSearchReview){
+    $second=[GingerMenuAccess]::ReadFilterOnlyContext($window,$ownerId,700,$true)
+   }else{
+    $second=[GingerMenuAccess]::ReadFilterOnlyContext($window,$ownerId,700)
+   }
    $filterOnly=$true
   }
  } catch {
@@ -284,6 +289,12 @@ do {
   $selectedSource=$selected[0].Observation
   [GingerMenuAccess]::RequireSameSelectedProduct($selectedSource,$second.SearchWords.Source)
   if($Operation -eq 'Select' -and $selectedSource.ObservedRowPosition -ne $Position){throw 'Selected position changed'}
+  if($priorMismatch -and ($filterOnly -or $null -ne $priorOverflowMismatch)){
+   if(-not $filterOnly -or $null -eq $priorOverflowMismatch -or
+      $priorOverflowMismatch.ProductPanelHandle -ne $second.ProductPanelHandle -or
+      $priorOverflowMismatch.ProductRows -ne $second.ProductRows){throw 'Overflow metadata changed between rejected queries'}
+   [GingerMenuAccess]::RequireSameCandidates($priorOverflowMismatch.SearchWords,$second.SearchWords)
+  }
   if($priorMismatch -and $selectedSource.LinkedProductText -cin @('<не указано','<не указано>')){
    # Navigation evidence only. No accepted search/filter context exists for this row.
    [pscustomobject]@{process_id=$ownerId;rows=$rows} | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'before.json') -Encoding UTF8
@@ -292,6 +303,7 @@ do {
     row_count=$rows.Length;process_id=$ownerId;query_words_match_source=$false;can_match=$false;search_completion_verified=$false} | ConvertTo-Json -Depth 8
    return
   }
+  if($filterOnly){$priorOverflowMismatch=$second}
   $priorMismatch=$true
  }
  if($pendingObservationRetried){throw 'Search query differs from source after one additional observation; no input retry'}

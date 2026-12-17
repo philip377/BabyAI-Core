@@ -14,8 +14,9 @@ function Get-TestDefinition([string]$signature) {
     if($depth){throw 'Incomplete production definition'}
     $source.Substring($start,$end-$start)
 }
-$types='GingerProductRow','GingerSelectedProduct' | ForEach-Object {Get-TestDefinition "public sealed class $_ "}
+$types='GingerProductRow','GingerSelectedProduct','GingerPriceRow','GingerPriceSnapshot' | ForEach-Object {Get-TestDefinition "public sealed class $_ "}
 $methods=@(
+    'private static int[] PriceViewport(','private static GingerPriceSnapshot RevealPricePage(','private static void SamePrices(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static bool DiagnosticCellVisible(','private static int[] DiagnosticViewport(',
     'private static IntPtr DiagnosticVerticalBar(','public static GingerProductRow[] RevealDiagnosticProductRow(',
@@ -79,6 +80,13 @@ public static class DiagnosticScrollFixture {
     }
     static IntPtr SendMessageTimeoutW(IntPtr table,uint message,IntPtr operation,IntPtr bar,uint flags,uint timeout,out IntPtr result){
         Check(table==Grid && bar==Bar && message==0x0115 && flags==0x23 && timeout==1500,"Request not scoped to scrollbar");
+        if(operation.ToInt32()==2 || operation.ToInt32()==3) {
+            Check(scrolls==0 && selects==0 && stages.Count==0,"Price navigation replay");
+            scrolls++;lastRequest=operation.ToInt32();
+            if(fault!="no movement")first+=lastRequest==3 ? 12:-12;
+            result=IntPtr.Zero;
+            return fault=="timeout" ? IntPtr.Zero:new IntPtr(1);
+        }
         Check(stages.Count==1 && stages[0]=="select_scroll_dispatching" && scrolls==0,"Missing journal or replay");
         scrolls++;
         lastRequest=operation.ToInt32();
@@ -146,7 +154,40 @@ public static class DiagnosticScrollFixture {
         var result=RestoreProductSelectionRowsWithProgress(Root,5,rows,target,true,true,Journal);
         Check(result[target-1].Selected && selects==1,"Missing verified selection");
     }
+    static GingerPriceSnapshot ReadPricesOnce(IntPtr root,uint p){
+        RequireWindow(root,p);
+        var rows=new GingerPriceRow[60];
+        for(int i=0;i<rows.Length;i++) {
+            int state=0x200000 | ((i<first || i>=first+12 || (fault=="gap" && i==11)) ? 0x10000:0);
+            rows[i]=new GingerPriceRow { Number=i.ToString(),Supplier="fixture",Position=i,
+                Selected=i==selection,Included=true,RowTarget=new IAccessible(),Target=new IAccessible{Index=i,State=state} };
+        }
+        if(scrolls>0 && fault=="supplier")rows[goal].Supplier="other";
+        if(scrolls>0 && fault=="selection changed")rows[0].Selected=true;
+        return new GingerPriceSnapshot{Rows=rows,TableHandle=Grid.ToInt64()};
+    }
+    static void CheckPrices(){
+        foreach(int to in new[]{5,23}) {
+            Reset("",8,to);
+            if(to==5)first=16;
+            var before=ReadPricesOnce(Root,5);
+            var after=RevealPricePage(Root,5,before,before.Rows[to]);
+            Check(after.Rows[to].Target.State==0x200000 && after.Rows[8].Selected &&
+                lastRequest==(to==5?2:3) && scrolls==1 && selects==0,"Adjacent supplier page");
+        }
+        foreach(string error in new[]{"background","gap","edit","duplicate","unlisted","distant","already visible",
+            "timeout","no movement","selection changed","supplier","late background"}) {
+            int to=error=="distant"?40:error=="already visible"?9:23;
+            Reset(error,8,to);
+            var before=ReadPricesOnce(Root,5);
+            if(error=="unlisted")before.Rows[to].Included=false;
+            int sent=(error=="timeout" || error=="no movement" || error=="selection changed" ||
+                error=="supplier" || error=="late background") ? 1:0;
+            Block(()=>RevealPricePage(Root,5,before,before.Rows[to]),sent);
+        }
+    }
     public static int Run(){
+        CheckPrices();
         // Recreate a pre-dispatch failure at row 1 while rows 7-18 are visible.
         Reset("",7,1);
         Check(Snapshot()[0].Target.State==2162688,"Unexpected initial state");

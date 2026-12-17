@@ -446,6 +446,49 @@ public static class GingerMenuAccess {
                 throw new InvalidOperationException("Price row changed; selection blocked");
         }
     }
+    private static int[] PriceViewport(GingerPriceSnapshot snapshot) {
+        int first=-1,last=-1;
+        for(int i=0;i<snapshot.Rows.Length;i++) {
+            GingerPriceRow row=snapshot.Rows[i];
+            int state=Convert.ToInt32(row.Target.get_accState(0));
+            if(row.Position!=i || (state & (1|0x8000))!=0 || (state & 0x200000)==0)
+                throw new InvalidOperationException("Price viewport is not readable");
+            if((state & 0x10000)!=0) continue;
+            if(first<0) first=i;
+            else if(last+1!=i) throw new InvalidOperationException("Discontinuous price viewport");
+            last=i;
+        }
+        if(first<0) throw new InvalidOperationException("No visible supplier cells");
+        return new[]{first,last};
+    }
+    // At most one verified neighbouring page, never a click on an offscreen cell.
+    // Scrolling only reveals the row. Selection and opening still have separate gates.
+    private static GingerPriceSnapshot RevealPricePage(IntPtr root,uint process,GingerPriceSnapshot before,
+        GingerPriceRow target) {
+        int[] range=PriceViewport(before);
+        int size=range[1]-range[0]+1, index=target.Position;
+        bool down=index>range[1];
+        if(!target.Included || index<0 || index>=before.Rows.Length || before.Rows[index]!=target ||
+            (index>=range[0] && index<=range[1]) || index<range[0]-size || index>range[1]+size)
+            throw new InvalidOperationException("Price outside adjacent page; navigation blocked");
+        IntPtr table=new IntPtr(before.TableHandle);
+        IntPtr bar=DiagnosticVerticalBar(root,process,table);
+        int[] current=PriceViewport(before);
+        if(range[0]!=current[0] || range[1]!=current[1] || DiagnosticVerticalBar(root,process,table)!=bar)
+            throw new InvalidOperationException("Price viewport changed before navigation");
+        RequireForeground(root,process);
+        IntPtr result;
+        // WM_VSCROLL SB_PAGEDOWN / SB_PAGEUP, scoped to this grid and child bar.
+        if(SendMessageTimeoutW(table,0x0115,new IntPtr(down ? 3 : 2),bar,0x23,1500,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("Price scroll outcome unknown; do not retry");
+        GingerPriceSnapshot after=ReadPricesOnce(root,process);
+        SamePrices(before,after,true);
+        int[] visible=PriceViewport(after);
+        if(DiagnosticVerticalBar(root,process,table)!=bar || index<visible[0] || index>visible[1] ||
+            (down ? visible[0]<=range[0] : visible[0]>=range[0]))
+            throw new InvalidOperationException("Price scroll unverified; do not retry");
+        return after;
+    }
     public static GingerPriceSnapshot SelectPrice(IntPtr root, uint process, GingerPriceSnapshot expected,
         string number, bool navigationConfirmed) {
         if(!navigationConfirmed) throw new InvalidOperationException("Navigation confirmation required");
@@ -464,6 +507,12 @@ public static class GingerMenuAccess {
         SamePrices(fresh,last,true);
         target=Array.Find(last.Rows,r=>r.Number==number && r.Included);
         int state=Convert.ToInt32(target.Target.get_accState(0));
+        if((state & 0x10000)!=0) {
+            last=RevealPricePage(root,process,last,target);
+            target=Array.Find(last.Rows,r=>r.Number==number && r.Included);
+            state=Convert.ToInt32(target.Target.get_accState(0));
+            RequireForeground(root,process);
+        }
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Price row is not visibly selectable");
         RequireWindow(root,process);
@@ -1281,6 +1330,34 @@ public static class GingerMenuAccess {
             }
             if(earlier && same && actual[actual.Count-1].Value==expected[expected.Count-2].Value)return true;
         }
+        // The panel may show the parentheses of (L)/(M)/(U) only once and
+        // keep the words of a final two- or three-word note. Accept only the
+        // loss of that second, complete pair. Nothing inside the note or in
+        // the name, dose, strength or tester label can be dropped or reordered.
+        if(actual.Count==expected.Count-2 && expected.Count>=11 &&
+           expected[expected.Count-1].Value==")") {
+            for(int length=2;length<=3;length++) {
+                int note=expected.Count-length-2;
+                if(expected[note].Value!="(")continue;
+                int strength=note-1;
+                if(System.Text.RegularExpressions.Regex.IsMatch(expected[strength].Value,@"^(?:тестер|tester|tectep)$"))strength--;
+                int gender=strength-5;
+                if(gender<1 || expected[gender].Value!="(" || expected[gender+2].Value!=")" ||
+                   !System.Text.RegularExpressions.Regex.IsMatch(expected[gender+1].Value,@"^[lmu]$") ||
+                   !System.Text.RegularExpressions.Regex.IsMatch(expected[gender+3].Value,@"^[0-9]+$") ||
+                   !System.Text.RegularExpressions.Regex.IsMatch(expected[gender+4].Value,@"^(?:ml|мл)$") ||
+                   !System.Text.RegularExpressions.Regex.IsMatch(expected[strength].Value,@"^(?:edp|edt|тв|пв)$"))continue;
+                bool same=true;
+                for(int i=0;i<actual.Count;i++) {
+                    string token=expected[i<note ? i : i+1].Value;
+                    if(actual[i].Value!=token || (i<gender && (token=="(" || token==")")) ||
+                       (i>=note && !System.Text.RegularExpressions.Regex.IsMatch(token,@"^\p{L}+$"))) {
+                        same=false;break;
+                    }
+                }
+                if(same)return true;
+            }
+        }
         // Some supplier set titles end with "(L) (30ml EDP + 5ml" (no closing
         // bracket in the source). Ginger can list the reused "(" and "ml" only
         // once. Prove this exact suffix, including both amounts and the plus.
@@ -1429,7 +1506,7 @@ public static class GingerMenuAccess {
         RequireSameSearchContext(first,second);
         return second; // A stable query and result list still cannot certify search completion.
     }
-    private static GingerFilterOnlyContext ReadFilterOnlyContextOnce(IntPtr root,uint process) {
+    private static GingerFilterOnlyContext ReadFilterOnlyContextOnce(IntPtr root,uint process,bool allowScanSearchReview) {
         GingerCandidateSnapshot words=ReadCandidatesOnce(root,process,true);
         long productPanel=0,productRows=-1;
         foreach(IntPtr hwnd in Windows(root,process)) {
@@ -1459,29 +1536,32 @@ public static class GingerMenuAccess {
         // source/count/window first, then request a fresh full read, not a filter.
         if(productRows<=256) throw new GingerSearchPendingException("Candidate list is within the read limit; complete observation required");
         bool lexical=SearchWordsDescribeSource(Array.ConvertAll(words.Candidates,row=>row.Title),afterSource.Title);
-        if(!lexical) throw new GingerSearchPendingException("Search words do not describe selected source");
+        // A scan can retain the mismatch as evidence for deferral. It still
+        // cannot read the overflowing list, enable a filter or approve a pair.
+        if(!lexical && !allowScanSearchReview) throw new GingerSearchPendingException("Search words do not describe selected source");
         return new GingerFilterOnlyContext {SearchWords=words,ProductPanelHandle=productPanel,
             ProductRows=productRows,QueryWordsMatchSource=lexical};
     }
-    private static void RequireSameFilterOnlyContext(GingerFilterOnlyContext first,GingerFilterOnlyContext second) {
+    private static void RequireSameFilterOnlyContext(GingerFilterOnlyContext first,GingerFilterOnlyContext second,bool allowScanSearchReview=false) {
         foreach(GingerFilterOnlyContext context in new[] {first,second}) {
-            if(context==null || context.CanMatch || context.SearchCompletionVerified || !context.QueryWordsMatchSource ||
+            if(context==null || context.CanMatch || context.SearchCompletionVerified || (!context.QueryWordsMatchSource && !allowScanSearchReview) ||
                context.ProductRows<=256 || context.ProductPanelHandle<=0 || context.SearchWords==null ||
                context.SearchWords.PanelHandle<=0 || context.ProductPanelHandle==context.SearchWords.PanelHandle ||
                context.SearchWords.CanMatch || context.SearchWords.IdentityVerified || context.SearchWords.SearchCompletionVerified ||
                context.SearchWords.Source==null || context.SearchWords.Source.CanMatch || context.SearchWords.Source.IdentityVerified)
                 throw new InvalidOperationException("Invalid filter-only context");
         }
-        if(first.ProductPanelHandle!=second.ProductPanelHandle || first.ProductRows!=second.ProductRows)
+        if(first.ProductPanelHandle!=second.ProductPanelHandle || first.ProductRows!=second.ProductRows ||
+           first.QueryWordsMatchSource!=second.QueryWordsMatchSource)
             throw new InvalidOperationException("Candidate metadata changed between filter-only observations");
         RequireSameCandidates(first.SearchWords,second.SearchWords);
     }
-    public static GingerFilterOnlyContext ReadFilterOnlyContext(IntPtr root,uint process,int settleMilliseconds) {
+    public static GingerFilterOnlyContext ReadFilterOnlyContext(IntPtr root,uint process,int settleMilliseconds,bool allowScanSearchReview=false) {
         if(settleMilliseconds<0 || settleMilliseconds>1000) throw new ArgumentOutOfRangeException("settleMilliseconds");
-        GingerFilterOnlyContext first=ReadFilterOnlyContextOnce(root,process);
+        GingerFilterOnlyContext first=ReadFilterOnlyContextOnce(root,process,allowScanSearchReview);
         if(settleMilliseconds>0) System.Threading.Thread.Sleep(settleMilliseconds);
-        GingerFilterOnlyContext second=ReadFilterOnlyContextOnce(root,process);
-        RequireSameFilterOnlyContext(first,second);
+        GingerFilterOnlyContext second=ReadFilterOnlyContextOnce(root,process,allowScanSearchReview);
+        RequireSameFilterOnlyContext(first,second,allowScanSearchReview);
         return second;
     }
     public static GingerMatchingView InspectMatching(IntPtr root,uint process) {

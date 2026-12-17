@@ -112,7 +112,7 @@ def _literal_bottle_concentration(title):
 
 
 class InvalidMarkingQuote(ValueError):
-    """The model supplied unusable evidence for a recognized marking."""
+    """The model supplied evidence that cannot support its claimed value."""
 
 
 def _parse(raw, title, literal=None, raw_fields=None):
@@ -132,9 +132,22 @@ def _parse(raw, title, literal=None, raw_fields=None):
                 or not isinstance(field['value'], str) or field['value'] not in allowed):
             raise ValueError('Некорректный признак концентрации или тестера.')
         value, evidence = field['value'], field['evidence']
+        # Qwen sometimes serializes a missing nullable quote as "" instead
+        # of JSON null. This cannot support any positive marking. Never
+        # normalize whitespace, an invented quote or a required citation.
+        if evidence == '':
+            nullable_tester = name == 'tester' and value in ('unknown', 'regular')
+            # Do not let a malformed abstention trigger literal recovery.
+            absent_strength = (name == 'concentration' and value == 'unknown'
+                               and not literal and not _concentrations(title))
+            if nullable_tester or absent_strength:
+                field['evidence'] = evidence = None
         if value == 'unknown':
             if evidence is not None:
-                raise ValueError('Неизвестный признак не должен содержать подтверждающий фрагмент.')
+                # Defer the whole comparison via the existing quote veto.
+                # Dropping the quote here could let literal recovery turn an
+                # invalid abstention into a positive concentration verdict.
+                invalid_quote = True
         elif evidence is None:
             if name != 'tester' or value != 'regular':
                 raise ValueError('Для известного обозначения нужен фрагмент исходной строки.')

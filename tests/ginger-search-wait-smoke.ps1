@@ -16,7 +16,11 @@ public class SearchWords {
  public SourceRow Source=GingerMenuAccess.OriginalRows[0].Observation;
  public string[] Candidates=new[]{"previous", "query"};
 }
-public class Context { public bool QueryWordsMatchSource; public SearchWords SearchWords=new SearchWords(); }
+public class Context {
+ public bool QueryWordsMatchSource;
+ public long ProductRows=278,ProductPanelHandle=20;
+ public SearchWords SearchWords=new SearchWords();
+}
 public class GingerUiBusyException : Exception { }
 public class GingerCandidateLimitException : Exception { }
 public class GingerSearchPendingException : InvalidOperationException {
@@ -44,9 +48,15 @@ public static class GingerMenuAccess {
   if(next!="ready" && next!="stale")throw new Exception("Unknown full fixture");
   return new Context {QueryWordsMatchSource=next=="ready"};
  }
- public static Context ReadFilterOnlyContext(IntPtr w,uint p,int pause) {
+ public static Context ReadFilterOnlyContext(IntPtr w,uint p,int pause,bool allowScanSearchReview=false) {
   if(pause!=700)throw new Exception("Filter settling pause removed");
   string next=Next(Filter,FilterReads++,FilterDefault);
+  if(allowScanSearchReview && (next=="stale" || next=="count_changed" || next=="words_changed")) {
+   var ctx=new Context {QueryWordsMatchSource=false};
+   if(next=="count_changed")ctx.ProductRows++;
+   if(next=="words_changed")ctx.SearchWords.Candidates[0]="different";
+   return ctx;
+  }
   if(next=="stale")throw new GingerSearchPendingException("Search words do not describe selected source");
   if(next=="bounded")throw new GingerSearchPendingException("Candidate list is within the read limit; complete observation required");
   if(next=="changed")throw new InvalidOperationException("Filter context changed");
@@ -56,6 +66,10 @@ public static class GingerMenuAccess {
  public static object ReadProductRows(IntPtr w,uint p) {return new object();}
  public static void RequireSameSelectedProduct(SourceRow before,SourceRow after) {
   if(!Object.ReferenceEquals(before,after))throw new Exception("Stale selected source");
+ }
+ public static void RequireSameCandidates(SearchWords before,SearchWords after) {
+  RequireSameSelectedProduct(before.Source,after.Source);
+  if(String.Join("|",before.Candidates)!=String.Join("|",after.Candidates))throw new Exception("Different search words");
  }
  public static void RequireSameProductRows(object before,object after,bool selected) {
   if(!selected || !Object.ReferenceEquals(before,OriginalRows))throw new Exception("Original table/selection guard removed");
@@ -103,7 +117,8 @@ function Invoke-SearchFixture {
    foreach($mismatch in $mismatches) {
     Require ($mismatch.status -ceq 'rejected_source_query' -and $mismatch.can_match -eq $false -and
      $mismatch.query_words_match_source -eq $false -and $mismatch.source.Title -ceq 'Synthetic Aster 50 ml' -and
-     (@($mismatch.words) -join '|') -ceq 'previous|query') 'Rejected query diagnostic lost source, words or non-authorizing status'
+     ((@($mismatch.words) -join '|') -ceq 'previous|query' -or
+       ($ExpectedError -eq 'Different search words' -and (@($mismatch.words) -join '|') -ceq 'different|query'))) 'Rejected query diagnostic lost source, words or non-authorizing status'
    }
    [IO.File]::Delete($mismatchPath)
   }
@@ -171,6 +186,15 @@ $never=Invoke-SearchFixture -Full @() -FullDefault 'stale' -ExpectedError 'Searc
 Require ($never.Reads -eq 2 -and $never.Guards -eq 2 -and $never.Mismatches -eq 2) 'Stale observation exceeded its one extra read or lost diagnostic evidence'
 $scan=Invoke-SearchFixture -Full @('stale','stale') -AllowScanSearchReview -ExpectReview
 Require ($scan.Reads -eq 2 -and $scan.Guards -eq 2 -and $scan.Mismatches -eq 2) 'Scan review lacks two independently guarded mismatches'
+$wide=Invoke-SearchFixture -Full @('overflow','overflow') -Filter @('stale','stale') -AllowScanSearchReview -ExpectReview
+Require ($wide.Reads -eq 2 -and $wide.Filters -eq 2 -and $wide.Guards -eq 2 -and $wide.Mismatches -eq 2) 'Repeated overflow mismatch cannot be silently promoted or halt scan'
+$wideFresh=Invoke-SearchFixture -Full @('overflow','overflow') -Filter @('stale','ready') -AllowScanSearchReview
+Require ($wideFresh.Reads -eq 2 -and $wideFresh.Filters -eq 2 -and $wideFresh.Guards -eq 2 -and $wideFresh.Mismatches -eq 1) 'A resolved mismatch must use the fresh context'
+$null=Invoke-SearchFixture -Full @('overflow','overflow') -Filter @('stale','count_changed') -AllowScanSearchReview -ExpectedError 'Overflow metadata changed'
+$null=Invoke-SearchFixture -Full @('overflow','overflow') -Filter @('stale','words_changed') -AllowScanSearchReview -ExpectedError 'Different search words'
+$null=Invoke-SearchFixture -Full @('overflow','stale') -Filter @('stale') -AllowScanSearchReview -ExpectedError 'Overflow metadata changed'
+$null=Invoke-SearchFixture -Full @('stale','overflow') -Filter @('stale') -AllowScanSearchReview -ExpectedError 'Overflow metadata changed'
+$null=Invoke-SearchFixture -Full @('overflow','overflow') -Filter @('stale','stale') -AllowScanSearchReview -ConflictGuard 2 -ExpectedError 'Rows changed'
 $conflict=Invoke-SearchFixture -Full @('stale','stale') -AllowScanSearchReview -ConflictGuard 2 -ExpectedError 'Rows changed'
 Require ($conflict.Guards -eq 2 -and $conflict.Mismatches -eq 1) 'Changed table became skippable'
 $pendingThenStale=Invoke-SearchFixture -Full @('overflow','stale','ready') -Filter @('bounded') -ExpectedError 'Search query differs from source after one additional observation; no input retry'

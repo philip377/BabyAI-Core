@@ -406,6 +406,71 @@ internal static class Program
         }));
         return new(path, JsonSerializer.SerializeToElement(body));
     }
+    private static async Task NameCoverageCases(string root)
+    {
+        const string word = "Листопад";
+        const string source = "Альфа Листопад EDT 50ml";
+        static GingerDesktopObservation Snapshot(string directory, int count, int hits)
+        {
+            var observed = Observation(directory, count, word: word, sourceTitle: source);
+            if (observed.NeedsFilters) return observed;
+            var data = JsonSerializer.SerializeToNode(observed.Data)!;
+            for (var i = 0; i < hits; i++)
+                data["candidates"]![i]!["Title"] = $"Альфа ЛИСТОПАД {i} (листопад)";
+            return new(directory, JsonSerializer.SerializeToElement(data));
+        }
+
+        foreach (var (count, hits, role, veto) in new[] {
+            (11, 0, "name", true), (11, 11, "name", true),
+            (256, 0, "name", true), (256, 256, "name", true),
+            (11, 1, "name", false), (11, 10, "name", false),
+            (10, 0, "name", false), (0, 0, "name", false), (257, 0, "name", false),
+            (11, 0, "brand", false), (11, 11, "variant", false)
+        })
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(root, $"coverage-{count}-{hits}-{role}")).FullName;
+            var observed = Snapshot(folder, count, hits);
+            JsonElement reply = default;
+            var planner = new GingerSearchWordPlanner((request, token) => {
+                Check(!request.TryGetProperty("candidates", out _), "Local title check exposed candidate titles");
+                reply = Reply(request, word, role);
+                return Task.FromResult(reply);
+            }, _ => [], _ => Task.CompletedTask, "coverage-chat", "coverage-run");
+            var decision = await planner.ChooseAsync(observed, [], CancellationToken.None);
+            Check(decision.Word == (veto ? null : word) && decision.RequireCurrent is not null,
+                $"Wrong complete-list veto for {hits}/{count} {role}");
+            var id = reply.GetProperty("request_id").GetString();
+            using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(folder, $"search-decision-{id}.json")));
+            var evidence = saved.RootElement;
+            Check(JsonElement.DeepEquals(evidence.GetProperty("result"), reply) &&
+                evidence.GetProperty("observation_directory").GetString() == folder &&
+                evidence.GetProperty("request").GetProperty("request_id").GetString() == id &&
+                evidence.GetProperty("request").GetProperty("candidate_count").GetInt64() == count &&
+                evidence.GetProperty("local_review_reason").GetString() == (veto ? decision.Reason : null),
+                "Local coverage check lost the raw response, host reason or observation binding");
+            if (veto)
+            {
+                Check(decision.Reason.Contains(hits == 0 ? $"ни в одном из {count}" : $"во всех {count}") &&
+                    decision.Reason.Contains(word) && decision.Reason.Contains("ручная проверка"),
+                    "Local review lacks its factual scope or reason");
+                await Rejected(async () => { await planner.ChooseAsync(
+                    observed, [new(word, count + 1, count)], CancellationToken.None); }, "repeated word hidden as veto");
+                Check(Directory.GetFiles(folder, "search-decision-*").Length == 1, "Repeat saved as a new decision");
+            }
+        }
+        // A refusal is tied to the exact candidate list, even if its length did not change.
+        var path = Directory.CreateDirectory(Path.Combine(root, "coverage-refresh")).FullName;
+        var before = Snapshot(path, 11, 0);
+        var refused = new GingerSearchWordPlanner((request, _) => Task.FromResult(Reply(request, word)),
+            _ => [], _ => Task.CompletedTask, "chat", "run");
+        var actions = 0;
+        await Rejected(() => new GingerReasonedFilterFlow().PrepareAsync(before, refused.ChooseAsync,
+            (_, _) => Task.FromResult(Snapshot(path, 11, 1)),
+            (input, _, _) => { actions++; return Task.FromResult(input); }, CancellationToken.None),
+            "changed title after local refusal");
+        Check(actions == 0, "A changed candidate list dispatched a star");
+    }
+
     public static async Task Main()
     {
         var root = Path.Combine(Path.GetTempPath(), "BabyAI-SearchPlanner-" + Guid.NewGuid().ToString("N"));
@@ -475,6 +540,7 @@ internal static class Program
             Check(nullDecision.Word is null, "Manual-review decision became an action");
             await EvidenceContractCases(consult => Planner(consult), observed, root);
             await AttributeRoleCases(root);
+            await NameCoverageCases(root);
             var nonexistent = Observation(Path.Combine(root, "missing-directory"));
             await Rejected(async () => { await planner.ChooseAsync(nonexistent, [], CancellationToken.None); }, "failed evidence save");
 

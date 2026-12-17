@@ -8,7 +8,7 @@ internal static class GingerTitleKey
 {
     internal const string VialWord = @"\b(?:tube|vial|пробирка)\b";
     internal const string Volume = @"\b\d+(?:[.,]\d+)?\s+ml\b";
-    internal const string Concentration = @"\b(?:edp|edt|edc|extrait)\b";
+    internal const string Concentration = @"\b(?:edp|edt|edc|extrait(?:\s+de\s+parfum)?)\b";
 
     // Veto attribute-only fragments. An arbitrary supplier code in a taught
     // pair need not be a standard retail title or even contain a measure.
@@ -17,7 +17,7 @@ internal static class GingerTitleKey
         if (!Regex.IsMatch(key, Volume)) return false;
         var remainder = Regex.Replace(Regex.Replace(key, Volume, " "), Concentration, " ");
         remainder = Regex.Replace(remainder, VialWord, " ");
-        remainder = Regex.Replace(remainder, @"\b(?:tester|муж|жен|unisex|унисекс|m|l|u|vintage|винтаж|lux|travel|spray)\b", " ");
+        remainder = Regex.Replace(remainder, @"\b(?:tester|муж(?:ской)?|жен(?:ский)?|unisex|унисекс|m|l|u|vintage|винтаж|lux|travel|spray)\b", " ");
         return !Regex.IsMatch(remainder, @"\p{L}");
     }
 
@@ -58,10 +58,18 @@ internal static class GingerTitleKey
         text = Regex.Replace(text, @"\bтв\b", "edt");
         text = Regex.Replace(text, @"\bпв\b", "edp");
         text = Regex.Replace(text, @"(\d)\s*(?:ml|мл)\b", "$1 ml");
-        // Reorder only a single adjacent volume/concentration pair. Do not sort
-        // name tokens or move attributes across words, punctuation or set components.
+        // Move the entire phrase. Splitting "extrait de parfum" at "extrait"
+        // would put the dose inside the name of the concentration.
         if (Regex.Matches(text, Volume).Count == 1 && Regex.Matches(text, Concentration).Count == 1)
-            text = Regex.Replace(text, @"\b(\d+(?:[.,]\d+)?\s+ml)\s+(edp|edt|edc|extrait)\b", "$2 $1");
+        {
+            text = Regex.Replace(text, "(" + Volume + @")\s+(" + Concentration + ")", "$2 $1");
+            // Only a single, affirmative tester label immediately before a
+            // complete trailing dose. Never strip it or move it across a name.
+            if (GingerTesterLabel.Read(title) is true)
+                text = Regex.Replace(text,
+                    @"(?<!\S)(?:tester|\(\s*tester\s*\))\s+(" + Concentration + @"\s+" + Volume + @")\s*\z",
+                    "$1 tester");
+        }
         return text;
     }
 

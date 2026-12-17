@@ -520,16 +520,21 @@ internal static class ScanRoutingTests
 
     private static async Task ModelSearchRoutesThroughChat()
     {
-        foreach (var mode in new[] { "selected", "manual", "blocked", "legacy", "v1", "bad-evidence", "bad-source", "changed-chat", "failed" })
+        foreach (var mode in new[] { "selected", "manual", "blocked", "absent", "universal", "legacy", "v1", "bad-evidence", "bad-source", "changed-chat", "failed" })
         {
             using var fixture = new Fixture(count: 2);
-            var before = ReplaceCandidates(fixture, 20);
+            var original = fixture.Scenario.Rows[0];
+            var before = Observation(original.Directory, original.Position, original.Count, original.Linked,
+                Enumerable.Range(1, 20).Select(i => mode == "universal" || (mode != "absent" && i == 1)
+                    ? $"Synthetic candidate {i}" : $"Unfiltered candidate {i}").ToArray());
+            fixture.Scenario.Rows[0] = before;
+            var expectReview = mode is "manual" or "blocked" or "absent" or "universal";
             fixture.Scenario.UseSearchPlanner = true;
             var afterPath = Path.Combine(fixture.Root, "reasoned-observation");
             Directory.CreateDirectory(afterPath);
             var after = Observation(afterPath, before.Position, before.Count, false, ["Chosen candidate"], enabled: true);
             fixture.Scenario.FilterReplies.Enqueue(_ => after);
-            fixture.Bridge.Replies.Enqueue(() => Result(mode is "manual" or "blocked"
+            fixture.Bridge.Replies.Enqueue(() => Result(expectReview
                 ? fixture.Scenario.Rows[1].Candidates[0] : "Chosen candidate"));
             fixture.Bridge.SearchReply = request => {
                 if (mode == "failed") throw new InvalidDataException("Synthetic model failure");
@@ -577,7 +582,7 @@ internal static class ScanRoutingTests
                     "Chat lost host explanation or promoted raw model rationale");
                 Check(Directory.GetFiles(before.Directory, "search-decision-*.json").Length == 1, "Chat omitted search evidence");
             }
-            else if (mode is "manual" or "blocked")
+            else if (expectReview)
             {
                 Check(fixture.Scenario.FilterActions == 0 && fixture.Scenario.FreshReads == 1 &&
                     fixture.Scenario.NextPositions.SequenceEqual(new[] { 2 }) && fixture.Store.Read().Count == 1,
@@ -587,6 +592,15 @@ internal static class ScanRoutingTests
                     "Search refusal was compared or left stale confirmation on the skipped row");
                 var saved = Directory.GetFiles(before.Directory, "search-decision-*.json");
                 Check(saved.Length == 1, "Valid search refusal lost its decision journal");
+                if (mode is "absent" or "universal")
+                {
+                    using var record = JsonDocument.Parse(File.ReadAllText(saved.Single()));
+                    var explanation = record.RootElement.GetProperty("local_review_reason").GetString()!;
+                    Check(record.RootElement.GetProperty("result").GetProperty("word").GetString() == "Synthetic" &&
+                        explanation.Contains(mode == "absent" ? "ни в одном из 20" : "во всех 20") &&
+                        fixture.Store.Read().Single().Reason == GingerDeferredRows.SearchReviewPrefix + explanation,
+                        "A non-discriminating name lost the original proposal or the saved desktop reason");
+                }
                 if (mode == "blocked")
                 {
                     using var record = JsonDocument.Parse(File.ReadAllText(saved.Single()));

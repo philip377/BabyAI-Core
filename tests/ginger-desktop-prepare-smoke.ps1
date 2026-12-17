@@ -128,6 +128,7 @@ function Invoke-PrepareFixture {
  [GingerMenuAccess]::Reset()
  $openingSelectedPrice=$false
  $AllowSelectedPrice=$false
+ $AllowScanSearchReview=$false
  $RecentDocumentFile=$null
  [GingerMenuAccess]::ConflictRead=$ConflictRead
  [GingerMenuAccess]::SelectionConflictRead=$SelectionConflictRead

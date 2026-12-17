@@ -50,7 +50,11 @@ internal sealed class GingerSearchWordPlanner(
         var decision = ReadDecision(result, requestId, observed, history, request.GetProperty("lesson").GetString()!);
         SaveEvidence(observed.Directory, JsonSerializer.SerializeToElement(new {
             chat_id = chatId, run_id = runId, observation_directory = observed.Directory,
-            recorded_at = DateTimeOffset.UtcNow, lessons, request, result
+            recorded_at = DateTimeOffset.UtcNow, lessons, request, result,
+            // Preserve the worker's original positive proposal, separately from
+            // a refusal based on the titles only the desktop can see.
+            local_review_reason = decision.Word is null && result.GetProperty("word").ValueKind == JsonValueKind.String
+                ? decision.Reason : null
         }), requestId);
         await RequireCurrent(token);
         return decision with { RequireCurrent = RequireCurrent };
@@ -88,6 +92,21 @@ internal sealed class GingerSearchWordPlanner(
         if (word is null) return new(null, reason);
         GingerDesktopFilterFlow.RequireWordState(observed, word, !enabled);
         if (history.Any(effect => effect.Word == word)) throw Invalid();
+        if (enabled && !observed.NeedsFilters && observed.CandidateCount > GingerReasonedFilterFlow.MaxCandidates &&
+            result.GetProperty("search_evidence").GetProperty("proposal").GetProperty("role").GetString() == "name")
+        {
+            // Literal presence in this complete list is only a veto. Ginger
+            // may also search aliases, so never predict a filter's result.
+            var titles = observed.Candidates;
+            var hits = titles.Count(title => title.Contains(word, StringComparison.OrdinalIgnoreCase));
+            if (hits == 0 || hits == titles.Length)
+            {
+                var label = word.Length <= 64 ? $"Фрагмент «{word}»" : "Предложенный фрагмент";
+                var scope = hits == 0 ? $"не встречается ни в одном из {titles.Length} прочитанных названий"
+                    : $"встречается во всех {titles.Length} прочитанных названиях";
+                return new(null, $"{label} {scope}. Звёздочку не ставлю. Нужна ручная проверка.");
+            }
+        }
         return new(word, reason, Enabled: enabled);
     }
 

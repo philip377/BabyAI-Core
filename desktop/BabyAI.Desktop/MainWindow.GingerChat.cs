@@ -375,6 +375,12 @@ public sealed partial class MainWindow
                     proposedCandidate = null;
                     return new("Позиция с пометкой МАРКА отложена по правилу пользователя.", null);
                 }
+                if (proposedCandidate is not null &&
+                    GingerSupplierGender.Read(item.Title, lesson)?.Compatible(proposedCandidate) is false)
+                {
+                    proposedCandidate = null;
+                    formatted += "\nПол в карточке не подтверждён обозначением поставщика. Пара оставлена для ручного разбора.";
+                }
                 if (proposedCandidate is null) await ResearchProduct(compared, token);
                 if (batchRequest is not null && proposedCandidate is not null)
                 {
