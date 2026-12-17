@@ -1,5 +1,10 @@
 ﻿# Exercise only the preparation function, with an in-memory substitute for the Windows driver.
 $ErrorActionPreference = 'Stop'
+$navigation=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows/ginger-navigation.ps1'))
+$exceptionStart=$navigation.IndexOf('public sealed class GingerProductReadStoppedException ')
+$exceptionEnd=$navigation.IndexOf('public sealed class GingerCandidateLimitException ')
+if($exceptionStart -lt 0 -or $exceptionEnd -le $exceptionStart){throw 'Missing terminal read guard'}
+Add-Type -TypeDefinition ('using System;'+$navigation.Substring($exceptionStart,$exceptionEnd-$exceptionStart))
 class GingerMenuAccess {
     static [object] $Active
     static [object] $Prices
@@ -25,14 +30,25 @@ class GingerMenuAccess {
         if (!$confirmed -or $number -cne 'S1') { throw 'Unexpected dispatch' }
         [GingerMenuAccess]::Opens++
     }
-    static [object] ReadPriceDocument($window,$ownerId) { return [GingerMenuAccess]::Opened }
+    static [int] $DocumentReads
+    static [string] $Fault
+    static [object] ReadPriceDocument($window,$ownerId) {
+        [GingerMenuAccess]::DocumentReads++
+        if([GingerMenuAccess]::DocumentReads -eq 1) {
+            if([GingerMenuAccess]::Fault -eq 'rpc'){throw [Runtime.InteropServices.COMException]::new('synthetic',0x80010100)}
+            if([GingerMenuAccess]::Fault -eq 'loading'){throw 'Loading'}
+        }
+        return [GingerMenuAccess]::Opened
+    }
 }
 $path=Join-Path $PSScriptRoot '../scripts/windows/ginger-desktop-step.ps1'
 $ast=[Management.Automation.Language.Parser]::ParseFile((Resolve-Path $path),[ref]$null,[ref]$null)
 $fn=$ast.Find({param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-PreparationDocument'},$true)
 . ([scriptblock]::Create($fn.Extent.Text))
 $openPriceList = { param($window,$ownerId,$actions) [GingerMenuAccess]::Menus++; [GingerMenuAccess]::Visible=$true }
-foreach($case in 'active','selected','unknown','duplicate','unfocused','changed','no-permission','remembered','old-process','wrong-supplier','shell','empty-included'){
+foreach($case in 'active','selected','unknown','duplicate','unfocused','changed','no-permission','remembered','old-process','wrong-supplier','shell','empty-included','rpc','loading'){
+    [GingerMenuAccess]::DocumentReads=0
+    [GingerMenuAccess]::Fault=$case
     [GingerMenuAccess]::Visible=$case -ne 'shell'
     [GingerMenuAccess]::Menus=0
     $row=[pscustomobject]@{ Number='S1'; Supplier='Synthetic'; Selected=$true; Included=$true; SupplierFocused=$case -ne 'unfocused' }
@@ -59,10 +75,12 @@ foreach($case in 'active','selected','unknown','duplicate','unfocused','changed'
     $result=$null
     $failed=$false
     try {$result=Get-PreparationDocument 1 2 ($case -ne 'no-permission') ([ref]$opening) $recent} catch {$failed=$true}
-    $ok=$case -in 'active','selected','remembered','unfocused','shell'
-    $expectedOpens=[int]($case -in 'selected','changed','remembered','unfocused','shell')
+    $ok=$case -in 'active','selected','remembered','unfocused','shell','loading'
+    $expectedOpens=[int]($case -in 'selected','changed','remembered','unfocused','shell','rpc','loading')
+    if($case -eq 'rpc' -and [GingerMenuAccess]::DocumentReads -ne 1){throw 'RPC failure retried'}
+    if($case -eq 'loading' -and [GingerMenuAccess]::DocumentReads -ne 2){throw 'Ordinary loading wait lost'}
     if([GingerMenuAccess]::Menus -ne [int]($case -eq 'shell')){throw "Unexpected menu dispatch: $case"}
     if([GingerMenuAccess]::Selects -ne [int]($case -in 'remembered','unfocused','shell') -or $failed -eq $ok -or ($ok -and $result.Number -cne 'S1') -or
        [GingerMenuAccess]::Opens -ne $expectedOpens -or [int]$opening -ne $expectedOpens){throw "Failed synthetic case: $case"}
 }
-'PASS: 12 synthetic document preparation cases'
+'PASS: 14 synthetic document preparation cases'

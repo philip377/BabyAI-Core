@@ -20,6 +20,7 @@ function Fragment([string]$Start,[string]$End) {
  return $writer.Substring($begin+$Start.Length,$finish-$begin-$Start.Length)
 }
 $types=@('public sealed class GingerSelectedProduct','public sealed class GingerProductRow','public sealed class GingerCatalogueCandidate','public sealed class GingerCandidateSnapshot','public sealed class GingerSearchContext') | ForEach-Object {Definition $_}
+$types+=Definition 'public sealed class GingerProductReadStoppedException'
 $methods=@('public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(','private static bool SameBounds(','public static void RequireSameCandidates(','public static void RequireMatchingInputDeadline(') | ForEach-Object {Definition $_}
 $invokeStart=$navigation.IndexOf('public static void RequireMatchingInputDeadline(')
 $methods+=Definition 'public static void InvokeMatchingCandidate(' $invokeStart
@@ -62,6 +63,8 @@ public static class GingerMenuAccess {
    PostReads++;
    if(Fault=="post-timeout"){Thread.Sleep(1100);return rows;}
    if(Fault=="post-error")throw new InvalidOperationException("synthetic post read failed");
+   if(Fault=="post-capacity")throw new GingerProductReadStoppedException("Ginger x86 address budget exhausted");
+   if(Fault=="post-rpc")throw new System.Runtime.InteropServices.COMException("synthetic RPC failure",unchecked((int)0x80010100));
    rows[0].Observation.LinkedProductText="Exact candidate";
    if(Fault=="post-source")rows[0].Observation.Title="changed";
    if(Fault=="post-document")rows[0].Observation.DocumentNumber="changed";
@@ -180,7 +183,7 @@ try {
  $env:LOCALAPPDATA=$temp
  # Pure synthetic clock pauses: native guard expiry tests above use the real clock.
  function Start-Sleep {param([int]$Milliseconds)}
- foreach($fault in @('','star','star-prepare','mark','query','post-source','post-document','post-other-link','post-error','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','claimed-expiry','stop-after','prepared-only','partial')) {
+ foreach($fault in @('','star','star-prepare','mark','query','post-source','post-document','post-other-link','post-error','post-capacity','post-rpc','post-timeout','phase-write','phase-before','expired','expiry-after-input','stop-before','claimed-expiry','stop-after','prepared-only','partial')) {
   $case=Join-Path $temp ([Guid]::NewGuid().ToString('N'));[void][IO.Directory]::CreateDirectory($case)
   # Each case has an isolated claim root; no access to the real AppData.
   $env:LOCALAPPDATA=$case
@@ -218,6 +221,9 @@ try {
   if($fault -eq 'stop-after'){Check ($stopSignal.WaitOne(0) -and [GingerMenuAccess]::PostReads -eq 1) 'Stop after dispatch interrupted first readback'}
   if($fault -eq 'post-timeout'){Check ([GingerMenuAccess]::PostReads -eq 1) 'Reconciliation deadline stops subsequent reads'}
   if($fault -eq 'post-error'){Check ([GingerMenuAccess]::PostReads -eq 8) 'Read errors bounded to eight read-only attempts'}
+  if($fault -in @('post-capacity','post-rpc')){
+   Check ([GingerMenuAccess]::PostReads -eq 1 -and $errorSeen.ToString().Contains('Matching dispatched once; result unresolved')) 'Terminal read failure retried or lost unresolved outcome'
+  }
   if($fault -eq 'partial'){Check ([GingerMenuAccess]::PostReads -eq 0) 'Unknown invocation does not claim a result'}
   if($expectedInputs -eq 1){Check ((@(Get-ChildItem (Join-Path $case 'BabyAI/ginger-matching-claims') -File)).Count -eq 1) 'Dispatched claim retained'}
   if($fault -in @('stop-before','claimed-expiry')) {

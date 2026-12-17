@@ -128,7 +128,15 @@ try {
    $observed=[GingerMenuAccess]::ReadProductRows($window,$ownerId)
    Write-MatchPhase 'post_read_finished' $true ($readAttempt+1)
    if($observed.Length -eq $rows.Length -and $observed[$position-1].Observation.LinkedProductText -ceq $CandidateTitle){$after=$observed;break}
-  } catch {$lastReadError=$_}
+  } catch {
+   $lastReadError=$_
+   $cause=$_.Exception.GetBaseException()
+   if([GingerProductReadStoppedException]::IsTerminal($cause)) {
+    # A safety stop or RPC_E_SYS_CALL_FAILED is not a slow table update. Keep
+    # the existing claim and unresolved outcome, without another UI read.
+    throw "Matching dispatched once; result unresolved. Product read stopped ($($cause.GetType().Name), HRESULT=$($cause.HResult)). Do not repeat."
+   }
+  }
   Start-Sleep -Milliseconds 500
  }
  if($null -eq $after){throw 'Matching dispatched once; result unresolved. Read-only reconciliation required; do not repeat.'}

@@ -150,7 +150,10 @@ $selected=[GingerMenuAccess]::SelectPrice($window,$ownerId,$prices,$number,$true
 $deadline=[Diagnostics.Stopwatch]::StartNew()
 $document=$null
 while($deadline.Elapsed.TotalSeconds -lt 10) {
-    try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)} catch { $document=$null }
+    try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)} catch {
+        if([GingerProductReadStoppedException]::IsTerminal($_.Exception.GetBaseException())){throw}
+        $document=$null
+    }
     if($null -ne $document){break}
     Start-Sleep -Milliseconds 200
 }

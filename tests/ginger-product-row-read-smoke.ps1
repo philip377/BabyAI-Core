@@ -16,7 +16,10 @@ function Definition([string]$signature) {
 }
 $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','GingerPriceDocument') |
     ForEach-Object {Definition "public sealed class $_ "}
-$methods=@('private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
+$types+=Definition 'public sealed class GingerProductReadStoppedException'
+$methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
+    'private static int CheckAccessibilityResult(','private static GingerSelectedProduct ReadProductSnapshot(',
+    'public static GingerSelectionEvidence[] InspectProductSelection(',
     'private static GingerProductRow[] ReadProductRowsOnce(','public static GingerProductRow[] ReadProductRowsForRecovery(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static GingerProductRow[] ReadStableProductRows(','public static GingerSelectedProduct RestoreProductSelection(',
@@ -42,7 +45,14 @@ public sealed class IAccessible {
 public static class Fixture {
     static IAccessible table,header,row;
     static int checks,rowFetches;
+    static int capacityReads,blockAt,documentReads,valuesRead;
+    static ProductReadSession session;
+    static void RequireProductReadCapacity(IntPtr root,uint p){
+        capacityReads++;
+        session.Check(p,123,true,(capacityReads==blockAt ? 1900L : 900L)*1048576);
+    }
     static int? forcedHresult,forcedObtained;
+    static bool throwRpc;
     static bool growTable;
     static int selects;
     static IAccessible otherRow;
@@ -56,13 +66,13 @@ public static class Fixture {
     static IAccessible Client(IntPtr hwnd){return table;}
     static void RequireWindow(IntPtr root,uint p){}
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
-    static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){return new GingerPriceDocument{Number="1",Supplier="S"};}
+    static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){documentReads++;return new GingerPriceDocument{Number="1",Supplier="S"};}
     static string[] TableHeaders(IAccessible t){return new[]{"A","B","C"};}
     static int Column(string[] headers,params string[] names){
         if(names.Length==1)return 2;
         return names[0].StartsWith("\u0446") ? 1 : 0;
     }
-    static string CellValue(IAccessible cell){if(cell==null)throw new Exception("null value access");return cell.Text;}
+    static string CellValue(IAccessible cell){valuesRead++;if(cell==null)throw new Exception("null value access");return cell.Text;}
     public static void SelectCell(IAccessible cell,int flags,int child) {
         Check(flags==3 && child==0 && cell==otherRow.Children[0],"Wrong selection input");
         selects++;rowFetches=0;
@@ -70,6 +80,7 @@ public static class Fixture {
         cell.State=0x200002;
     }
     static int AccessibleChildren(IAccessible parent,int start,int requested,object[] result,out int obtained){
+        if(throwRpc)throw new System.Runtime.InteropServices.COMException("synthetic",unchecked((int)0x80010100));
         bool target=parent==row;
         if(target){
             rowFetches++;
@@ -91,10 +102,11 @@ public static class Fixture {
         return target && forcedHresult.HasValue ? forcedHresult.Value : obtained==requested ? 0 : 1;
     }
     static void Reset(){
+        session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
         header=Node(28,Node(25),Node(25),Node(25));
         row=Node(28,Node(29),Node(29),Node(29));
         table=Node(24,header,row);
-        rowFetches=0;forcedHresult=forcedObtained=null;growTable=false;
+        rowFetches=0;forcedHresult=forcedObtained=null;growTable=throwRpc=false;
         selects=0;postSelectChange="";expectPause=false;
     }
     static void Read(){ReadSelectedProductOnce(new IntPtr(1),5);}
@@ -141,7 +153,61 @@ public static class Fixture {
         var receipt=RestoreProductSelection(root,5,original,2,true);
         Check(receipt.ObservedRowPosition==2 && selects==1 && rowFetches==2,"Recovery receipt contract changed");
     }
+    static void MustStop(Action read,string reason) {
+        try {read();}
+        catch(GingerProductReadStoppedException ex){Check(ex.Message.Contains(reason),"Wrong capacity refusal");return;}
+        throw new Exception("Missing read stop: "+reason);
+    }
+    static void CheckCapacity(){
+        var root=new IntPtr(1);
+        const long limit=1792L*1048576;
+        var policy=new ProductReadSession();
+        policy.Check(5,123,true,limit-1);
+        MustStop(delegate{policy.Check(5,123,true,limit);},"budget exhausted");
+        MustStop(delegate{policy.Check(5,123,true,0);},"metrics unavailable");
+        MustStop(delegate{policy.Check(5,123,true,-1);},"metrics unavailable");
+        MustStop(delegate{policy.Check(5,0,true,1);},"metrics unavailable");
+        MustStop(delegate{policy.Check(5,124,true,1);},"process changed");
+        MustStop(delegate{policy.Check(6,123,true,1);},"process changed");
+        new ProductReadSession().Check(5,123,false,16L*1024*1048576);
+        Reset();blockAt=1;
+        MustStop(delegate{ReadStableProductRows(root,5,false);},"budget exhausted");
+        Check(documentReads==0 && rowFetches==0 && selects==0,"MSAA or input before preflight");
+        Reset();row.State=2;forcedHresult=unchecked((int)0x80010100);
+        MustStop(delegate{ReadStableProductRows(root,5,false);},"0x80010100");
+        Check(rowFetches==1 && documentReads==1 && selects==0,"Returned RPC failure retried");
+        Reset();throwRpc=true;
+        MustStop(delegate{ReadProductRowsForRecovery(root,5);},"0x80010100");
+        Check(rowFetches==0 && documentReads==1 && selects==0,"Thrown RPC failure retried");
+        Reset();row.State=2;blockAt=5;
+        MustStop(delegate{ReadProductRowsForRecovery(root,5);},"budget exhausted");
+        Check(documentReads==2 && rowFetches==1 && selects==0,"Second snapshot bypassed its own gate");
+        Reset();row.State=2;blockAt=4;
+        MustStop(delegate{ReadStableProductRows(root,5,false);},"budget exhausted");
+        Check(rowFetches==1 && selects==0,"End-of-read stop returned a usable snapshot");
+        Reset();row.State=2;
+        var values=ReadProductRowsOnce(root,5,false,false);
+        Check(values[0].Target==null && values[0].Selected && valuesRead==3,"Comparison retained a proxy or reread selected text");
+        var evidence=InspectProductSelection(root,5);
+        Check(evidence[0].CellStates.Length==3 && evidence[0].RowState==2 && valuesRead==3,"Evidence lost state or read product values");
+        Reset();row.State=2;
+        var many=new object[501];many[0]=header;many[1]=row;
+        for(int i=2;i<many.Length;i++)many[i]=Node(28,Node(29),Node(29),Node(29));
+        table.Children=many;blockAt=4;
+        MustStop(delegate{ReadStableProductRows(root,5,false);},"budget exhausted");
+        Check(valuesRead==15*3 && documentReads==1 && selects==0,"Read beyond the first batch after pressure");
+        Reset();table.Children=many;
+        var stable=ReadStableProductRows(root,5,false);
+        Check(stable.Length==500 && stable[0].Selected && stable[499].Target==((IAccessible)many[500]).Children[0],
+            "Final product snapshot missing selection or target");
+        Check(documentReads==4 && valuesRead==500*3*2 && capacityReads==70,"Two complete bounded snapshots required");
+        var expected=SelectionFixture(false);
+        blockAt=capacityReads+1;
+        MustStop(delegate{RestoreProductSelectionRows(root,5,expected,2,true,false);},"budget exhausted");
+        Check(selects==0,"A rejected recheck dispatched input");
+    }
     public static int Run(){
+        CheckCapacity();
         for(int selected=-1;selected<3;selected++){
             Reset();
             if(selected<0)row.State=2;else ((IAccessible)row.Children[selected]).State=2;

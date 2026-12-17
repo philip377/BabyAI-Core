@@ -97,7 +97,9 @@ function Get-PreparationDocument($window,$ownerId,[bool]$AllowSelectedPrice,[ref
    $document=$null
    $wait=[Diagnostics.Stopwatch]::StartNew()
    do {
-    try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)} catch { }
+    try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$ownerId)} catch {
+     if([GingerProductReadStoppedException]::IsTerminal($_.Exception.GetBaseException())){throw}
+    }
     if($null -ne $document){break}
     Start-Sleep -Milliseconds 200
    } while($wait.Elapsed.TotalSeconds -lt 10)

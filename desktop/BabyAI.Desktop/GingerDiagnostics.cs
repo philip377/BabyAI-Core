@@ -118,6 +118,14 @@ internal static class GingerDiagnostics
                     ? "Истекло время проверки строки и кандидата перед сопоставлением. Двойной щелчок не отправлен. Автоматического повтора нет."
                     : WriterError("Matching dispatched once; result unresolved") || WriterError("Incomplete matching double click")
                     ? "Не удалось подтвердить результат ввода в Ginger. Требуется повторно прочитать таблицу. Повторный двойной щелчок запрещён."
+                    : WriterError("Ginger x86 address budget exhausted")
+                    ? "Чтение прайса остановлено. В 32-разрядном Ginger почти исчерпан запас виртуальной памяти. UNIX не будет повторять действие. Сначала проверь несохранённые изменения в Ginger."
+                    : WriterError("Ginger process metrics unavailable")
+                    ? "Не удалось проверить запас памяти процесса Ginger. Чтение прайса остановлено без автоматического повтора."
+                    : WriterError("Ginger process changed during product read")
+                    ? "Окно или процесс Ginger изменился. Чтение прайса остановлено. При следующем запуске нужно заново проверить документ и выделение."
+                    : WriterError("0x80010100")
+                    ? "Windows прервала чтение интерфейса Ginger (0x80010100). Список не подтверждён. UNIX остановился без автоматического повтора."
                     : error.Contains("Foreground changed", StringComparison.OrdinalIgnoreCase)
                     ? "Активное окно сменилось во время проверки Ginger. Проход остановлен; автоматический повтор запрещён. Подробности — в журнале сессии."
                     : error.Contains("Exactly one Ginger", StringComparison.OrdinalIgnoreCase)

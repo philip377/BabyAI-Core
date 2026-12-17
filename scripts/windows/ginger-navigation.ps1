@@ -24,6 +24,12 @@ public sealed class GingerUiBusyException : InvalidOperationException {
     public GingerUiBusyException() : base("Ginger UI is not responding; further input blocked") { }
     public GingerUiBusyException(int error,long elapsed) : base("Ginger UI is not responding; further input blocked (WM_NULL, win32="+error+", elapsed_ms="+elapsed+")") { }
 }
+public sealed class GingerProductReadStoppedException : InvalidOperationException {
+    public GingerProductReadStoppedException(string message) : base(message) { }
+    public static bool IsTerminal(Exception cause) {
+        return cause is GingerProductReadStoppedException || cause.HResult==unchecked((int)0x80010100);
+    }
+}
 public sealed class GingerCandidateLimitException : InvalidOperationException {
     public long ObservedCount { get; private set; }
     public GingerCandidateLimitException(long count)
@@ -199,10 +205,17 @@ public static class GingerMenuAccess {
         if (limited) throw new InvalidOperationException("Window enumeration truncated");
         return windows;
     }
+    // oleacc can report RPC_E_SYS_CALL_FAILED as a return value instead of a
+    // COMException. Never turn this failure into a missing window or empty list.
+    private static int CheckAccessibilityResult(int hr) {
+        if(hr==unchecked((int)0x80010100))
+            throw new GingerProductReadStoppedException("Ginger accessibility call failed (0x80010100)");
+        return hr;
+    }
     private static IAccessible Client(IntPtr hwnd) {
         Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
         IAccessible value;
-        return AccessibleObjectFromWindow(hwnd, unchecked((uint)-4), ref iid, out value) >= 0 ? value : null;
+        return CheckAccessibilityResult(AccessibleObjectFromWindow(hwnd, unchecked((uint)-4), ref iid, out value)) >= 0 ? value : null;
     }
     private static void Walk(IAccessible owner, object child, string ancestors, int depth, List<GingerMenuNode> nodes) {
         if (depth > 20 || nodes.Count >= 2000) throw new InvalidOperationException("Accessibility enumeration truncated");
@@ -288,7 +301,7 @@ public static class GingerMenuAccess {
         int count = Math.Min(total, limit);
         if (count == 0) return new object[0];
         object[] children = new object[count]; int obtained;
-        if (AccessibleChildren(parent, 0, count, children, out obtained) < 0 || obtained != count)
+        if (CheckAccessibilityResult(AccessibleChildren(parent, 0, count, children, out obtained)) < 0 || obtained != count)
             throw new InvalidOperationException("Incomplete header read");
         return children;
     }
@@ -609,6 +622,7 @@ public static class GingerMenuAccess {
         }
     }
     public static void ActivateForRead(IntPtr root,uint process) {
+        RequireProductReadCapacity(root,process);
         WaitForReadableWindow(root,process);
         if(IsIconic(root)) {
             ShowWindowAsync(root,9); // SW_RESTORE, only the verified owner window.
@@ -775,7 +789,73 @@ public static class GingerMenuAccess {
         if(SendInput(2,input,Marshal.SizeOf(typeof(Input)))!=2) throw new InvalidOperationException("Tab click outcome unknown; no retry");
     }
     // These are UI observations only. Position and displayed names are never product IDs.
-    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false) {
+    // A driver invocation is bound to one process lifetime, including the second
+    // snapshot and post-input verification. A budget failure is never a busy retry.
+    private sealed class ProductReadSession {
+        private uint owner;
+        private long creation;
+        public void Check(uint process,long started,bool is32Bit,long virtualBytes) {
+            if(process==0 || started<=0 || (is32Bit && virtualBytes<=0))
+                throw new GingerProductReadStoppedException("Ginger process metrics unavailable");
+            lock(this) {
+                if(owner!=0 && (owner!=process || creation!=started))
+                    throw new GingerProductReadStoppedException("Ginger process changed during product read");
+                owner=process;
+                creation=started;
+            }
+            // Policy for x86: reserve 256 MiB against a conservative 2 GiB ceiling.
+            // This is a stop threshold, not an estimate of contiguous free space.
+            if(is32Bit && virtualBytes>=1792L*1024*1024)
+                throw new GingerProductReadStoppedException("Ginger x86 address budget exhausted (virtual_mib="+
+                    (virtualBytes/1048576)+", limit_mib=1792)");
+        }
+    }
+    private static readonly ProductReadSession productSession=new ProductReadSession();
+    [DllImport("kernel32.dll")] private static extern Microsoft.Win32.SafeHandles.SafeProcessHandle OpenProcess(
+        uint access,bool inherit,uint process);
+    [DllImport("kernel32.dll")] private static extern bool IsWow64Process(
+        Microsoft.Win32.SafeHandles.SafeProcessHandle handle,out bool wow64);
+    [DllImport("kernel32.dll")] private static extern bool GetProcessTimes(
+        Microsoft.Win32.SafeHandles.SafeProcessHandle handle,out long creation,out long exit,out long kernel,out long user);
+    [DllImport("kernel32.dll")] private static extern bool GetExitCodeProcess(
+        Microsoft.Win32.SafeHandles.SafeProcessHandle handle,out uint code);
+    private static void RequireProductReadCapacity(IntPtr root,uint process) {
+        uint owner;
+        if(GetWindowThreadProcessId(root,out owner)==0 || owner!=process || process==0)
+            throw new GingerProductReadStoppedException("Ginger process changed during product read");
+        long started,exit,kernel,user,virtualBytes=0;
+        bool wow64;
+        // Query OS counters only. No process memory access or handle inheritance.
+        using(var handle=OpenProcess(0x1000,false,process)) { // PROCESS_QUERY_LIMITED_INFORMATION
+            if(handle.IsInvalid || !IsWow64Process(handle,out wow64))
+                throw new GingerProductReadStoppedException("Ginger process metrics unavailable");
+            if(!Environment.Is64BitOperatingSystem || wow64) {
+                try {
+                    using(var target=System.Diagnostics.Process.GetProcessById(checked((int)process)))
+                        virtualBytes=target.VirtualMemorySize64;
+                } catch(ArgumentException) { throw new GingerProductReadStoppedException("Ginger process changed during product read"); }
+                  catch(System.ComponentModel.Win32Exception) { throw new GingerProductReadStoppedException("Ginger process metrics unavailable"); }
+                  catch(InvalidOperationException) { throw new GingerProductReadStoppedException("Ginger process metrics unavailable"); }
+            }
+            uint code;
+            if(!GetProcessTimes(handle,out started,out exit,out kernel,out user) || !GetExitCodeProcess(handle,out code))
+                throw new GingerProductReadStoppedException("Ginger process metrics unavailable");
+            // The exit FILETIME is undefined for a running process.
+            if(code!=259 || GetWindowThreadProcessId(root,out owner)==0 || owner!=process) // STILL_ACTIVE
+                throw new GingerProductReadStoppedException("Ginger process changed during product read");
+        }
+        productSession.Check(process,started,!Environment.Is64BitOperatingSystem || wow64,virtualBytes);
+    }
+    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false,bool retainTargets=true) {
+        try {
+            return ReadProductSnapshot(root,process,all,evidence,allowAmbiguous,retainTargets);
+        } catch(System.Runtime.InteropServices.COMException ex) {
+            CheckAccessibilityResult(ex.ErrorCode);
+            throw;
+        }
+    }
+    private static GingerSelectedProduct ReadProductSnapshot(IntPtr root,uint process,List<GingerProductRow> all,List<GingerSelectionEvidence> evidence,bool allowAmbiguous,bool retainTargets) {
+        RequireProductReadCapacity(root,process);
         GingerPriceDocument document=ReadPriceDocument(root,process);
         GingerSelectedProduct result=null;
         int tables=0;
@@ -790,8 +870,13 @@ public static class GingerMenuAccess {
             if(++tables!=1) throw new InvalidOperationException("Ambiguous product tables");
             int count=table.accChildCount, position=0;
             if(count<1 || count>503) throw new InvalidOperationException("Product read limit exceeded");
+            RequireProductReadCapacity(root,process);
             bool headerSeen=false;
-            foreach(object item in FirstChildren(table,503)) {
+            int inspected=0;
+            object[] items=FirstChildren(table,503);
+            if(items.Length!=count) throw new InvalidOperationException("Product rows changed");
+            foreach(object item in items) {
+                if(inspected++%16==0) RequireProductReadCapacity(root,process);
                 IAccessible row=item as IAccessible;
                 if(row==null) throw new InvalidOperationException("Unsupported product row");
                 int role=Convert.ToInt32(row.get_accRole(0));
@@ -803,7 +888,7 @@ public static class GingerMenuAccess {
                 // partial result when the row has exactly the expected width.
                 object[] cells=new object[headers.Length+1];
                 int obtained;
-                if(AccessibleChildren(row,0,cells.Length,cells,out obtained)!=1 || obtained!=headers.Length)
+                if(CheckAccessibilityResult(AccessibleChildren(row,0,cells.Length,cells,out obtained))!=1 || obtained!=headers.Length)
                     throw new InvalidOperationException("Product row width changed or cells unavailable");
                 IAccessible nameCell=cells[title] as IAccessible;
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
@@ -814,36 +899,33 @@ public static class GingerMenuAccess {
                 if(!headerSeen) throw new InvalidOperationException("Product header missing");
                 position++;
                 int rowState=Convert.ToInt32(row.get_accState(0));
-                List<int> cellStates=new List<int>();
+                int[] cellStates=evidence==null ? null : new int[obtained];
                 bool selected=(rowState & 2)!=0;
                 for(int i=0;i<obtained;i++) {
                     IAccessible accessible=cells[i] as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
                     int cellState=Convert.ToInt32(accessible.get_accState(0));
-                    cellStates.Add(cellState);
+                    if(cellStates!=null) cellStates[i]=cellState;
                     selected |= (cellState & 2)!=0;
                 }
                 if(evidence!=null) {
                     evidence.Add(new GingerSelectionEvidence {TableHandle=hwnd.ToInt64(),Position=position,
-                        RowState=rowState,CellStates=cellStates.ToArray(),DocumentNumber=document.Number,Supplier=document.Supplier});
+                        RowState=rowState,CellStates=cellStates,DocumentNumber=document.Number,Supplier=document.Supplier});
                     continue; // Diagnostic only: do not choose an authoritative source from multiple rows.
                 }
-                if(all!=null) all.Add(new GingerProductRow {
-                    Observation=new GingerSelectedProduct {
-                        TableHandle=hwnd.ToInt64(),ObservedRowPosition=position,
-                        DocumentNumber=document.Number,Supplier=document.Supplier,
-                        Title=CellValue(nameCell),PriceText=CellValue(cells[price] as IAccessible),
-                        LinkedProductText=CellValue(cells[linked] as IAccessible)
-                    }, Selected=selected, Target=nameCell
-                });
-                if(allowAmbiguous || !selected) continue;
-                if(result!=null) throw new InvalidOperationException("Multiple selected products");
-                result=new GingerSelectedProduct {
+                if(all==null && (allowAmbiguous || !selected)) continue;
+                if(!allowAmbiguous && selected && result!=null)
+                    throw new InvalidOperationException("Multiple selected products");
+                var observation=new GingerSelectedProduct {
                     TableHandle=hwnd.ToInt64(), ObservedRowPosition=position,
                     DocumentNumber=document.Number,Supplier=document.Supplier,
                     Title=CellValue(nameCell),PriceText=CellValue(cells[price] as IAccessible),
                     LinkedProductText=CellValue(cells[linked] as IAccessible)
                 };
+                if(all!=null) all.Add(new GingerProductRow {
+                    Observation=observation, Selected=selected, Target=retainTargets ? nameCell : null
+                });
+                if(!allowAmbiguous && selected) result=observation;
             }
             if(table.accChildCount!=count) throw new InvalidOperationException("Product rows changed");
         }
@@ -852,6 +934,7 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Supplier document changed during read");
         if(result==null && evidence==null && !allowAmbiguous) throw new InvalidOperationException("Exactly one selected product required");
         if((evidence!=null || allowAmbiguous) && tables!=1) throw new InvalidOperationException("Product table missing");
+        RequireProductReadCapacity(root,process);
         RequireWindow(root,process);
         return result;
     }
@@ -882,9 +965,9 @@ public static class GingerMenuAccess {
            first.Title!=second.Title || first.PriceText!=second.PriceText || first.LinkedProductText!=second.LinkedProductText)
             throw new InvalidOperationException("Selected product changed between observations");
     }
-    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false) {
+    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true) {
         List<GingerProductRow> rows=new List<GingerProductRow>();
-        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous);
+        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous,retainTargets);
         return rows.ToArray();
     }
     public static void RequireSameProductRows(GingerProductRow[] first,GingerProductRow[] second,bool selection) {
@@ -900,7 +983,9 @@ public static class GingerMenuAccess {
         return ReadStableProductRows(root,process,false);
     }
     private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput) {
-        GingerProductRow[] first=ReadProductRowsOnce(root,process);
+        // Equality needs values and selection flags only. Do not retain hundreds
+        // of MSAA cell proxies while collecting the independent second snapshot.
+        GingerProductRow[] first=ReadProductRowsOnce(root,process,false,false);
         // For desktop Select the two complete snapshots must agree across the settling pause.
         if(settleAfterInput) System.Threading.Thread.Sleep(600);
         GingerProductRow[] second=ReadProductRowsOnce(root,process);
@@ -908,7 +993,7 @@ public static class GingerMenuAccess {
         return second;
     }
     public static GingerProductRow[] ReadProductRowsForRecovery(IntPtr root,uint process) {
-        GingerProductRow[] first=ReadProductRowsOnce(root,process,true),second=ReadProductRowsOnce(root,process,true);
+        GingerProductRow[] first=ReadProductRowsOnce(root,process,true,false),second=ReadProductRowsOnce(root,process,true);
         RequireSameProductRows(first,second,true);
         return second;
     }
@@ -1687,7 +1772,9 @@ if ($Mode -eq 'OpenSelectedPrice') {
     $deadline=[Diagnostics.Stopwatch]::StartNew()
     do {
         $document=$null
-        try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$processId)} catch { }
+        try {$document=[GingerMenuAccess]::ReadPriceDocument($window,$processId)} catch {
+            if([GingerProductReadStoppedException]::IsTerminal($_.Exception.GetBaseException())){throw}
+        }
         if($null -ne $document){break}
         Start-Sleep -Milliseconds 200
     } while($deadline.Elapsed.TotalSeconds -lt 10)
