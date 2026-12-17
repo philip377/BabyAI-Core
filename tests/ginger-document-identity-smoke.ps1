@@ -19,6 +19,8 @@ $documentType=Get-ProductionBlock 'public sealed class GingerPriceDocument '
 $normalize=Get-ProductionBlock 'public static string Normalize('
 $identity=Get-ProductionBlock 'public static GingerPriceDocument ReadDocumentIdentity('
 $identity+=[Environment]::NewLine + (Get-ProductionBlock 'private static GingerPriceDocument ReadDocumentIdentityOnce(')
+$identity+=[Environment]::NewLine + (Get-ProductionBlock 'private static void RequireReadOwner(')
+$identity+=[Environment]::NewLine + (Get-ProductionBlock 'public sealed class GingerProductReadStoppedException ')
 $busy=Get-ProductionBlock 'public sealed class GingerUiBusyException '
 if(($documentType+$normalize+$identity) -match 'DllImport|SendInput|ActivateForRead|ReadPriceDocument|Headers\('){
     throw 'Identity-only fixture unexpectedly includes native input or table recognition'
@@ -40,9 +42,10 @@ public static class DocumentIdentityFixture {
         public string Name,Value;
         public bool Visible=true,Accessible=true,ForbidValueRead;
         public object get_accRole(int child) {return Role;}
-        public string get_accName(int child) {return Name;}
+        public string get_accName(int child) {if(DetachAfterName)Detached=true;return Name;}
         public string get_accValue(int child) {
             ValueReads++;
+            if(DetachAfterValue)Detached=true;
             if(ForbidValueRead)throw new Exception("Unrelated field/row contents were read");
             return Value;
         }
@@ -50,8 +53,16 @@ public static class DocumentIdentityFixture {
     }
     private static readonly Dictionary<long,Node> nodes=new Dictionary<long,Node>();
     private static int WindowChecks,WindowFailureAt,ValueReads,Writes,checks,BusyChecks;
+    private static bool Foreign,Detached,DetachAfterName,DetachAfterValue;
+    private static bool IsChild(IntPtr root,IntPtr hwnd){
+        return !Detached && root==new IntPtr(42) && nodes.ContainsKey(hwnd.ToInt64());
+    }
+    private static uint GetWindowThreadProcessId(IntPtr hwnd,out uint owner){
+        owner=Foreign ? 8u:7u;return 1;
+    }
     private static void Reset() {
         nodes.Clear();WindowChecks=WindowFailureAt=ValueReads=Writes=BusyChecks=0;
+        Foreign=Detached=DetachAfterName=DetachAfterValue=false;
         nodes.Add(11,new Node {Name="Номер",Value="Doc-A"});
         nodes.Add(12,new Node {Name="Поставщик",Value="Поставщик \"А\""});
     }
@@ -69,6 +80,7 @@ public static class DocumentIdentityFixture {
     }
     private static bool IsWindowVisible(IntPtr handle) {return nodes[handle.ToInt64()].Visible;}
     private static IAccessible Client(IntPtr handle) {
+        if(Foreign || Detached)throw new Exception("Read a foreign identity field");
         var node=nodes[handle.ToInt64()];return node.Accessible?node:null;
     }
     private static void Check(bool value,string message) {checks++;if(!value)throw new Exception(message);}
@@ -85,6 +97,12 @@ public static class DocumentIdentityFixture {
 
     public static int Run() {
         checks=0;
+        Reset();Foreign=true;Denied("process changed");
+        Check(WindowChecks==1 && ValueReads==0,"Foreign field reached MSAA or was retried");
+        Reset();DetachAfterName=true;Denied("process changed");
+        Check(WindowChecks==1 && ValueReads==0,"Detached field value was read");
+        Reset();DetachAfterValue=true;Denied("process changed");
+        Check(WindowChecks==1 && ValueReads==1,"Detached value was accepted or retried");
         Reset();var identity=Read();
         Check(identity.Number=="Doc-A" && identity.Supplier=="Поставщик \"А\"" && !identity.CanWrite,
             "Fields without a table were rejected, altered or granted write authority");

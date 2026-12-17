@@ -20,6 +20,8 @@ if($DocumentHeadersOnly) {
     }
     $methods=@(
         'public static string Normalize(',
+        'private static void RequireReadOwner(',
+        'public sealed class GingerProductReadStoppedException ',
         'public static List<string[]> Headers(',
         'private static int Column(',
         'private static string DocumentTableFailure(',
@@ -47,6 +49,14 @@ public static class DocumentHeaderFixture {
     private sealed class GingerMenuNode {public string Name="";}
     private static Dictionary<long,Node> nodes=new Dictionary<long,Node>();
     private static int HeaderReads,WindowReads,ValueReads,checks;
+    private static long foreign,detached;
+    private static bool IsChild(IntPtr root,IntPtr hwnd) {
+        return root==new IntPtr(1) && hwnd!=root && nodes.ContainsKey(hwnd.ToInt64()) &&
+            !(hwnd.ToInt64()==detached && HeaderReads>0);
+    }
+    private static uint GetWindowThreadProcessId(IntPtr hwnd,out uint owner) {
+        owner=hwnd.ToInt64()==foreign ? 2u:1u;return 1;
+    }
     private static void RequireWindow(IntPtr root,uint process) {
         if(root.ToInt64()!=1 || process!=1) throw new InvalidOperationException("Wrong synthetic owner");
     }
@@ -57,7 +67,10 @@ public static class DocumentHeaderFixture {
     }
     private static bool IsWindowVisible(IntPtr handle) {return nodes[handle.ToInt64()].Visible;}
     private static void GetClassNameW(IntPtr handle,StringBuilder name,int count) {name.Append("FixtureGrid");}
-    private static IAccessible Client(IntPtr handle) {return nodes[handle.ToInt64()];}
+    private static IAccessible Client(IntPtr handle) {
+        if(handle.ToInt64()==foreign)throw new Exception("Read foreign header");
+        return nodes[handle.ToInt64()];
+    }
     private static string[] TableHeaders(IAccessible table) {HeaderReads++;return ((Node)table).Columns;}
     private static void Walk(IAccessible value,int child,string path,int depth,List<GingerMenuNode> result) {
         throw new InvalidOperationException("Unexpected native header traversal");
@@ -66,6 +79,7 @@ public static class DocumentHeaderFixture {
     private static readonly string[] Matching={"Название в прайсе","Цена","Товар"};
     private static void Reset(string[] columns) {
         nodes.Clear();HeaderReads=WindowReads=ValueReads=0;
+        foreign=detached=0;
         nodes.Add(1,new Node {Role=9});
         nodes.Add(10,new Node {Role=24,Columns=columns});
         nodes.Add(11,new Node {Role=42,Name="Номер",Value="document-1"});
@@ -80,6 +94,10 @@ public static class DocumentHeaderFixture {
 '@ + [Environment]::NewLine + ($methods -join [Environment]::NewLine) + @'
 
     public static int Run() {
+        Reset(Records);foreign=10;
+        Check(Denied().Contains("process changed") && HeaderReads==0 && ValueReads==0,"Foreign grid was read");
+        Reset(Records);detached=10;
+        Check(Denied().Contains("process changed") && HeaderReads==1 && ValueReads==0,"Detached header was accepted");
         foreach(string[] columns in new[] {Records,Matching,
             new[] {"Название у поставщика","Цена в прайсе","Новый","Товар"},
             new[] {" Название у поставщика ","&Цена в прайсе","ТОВАР"}}) {

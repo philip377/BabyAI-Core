@@ -17,6 +17,7 @@ function Get-TestDefinition([string]$signature) {
 $types='GingerProductRow','GingerSelectedProduct','GingerPriceRow','GingerPriceSnapshot' | ForEach-Object {Get-TestDefinition "public sealed class $_ "}
 $types+=Get-TestDefinition 'public sealed class GingerProductReadStoppedException '
 $methods=@(
+    'private static void RequireReadOwner(',
     'private static int RequireAccessibleState(',
     'private static int[] PriceViewport(','private static GingerPriceSnapshot RevealPricePage(','private static void SamePrices(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
@@ -49,6 +50,7 @@ public static class DiagnosticScrollFixture {
     static void RequireWindow(IntPtr root,uint p){
         if(root!=Root || p!=5)throw new InvalidOperationException("Bad root");
     }
+    static void RequireProductReadCapacity(IntPtr root,uint p){RequireWindow(root,p);}
     static void RequireForeground(IntPtr root,uint p){
         RequireWindow(root,p);
         if(fault=="background" || (fault=="late background" && scrolls>0))

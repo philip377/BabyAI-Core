@@ -19,7 +19,8 @@ $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','G
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
 $methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
     'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(','private static GingerSelectedProduct ReadProductSnapshot(',
-    'private static void Walk(','public static string Normalize(',
+    'private static string CellValue(',
+    'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(',
     'public static GingerSelectionEvidence[] InspectProductSelection(',
@@ -36,7 +37,8 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 public sealed class IAccessible {
-    public int Role,State,CountReads,StateReads;
+    public int Role,State,CountReads,StateReads,RoleReads;
+    public int? RoleDuringState;
     public bool OverrideState;
     public object RawState;
     public string Text="value";
@@ -44,8 +46,9 @@ public sealed class IAccessible {
     public int? DeclaredWidth;
     public int accChildCount {get {CountReads++;return DeclaredWidth ?? Children.Length;}}
     public string get_accName(object child){return Text;}
-    public int get_accRole(int child){return Role;}
-    public object get_accState(int child){StateReads++;return OverrideState ? RawState : (object)State;}
+    public string get_accValue(int child){Fixture.valuesRead++;return Text;}
+    public int get_accRole(int child){RoleReads++;return Role;}
+    public object get_accState(int child){StateReads++;if(RoleDuringState.HasValue)Role=RoleDuringState.Value;return OverrideState ? RawState : (object)State;}
     public int get_accRole(object child){return get_accRole((int)child);}
     public object get_accState(object child){return get_accState((int)child);}
     public void accSelect(int flags,int child){Fixture.SelectCell(this,flags,child);}
@@ -55,8 +58,10 @@ public sealed class IAccessible {
 public static class Fixture {
     static IAccessible table,header,row,failedMenu;
     static object[] lastRows;
-    static int checks,rowFetches;
-    static int capacityReads,blockAt,documentReads,valuesRead;
+    static int checks,rowFetches,clientReads;
+    static string windowFault;
+    static int capacityReads,blockAt,documentReads;
+    public static int valuesRead;
     static ProductReadSession session;
     static void RequireProductReadCapacity(IntPtr root,uint p){
         capacityReads++;
@@ -74,7 +79,16 @@ public static class Fixture {
     static void Check(bool ok,string message){checks++;if(!ok)throw new Exception(message);}
     static IntPtr[] Windows(IntPtr root,uint p){return new[]{new IntPtr(2)};}
     static bool IsWindowVisible(IntPtr hwnd){return true;}
-    static IAccessible Client(IntPtr hwnd){return table;}
+    static bool IsChild(IntPtr root,IntPtr hwnd){
+        return root==new IntPtr(1) && hwnd==new IntPtr(2) && windowFault!="detached" &&
+            !(windowFault=="during rows" && valuesRead>=15*3) &&
+            !(windowFault=="after rows" && documentReads>=2);
+    }
+    static uint GetWindowThreadProcessId(IntPtr hwnd,out uint owner){
+        owner=windowFault=="foreign" ? 6u : 5u;
+        return windowFault=="destroyed" ? 0u : 1u;
+    }
+    static IAccessible Client(IntPtr hwnd){clientReads++;return table;}
     static void RequireWindow(IntPtr root,uint p){}
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
     static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){
@@ -91,7 +105,6 @@ public static class Fixture {
         if(names.Length==1)return 2;
         return names[0].StartsWith("\u0446") ? 1 : 0;
     }
-    static string CellValue(IAccessible cell){valuesRead++;if(cell==null)throw new Exception("null value access");return cell.Text;}
     public static void SelectCell(IAccessible cell,int flags,int child) {
         Check(flags==3 && child==0 && cell==otherRow.Children[0],"Wrong selection input");
         selects++;rowFetches=0;
@@ -124,7 +137,7 @@ public static class Fixture {
     }
     static void Reset(){
         session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
-        failedMenu=null;lastRows=null;
+        failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));
         for(int i=0;i<3;i++)((IAccessible)header.Children[i]).Text=((char)('A'+i)).ToString();
         row=Node(28,Node(29),Node(29),Node(29));
@@ -200,6 +213,60 @@ public static class Fixture {
         try {read();}
         catch(GingerProductReadStoppedException ex){Check(ex.Message.Contains(reason),"Wrong capacity refusal");return;}
         throw new Exception("Missing read stop: "+reason);
+    }
+    static void CheckTableOwnership(){
+        var root=new IntPtr(1);
+        foreach(string fault in new[]{"foreign","detached","destroyed"}){
+            Reset();row.State=2;windowFault=fault;
+            MustStop(delegate{ReadProductValues(root,5);},"process changed");
+            Check(clientReads==0 && valuesRead==0 && selects==0,"Foreign window reached MSAA");
+        }
+        Reset();row.State=2;windowFault="during rows";
+        var many=new object[35];many[0]=header;many[1]=row;
+        for(int i=2;i<many.Length;i++)many[i]=Node(28,Node(29),Node(29),Node(29));
+        table.Children=many;
+        MustStop(delegate{ReadProductValues(root,5);},"process changed");
+        Check(valuesRead==15*3 && documentReads==1 && selects==0,"Detached grid reached next batch");
+        Reset();row.State=2;windowFault="after rows";
+        MustStop(delegate{ReadProductValues(root,5);},"process changed");
+        Check(documentReads==2 && valuesRead==3 && selects==0,"Detached grid returned a snapshot");
+        foreach(string fault in new[]{"foreign","detached","pressure"}){
+            var before=SelectionFixture(false);
+            MustStop(delegate{
+                RestoreProductSelectionValuesWithProgress(root,5,before,2,true,delegate(string stage){
+                    if(stage!="select_dispatching")return;
+                    windowFault=fault;
+                    if(fault=="pressure")blockAt=capacityReads+1;
+                });
+            },fault=="pressure"?"budget exhausted":"process changed");
+            Check(selects==0,"Window or memory changed after checkpoint but input was dispatched");
+        }
+    }
+    static void CheckDataCellRoles(){
+        var root=new IntPtr(1);
+        Reset();row.State=2;
+        var many=new object[501];many[0]=header;many[1]=row;
+        for(int i=2;i<many.Length;i++)many[i]=Node(28,Node(29),Node(29),Node(29));
+        table.Children=many;
+        var snapshot=ReadProductValues(root,5);
+        int roles=0,states=0;
+        for(int i=1;i<many.Length;i++)foreach(IAccessible cell in ((IAccessible)many[i]).Children){
+            roles+=cell.RoleReads;states+=cell.StateReads;
+        }
+        Check(snapshot.Length==500 && roles==3000 && states==3000 && valuesRead==3000,
+            "500 rows x 2 snapshots: role reads="+roles+", states="+states+", values="+valuesRead);
+        foreach(int column in new[]{0,1,2}){
+            Reset();row.State=2;
+            ((IAccessible)row.Children[column]).RoleDuringState=25;
+            Reject("Expected a data cell");
+            Check(valuesRead==column && selects==0,"Used a stale cell role during the read");
+        }
+        Reset();row.State=2;table.Children=new object[]{header,row,header};
+        Reject("Expected a data cell");
+        Check(valuesRead==3 && selects==0,"Duplicate header reached the value reader");
+        Reset();row.State=2;((IAccessible)row.Children[0]).Role=25;
+        try{InspectProductSelection(root,5);throw new Exception("Evidence accepted a header");}
+        catch(InvalidOperationException){Check(valuesRead==0 && selects==0,"Evidence touched cell values");}
     }
     static void CheckUnknownSelection(){
         var root=new IntPtr(1);
@@ -293,6 +360,8 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckDataCellRoles();
+        CheckTableOwnership();
         CheckUnknownSelection();
         CheckCapacity();
         for(int selected=-1;selected<3;selected++){

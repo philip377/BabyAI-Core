@@ -205,6 +205,15 @@ public static class GingerMenuAccess {
         if (limited) throw new InvalidOperationException("Window enumeration truncated");
         return windows;
     }
+    // EnumChildWindows is a point-in-time list. A handle can be detached or
+    // reused while the root still belongs to the expected Ginger process.
+    private static void RequireReadOwner(IntPtr root,uint process,IntPtr hwnd) {
+        uint owner;
+        if(root==IntPtr.Zero || hwnd==IntPtr.Zero || process==0 ||
+           GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=process ||
+           (hwnd!=root && !IsChild(root,hwnd)) || !IsWindowVisible(hwnd))
+            throw new GingerProductReadStoppedException("Ginger process changed during product read");
+    }
     // oleacc can report RPC_E_SYS_CALL_FAILED as a return value instead of a
     // COMException. Never turn this failure into a missing window or empty list.
     private static int CheckAccessibilityResult(int hr) {
@@ -285,16 +294,19 @@ public static class GingerMenuAccess {
             StringBuilder name = new StringBuilder(256);
             GetClassNameW(hwnd, name, name.Capacity);
             if (!IsWindowVisible(hwnd)) continue;
+            RequireReadOwner(root,process,hwnd);
             IAccessible value = Client(hwnd);
             if (value == null) continue;
             if (Convert.ToInt32(value.get_accRole(0)) == 24) {
                 string[] columns = TableHeaders(value);
+                RequireReadOwner(root,process,hwnd);
                 if (columns.Length > 0) result.Add(columns);
                 continue;
             }
             if (!name.ToString().Contains("SysHeader32")) continue;
             List<GingerMenuNode> nodes = new List<GingerMenuNode>();
             Walk(value, 0, "", 0, nodes);
+            RequireReadOwner(root,process,hwnd);
             result.Add(nodes.ConvertAll(n => n.Name).ToArray());
         }
         return result;
@@ -632,6 +644,9 @@ public static class GingerMenuAccess {
         RequireProductReadCapacity(root,process);
         WaitForReadableWindow(root,process);
         if(IsIconic(root)) {
+            // Readiness and restoration can take seconds. Never use a pre-wait
+            // sample to authorize a later window operation.
+            RequireProductReadCapacity(root,process);
             ShowWindowAsync(root,9); // SW_RESTORE, only the verified owner window.
             var restore=System.Diagnostics.Stopwatch.StartNew();
             while(IsIconic(root) && restore.ElapsedMilliseconds<1500) {
@@ -640,10 +655,12 @@ public static class GingerMenuAccess {
             }
             if(IsIconic(root)) throw new InvalidOperationException("Ginger window remains minimized");
         }
+        RequireProductReadCapacity(root,process);
         if(GetForegroundWindow()==root) return;
         SetForegroundWindow(root);
         if(GetForegroundWindow()!=root) {
             // Standard process activation; never sends a synthetic Alt key or clicks a taskbar position.
+            RequireProductReadCapacity(root,process);
             try {
                 Microsoft.VisualBasic.Interaction.AppActivate(checked((int)process));
             } catch (ArgumentException) {
@@ -664,6 +681,7 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Ginger activation blocked before observation; expected="+root.ToInt64()+", observed="+active.ToInt64()+", owner="+activeProcess);
         }
         RequireForeground(root,process);
+        RequireProductReadCapacity(root,process);
     }
     public static void RequireForeground(IntPtr root,uint process) {
         RequireWindow(root,process);
@@ -722,11 +740,14 @@ public static class GingerMenuAccess {
         string number=null,supplier=null;
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
+            RequireReadOwner(root,process,hwnd);
             IAccessible value=Client(hwnd);
             if(value==null || Convert.ToInt32(value.get_accRole(0))!=42) continue;
             string name=Normalize(value.get_accName(0));
             if(name!="номер" && name!="поставщик") continue;
+            RequireReadOwner(root,process,hwnd);
             string text=value.get_accValue(0);
+            RequireReadOwner(root,process,hwnd);
             if(String.IsNullOrWhiteSpace(text) || text=="(null)" || text.Length>512) throw new InvalidOperationException("Document identity field unavailable");
             if(name=="номер") { if(number!=null) throw new InvalidOperationException("Ambiguous document number"); number=text; }
             if(name=="поставщик") { if(supplier!=null) throw new InvalidOperationException("Ambiguous document supplier"); supplier=text; }
@@ -866,8 +887,10 @@ public static class GingerMenuAccess {
         GingerPriceDocument document=ReadPriceDocument(root,process);
         GingerSelectedProduct result=null;
         int tables=0;
+        IntPtr productTable=IntPtr.Zero;
         foreach(IntPtr hwnd in Windows(root,process)) {
             if(!IsWindowVisible(hwnd)) continue;
+            RequireReadOwner(root,process,hwnd);
             IAccessible table=Client(hwnd);
             if(table==null || Convert.ToInt32(table.get_accRole(0))!=24) continue;
             string[] headers=TableHeaders(table);
@@ -875,14 +898,19 @@ public static class GingerMenuAccess {
             int price=Column(headers,"цена","цена в прайсе"), linked=Column(headers,"товар");
             if(title<0 || price<0 || linked<0) continue;
             if(++tables!=1) throw new InvalidOperationException("Ambiguous product tables");
+            productTable=hwnd;
             int count=table.accChildCount, position=0;
             if(count<1 || count>503) throw new InvalidOperationException("Product read limit exceeded");
             RequireProductReadCapacity(root,process);
+            RequireReadOwner(root,process,hwnd);
             bool headerSeen=false;
             object[] items=FirstChildren(table,503);
             if(items.Length!=count) throw new InvalidOperationException("Product rows changed");
             for(int index=0;index<items.Length;index++) {
-                if(index%16==0) RequireProductReadCapacity(root,process);
+                if(index%16==0) {
+                    RequireProductReadCapacity(root,process);
+                    RequireReadOwner(root,process,hwnd);
+                }
                 IAccessible row=items[index] as IAccessible;
                 items[index]=null; // Do not root processed row proxies until the end of the table.
                 if(row==null) throw new InvalidOperationException("Unsupported product row");
@@ -899,8 +927,9 @@ public static class GingerMenuAccess {
                     throw new InvalidOperationException("Product row width changed or cells unavailable");
                 IAccessible nameCell=cells[title] as IAccessible;
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
-                if(Convert.ToInt32(nameCell.get_accRole(0))==25) {
-                    if(headerSeen || position!=0) throw new InvalidOperationException("Unexpected product header");
+                if(!headerSeen) {
+                    if(Convert.ToInt32(nameCell.get_accRole(0))!=25)
+                        throw new InvalidOperationException("Product header missing");
                     // Same width does not imply the same layout. Bind the three
                     // values to this enumeration's header before reading any data.
                     foreach(int column in new[]{title,price,linked}) {
@@ -911,7 +940,6 @@ public static class GingerMenuAccess {
                     }
                     headerSeen=true; continue;
                 }
-                if(!headerSeen) throw new InvalidOperationException("Product header missing");
                 position++;
                 int rowState=RequireAccessibleState(row.get_accState(0));
                 int[] cellStates=evidence==null ? null : new int[obtained];
@@ -923,12 +951,16 @@ public static class GingerMenuAccess {
                     if(cellStates!=null) cellStates[i]=cellState;
                     selected |= (cellState & 2)!=0;
                 }
-                if(evidence!=null) {
-                    evidence.Add(new GingerSelectionEvidence {TableHandle=hwnd.ToInt64(),Position=position,
-                        RowState=rowState,CellStates=cellStates,DocumentNumber=document.Number,Supplier=document.Supplier});
-                    continue; // Diagnostic only: do not choose an authoritative source from multiple rows.
+                // CellValue checks the data role immediately before each value.
+                // Only observations that skip values need a separate role check.
+                if(evidence!=null || (all==null && (allowAmbiguous || !selected))) {
+                    if(Convert.ToInt32(nameCell.get_accRole(0))!=29)
+                        throw new InvalidOperationException("Expected a data cell");
+                    if(evidence!=null) evidence.Add(new GingerSelectionEvidence {
+                        TableHandle=hwnd.ToInt64(),Position=position,RowState=rowState,CellStates=cellStates,
+                        DocumentNumber=document.Number,Supplier=document.Supplier});
+                    continue;
                 }
-                if(all==null && (allowAmbiguous || !selected)) continue;
                 if(!allowAmbiguous && selected && result!=null)
                     throw new InvalidOperationException("Multiple selected products");
                 var observation=new GingerSelectedProduct {
@@ -942,6 +974,7 @@ public static class GingerMenuAccess {
                 });
                 if(!allowAmbiguous && selected) result=observation;
             }
+            RequireReadOwner(root,process,hwnd);
             if(table.accChildCount!=count) throw new InvalidOperationException("Product rows changed");
         }
         GingerPriceDocument after=ReadPriceDocument(root,process);
@@ -951,6 +984,7 @@ public static class GingerMenuAccess {
         if((evidence!=null || allowAmbiguous) && tables!=1) throw new InvalidOperationException("Product table missing");
         RequireProductReadCapacity(root,process);
         RequireWindow(root,process);
+        RequireReadOwner(root,process,productTable);
         return result;
     }
     public static GingerSelectionEvidence[] InspectProductSelection(IntPtr root,uint process) {
@@ -1142,6 +1176,8 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Recovery row is not visibly selectable");
         RequireWindow(root,process);
         if(progress!=null) progress("select_dispatching");
+        RequireProductReadCapacity(root,process);
+        RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
         target.Target.accSelect(3,0);
         if(progress!=null) progress("select_verify_table");
         GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput,retainTargets);
@@ -1171,6 +1207,8 @@ public static class GingerMenuAccess {
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Next product is not visibly selectable");
         RequireWindow(root,process);
+        RequireProductReadCapacity(root,process);
+        RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
         target.Target.accSelect(3,0);
         GingerProductRow[] after=ReadProductValues(root,process);
         RequireSameProductRows(fresh,after,false);
