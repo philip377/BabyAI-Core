@@ -141,6 +141,9 @@ public static class GingerMenuAccess {
     [StructLayout(LayoutKind.Sequential)] private struct Rectangle { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd,out Rectangle rect);
     [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsChild(IntPtr parent,IntPtr child);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll",ExactSpelling=true)] private static extern int GetWindowLongW(IntPtr hwnd,int index);
     [DllImport("user32.dll")] private static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
     [DllImport("shcore.dll")] private static extern int GetScaleFactorForMonitor(IntPtr monitor,out int scale);
     private static void RequireInputScale(IntPtr root) {
@@ -859,6 +862,98 @@ public static class GingerMenuAccess {
         GingerProductRow[] first=ReadProductRowsOnce(root,process,true),second=ReadProductRowsOnce(root,process,true);
         RequireSameProductRows(first,second,true);
         return second;
+    }
+    // Diagnostic Scan only. This gate is deliberately separate from Select and Match:
+    // ordinary navigation, recovery and writes must still reject offscreen cells.
+    private static bool DiagnosticCellVisible(GingerProductRow row) {
+        int state=Convert.ToInt32(row.Target.get_accState(0));
+        if((state & (1|0x8000))!=0 || (state & 0x200000)==0)
+            throw new InvalidOperationException("Diagnostic product cell is unavailable or not selectable");
+        return (state & 0x10000)==0;
+    }
+    private static int[] DiagnosticViewport(GingerProductRow[] rows) {
+        int first=0,last=0;
+        for(int i=0;i<rows.Length;i++) {
+            if(!DiagnosticCellVisible(rows[i])) continue;
+            if(first==0) first=i+1;
+            else if(last!=i) throw new InvalidOperationException("Discontinuous diagnostic viewport");
+            last=i+1;
+        }
+        if(first==0) throw new InvalidOperationException("No visible product cells");
+        return new int[]{first,last};
+    }
+    private static IntPtr DiagnosticVerticalBar(IntPtr root,uint process,IntPtr table) {
+        RequireForeground(root,process);
+        uint owner;
+        if(!IsChild(root,table) || !IsWindowVisible(table) || !IsWindowEnabled(table) ||
+            GetWindowThreadProcessId(table,out owner)==0 || owner!=process)
+            throw new InvalidOperationException("Diagnostic product table unavailable");
+        IntPtr bar=IntPtr.Zero;
+        foreach(IntPtr child in Windows(table,process)) {
+            if(!IsWindowVisible(child)) continue;
+            StringBuilder cls=new StringBuilder(256);
+            if(GetClassNameW(child,cls,cls.Capacity)==0 || GetWindowThreadProcessId(child,out owner)==0 || owner!=process)
+                throw new InvalidOperationException("Diagnostic child identity changed");
+            string name=cls.ToString();
+            if(name.IndexOf("EDIT",StringComparison.OrdinalIgnoreCase)>=0)
+                throw new InvalidOperationException("Finish the active table edit before scrolling");
+            // Only a direct WinForms vertical scroll control owned by this exact grid.
+            if(GetParent(child)!=table || !name.StartsWith("WindowsForms10.SCROLLBAR.",StringComparison.OrdinalIgnoreCase) ||
+                (GetWindowLongW(child,-16)&1)==0) continue; // GWL_STYLE / SBS_VERT
+            IAccessible control=Client(child);
+            if(bar!=IntPtr.Zero || !IsWindowEnabled(child) || control==null || Convert.ToInt32(control.get_accRole(0))!=3)
+                throw new InvalidOperationException("Ambiguous or unavailable diagnostic scrollbar");
+            bar=child;
+        }
+        if(bar==IntPtr.Zero) throw new InvalidOperationException("No verified vertical scrollbar in product table");
+        return bar;
+    }
+    // Only the explicit read-only diagnostic controller may call this, after checking
+    // its checkpoint, process and before.json. The callback must journal before input.
+    // There is no selection here: the caller must still pass through the normal
+    // RestoreProductSelectionRowsWithProgress checks and one-shot dispatch.
+    public static GingerProductRow[] RevealDiagnosticProductRow(IntPtr root,uint process,GingerProductRow[] expected,
+        int position,bool confirmed,Action<string> progress) {
+        if(!confirmed || progress==null || expected==null || expected.Length>500 || position<1 || position>expected.Length)
+            throw new InvalidOperationException("Confirmed bounded diagnostic observation required");
+        // A visible target needs no extra work. Restore will re-read the entire snapshot.
+        if(DiagnosticCellVisible(expected[position-1])) return expected;
+        int prior=Array.FindIndex(expected,r=>r.Selected)+1;
+        if(prior==0 || Array.FindAll(expected,r=>r.Selected).Length!=1)
+            throw new InvalidOperationException("One prior selection required before scrolling");
+        GingerProductRow[] fresh=ReadProductRowsOnce(root,process);
+        RequireSameProductRows(expected,fresh,true);
+        GingerSelectedProduct target=fresh[position-1].Observation;
+        if(target.ObservedRowPosition!=position || String.IsNullOrWhiteSpace(target.DocumentNumber) ||
+            String.IsNullOrWhiteSpace(target.Supplier) || String.IsNullOrWhiteSpace(target.Title))
+            throw new InvalidOperationException("Diagnostic product identity incomplete");
+        IntPtr table=new IntPtr(target.TableHandle);
+        IntPtr bar=DiagnosticVerticalBar(root,process,table);
+        int[] before=DiagnosticViewport(fresh);
+        if(prior<before[0] || prior>before[1])
+            throw new InvalidOperationException("Prior selection no longer visible");
+        int request;
+        if(position==1 && before[0]>1) request=6; // SB_TOP: start a verified scan at the first row.
+        else if(position==before[1]+1 && prior==before[1]) request=1; // SB_LINEDOWN
+        else if(position==before[0]-1 && prior==before[0]) request=0; // SB_LINEUP
+        else throw new InvalidOperationException("Diagnostic scroll is not a single verified boundary step");
+        progress("select_scroll_dispatching");
+        if(DiagnosticVerticalBar(root,process,table)!=bar || DiagnosticCellVisible(fresh[position-1]))
+            throw new InvalidOperationException("Diagnostic scroll target changed; no further input");
+        RequireForeground(root,process);
+        IntPtr result;
+        // WM_VSCROLL, child HWND in lParam. Never scroll a foreground window by
+        // coordinates or keys. Even a timeout may mean the request was delivered.
+        if(SendMessageTimeoutW(table,0x0115,new IntPtr(request),bar,0x23,1500,out result)==IntPtr.Zero)
+            throw new InvalidOperationException("Diagnostic scroll outcome unknown; no retry");
+        GingerProductRow[] after=ReadProductRowsOnce(root,process);
+        RequireSameProductRows(fresh,after,true);
+        int[] visible=DiagnosticViewport(after);
+        if(DiagnosticVerticalBar(root,process,table)!=bar || position<visible[0] || position>visible[1] ||
+            (request==1 ? visible[0]<=before[0] : visible[0]>=before[0]))
+            throw new InvalidOperationException("Diagnostic scroll unverified; no retry");
+        progress("select_scroll_verified");
+        return after;
     }
     // The controller must persist and validate a checkpoint recovery intent before this call.
     public static GingerSelectedProduct RestoreProductSelection(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed) {
