@@ -212,6 +212,13 @@ public static class GingerMenuAccess {
             throw new GingerProductReadStoppedException("Ginger accessibility call failed (0x80010100)");
         return hr;
     }
+    // MSAA exposes state as a bit mask. Convert.ToInt32(null) would mean a
+    // definite unselected/enabled cell, which is not evidence we actually have.
+    private static int RequireAccessibleState(object raw) {
+        if(raw is int && (int)raw>=0) return (int)raw;
+        if(raw is uint && (uint)raw<=Int32.MaxValue) return (int)(uint)raw;
+        throw new GingerProductReadStoppedException("Ginger accessibility state unavailable");
+    }
     private static IAccessible Client(IntPtr hwnd) {
         Guid iid = new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
         IAccessible value;
@@ -221,7 +228,7 @@ public static class GingerMenuAccess {
         if (depth > 20 || nodes.Count >= 2000) throw new InvalidOperationException("Accessibility enumeration truncated");
         string name = owner.get_accName(child) ?? "";
         int role = Convert.ToInt32(owner.get_accRole(child));
-        int state = Convert.ToInt32(owner.get_accState(child));
+        int state = RequireAccessibleState(owner.get_accState(child));
         string path = ancestors;
         if (role == 12) path = ancestors.Length == 0 ? Normalize(name) : ancestors + "/" + Normalize(name);
         nodes.Add(new GingerMenuNode { Owner=owner, Child=child, Name=name, Path=path, State=state, Role=role });
@@ -264,7 +271,7 @@ public static class GingerMenuAccess {
         if (WindowFromAccessibleObject(item.Owner, out hwnd) < 0 || GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != process)
             throw new InvalidOperationException("Menu owner changed");
         RequireWindow(root, process);
-        int state = Convert.ToInt32(item.Owner.get_accState(item.Child));
+        int state = RequireAccessibleState(item.Owner.get_accState(item.Child));
         // Unavailable, invisible or offscreen controls cannot be invoked.
         if ((state & (1 | 0x8000 | 0x10000)) != 0 || Normalize(item.Owner.get_accName(item.Child)) != Normalize(item.Name))
             throw new InvalidOperationException("Menu item changed or is unavailable");
@@ -421,15 +428,15 @@ public static class GingerMenuAccess {
                 if(s==null || d==null || c==null) throw new InvalidOperationException("Unreadable price cells");
                 string num=CellValue(n);
                 if(!numbers.Add(num)) throw new InvalidOperationException("Duplicate price number");
-                bool selected=(Convert.ToInt32(row.get_accState(0)) & 2)!=0;
+                bool selected=(RequireAccessibleState(row.get_accState(0)) & 2)!=0;
                 foreach(object cell in cells) {
                     IAccessible accessible=cell as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable selection state");
-                    selected |= (Convert.ToInt32(accessible.get_accState(0)) & 2)!=0;
+                    selected |= (RequireAccessibleState(accessible.get_accState(0)) & 2)!=0;
                 }
                 rows.Add(new GingerPriceRow { Target=s, RowTarget=row, Position=rows.Count, Number=num, Supplier=CellValue(s), Date=CellValue(d),
-                    Included=CheckedValue(CellValue(c),Convert.ToInt32(c.get_accState(0))),
-                    Selected=selected, SupplierFocused=(Convert.ToInt32(s.get_accState(0)) & 4)!=0 });
+                    Included=CheckedValue(CellValue(c),RequireAccessibleState(c.get_accState(0))),
+                    Selected=selected, SupplierFocused=(RequireAccessibleState(s.get_accState(0)) & 4)!=0 });
             }
             if(!seenHeader || count!=table.accChildCount) throw new InvalidOperationException("Table changed during read");
             result=new GingerPriceSnapshot { TableHandle=hwnd.ToInt64(), Rows=rows.ToArray() };
@@ -463,7 +470,7 @@ public static class GingerMenuAccess {
         int first=-1,last=-1;
         for(int i=0;i<snapshot.Rows.Length;i++) {
             GingerPriceRow row=snapshot.Rows[i];
-            int state=Convert.ToInt32(row.Target.get_accState(0));
+            int state=RequireAccessibleState(row.Target.get_accState(0));
             if(row.Position!=i || (state & (1|0x8000))!=0 || (state & 0x200000)==0)
                 throw new InvalidOperationException("Price viewport is not readable");
             if((state & 0x10000)!=0) continue;
@@ -519,11 +526,11 @@ public static class GingerMenuAccess {
         GingerPriceSnapshot last=ReadPricesOnce(root,process);
         SamePrices(fresh,last,true);
         target=Array.Find(last.Rows,r=>r.Number==number && r.Included);
-        int state=Convert.ToInt32(target.Target.get_accState(0));
+        int state=RequireAccessibleState(target.Target.get_accState(0));
         if((state & 0x10000)!=0) {
             last=RevealPricePage(root,process,last,target);
             target=Array.Find(last.Rows,r=>r.Number==number && r.Included);
-            state=Convert.ToInt32(target.Target.get_accState(0));
+            state=RequireAccessibleState(target.Target.get_accState(0));
             RequireForeground(root,process);
         }
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
@@ -555,10 +562,10 @@ public static class GingerMenuAccess {
         object[] cells=FirstChildren(row.RowTarget,64);
         IAccessible n=cells[number] as IAccessible, s=cells[supplier] as IAccessible, d=cells[date] as IAccessible, c=cells[included] as IAccessible;
         if(n==null || s==null || d==null || c==null || CellValue(n)!=row.Number || CellValue(s)!=row.Supplier || CellValue(d)!=row.Date ||
-           !CheckedValue(CellValue(c),Convert.ToInt32(c.get_accState(0))))
+           !CheckedValue(CellValue(c),RequireAccessibleState(c.get_accState(0))))
             throw new InvalidOperationException("Price identity or inclusion changed before click");
         IAccessible cell=row.Target;
-        if(CellValue(cell)!=row.Supplier || (Convert.ToInt32(cell.get_accState(0)) & (1|0x8000|0x10000))!=0)
+        if(CellValue(cell)!=row.Supplier || (RequireAccessibleState(cell.get_accState(0)) & (1|0x8000|0x10000))!=0)
             throw new InvalidOperationException("Supplier cell changed or hidden");
         int x,y,w,h; cell.accLocation(out x,out y,out w,out h,0);
         if(w<4 || h<4) throw new InvalidOperationException("Supplier cell geometry unavailable");
@@ -894,17 +901,25 @@ public static class GingerMenuAccess {
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
                 if(Convert.ToInt32(nameCell.get_accRole(0))==25) {
                     if(headerSeen || position!=0) throw new InvalidOperationException("Unexpected product header");
+                    // Same width does not imply the same layout. Bind the three
+                    // values to this enumeration's header before reading any data.
+                    foreach(int column in new[]{title,price,linked}) {
+                        IAccessible heading=cells[column] as IAccessible;
+                        if(heading==null || (column!=title && Convert.ToInt32(heading.get_accRole(0))!=25) ||
+                           Normalize(heading.get_accName(0))!=Normalize(headers[column]))
+                            throw new GingerProductReadStoppedException("Ginger product columns changed");
+                    }
                     headerSeen=true; continue;
                 }
                 if(!headerSeen) throw new InvalidOperationException("Product header missing");
                 position++;
-                int rowState=Convert.ToInt32(row.get_accState(0));
+                int rowState=RequireAccessibleState(row.get_accState(0));
                 int[] cellStates=evidence==null ? null : new int[obtained];
                 bool selected=(rowState & 2)!=0;
                 for(int i=0;i<obtained;i++) {
                     IAccessible accessible=cells[i] as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
-                    int cellState=Convert.ToInt32(accessible.get_accState(0));
+                    int cellState=RequireAccessibleState(accessible.get_accState(0));
                     if(cellStates!=null) cellStates[i]=cellState;
                     selected |= (cellState & 2)!=0;
                 }
@@ -987,25 +1002,23 @@ public static class GingerMenuAccess {
     public static GingerProductRow[] ReadProductValues(IntPtr root,uint process) {
         return ReadStableProductRows(root,process,false,false);
     }
-    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true) {
+    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true,bool allowAmbiguous=false) {
         // Equality needs values and selection flags only. Do not retain hundreds
         // of MSAA cell proxies while collecting the independent second snapshot.
-        GingerProductRow[] first=ReadProductRowsOnce(root,process,false,false);
+        GingerProductRow[] first=ReadProductRowsOnce(root,process,allowAmbiguous,false);
         // For desktop Select the two complete snapshots must agree across the settling pause.
         if(settleAfterInput) System.Threading.Thread.Sleep(600);
-        GingerProductRow[] second=ReadProductRowsOnce(root,process,false,retainTargets);
+        GingerProductRow[] second=ReadProductRowsOnce(root,process,allowAmbiguous,retainTargets);
         RequireSameProductRows(first,second,true);
         return second;
     }
     public static GingerProductRow[] ReadProductRowsForRecovery(IntPtr root,uint process) {
-        GingerProductRow[] first=ReadProductRowsOnce(root,process,true,false),second=ReadProductRowsOnce(root,process,true);
-        RequireSameProductRows(first,second,true);
-        return second;
+        return ReadStableProductRows(root,process,false,true,true);
     }
     // Diagnostic Scan only. This gate is deliberately separate from Select and Match:
     // ordinary navigation, recovery and writes must still reject offscreen cells.
     private static bool DiagnosticCellVisible(GingerProductRow row) {
-        int state=Convert.ToInt32(row.Target.get_accState(0));
+        int state=RequireAccessibleState(row.Target.get_accState(0));
         if((state & (1|0x8000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Diagnostic product cell is unavailable or not selectable");
         return (state & 0x10000)==0;
@@ -1096,15 +1109,23 @@ public static class GingerMenuAccess {
     }
     // The controller must persist and validate a checkpoint recovery intent before this call.
     public static GingerSelectedProduct RestoreProductSelection(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed) {
-        return RestoreProductSelectionRows(root,process,expected,position,confirmed,false)[position-1].Observation;
+        return RestoreProductSelectionCore(root,process,expected,position,confirmed,false,null,false)[position-1].Observation;
     }
     public static GingerProductRow[] RestoreProductSelectionRows(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput) {
         return RestoreProductSelectionRowsWithProgress(root,process,expected,position,confirmed,settleAfterInput,null);
     }
     public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput,Action<string> progress) {
+        return RestoreProductSelectionCore(root,process,expected,position,confirmed,settleAfterInput,progress,true);
+    }
+    // The desktop serializes values and compares them during search. It must not
+    // carry references to the original grid into a later operation.
+    public static GingerProductRow[] RestoreProductSelectionValuesWithProgress(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,Action<string> progress) {
+        return RestoreProductSelectionCore(root,process,expected,position,confirmed,true,progress,false);
+    }
+    private static GingerProductRow[] RestoreProductSelectionCore(IntPtr root,uint process,GingerProductRow[] expected,int position,bool confirmed,bool settleAfterInput,Action<string> progress,bool retainTargets) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
         if(progress!=null) progress("select_recheck_table");
-        GingerProductRow[] fresh=ReadProductRowsForRecovery(root,process);
+        GingerProductRow[] fresh=ReadStableProductRows(root,process,false,false,true);
         RequireSameProductRows(expected,fresh,true);
         if(position<1 || position>fresh.Length) throw new InvalidOperationException("Recovery position outside table");
         foreach(IntPtr child in Windows(new IntPtr(fresh[position-1].Observation.TableHandle),process)) {
@@ -1116,14 +1137,14 @@ public static class GingerMenuAccess {
         GingerProductRow[] last=ReadProductRowsOnce(root,process,true);
         RequireSameProductRows(fresh,last,true);
         GingerProductRow target=last[position-1];
-        int state=Convert.ToInt32(target.Target.get_accState(0));
+        int state=RequireAccessibleState(target.Target.get_accState(0));
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Recovery row is not visibly selectable");
         RequireWindow(root,process);
         if(progress!=null) progress("select_dispatching");
         target.Target.accSelect(3,0);
         if(progress!=null) progress("select_verify_table");
-        GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput);
+        GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput,retainTargets);
         RequireSameProductRows(fresh,after,false);
         if(!after[position-1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Recovery selection unverified; no automatic retry");
@@ -1146,7 +1167,7 @@ public static class GingerMenuAccess {
         GingerProductRow[] last=ReadProductRowsOnce(root,process);
         RequireSameProductRows(fresh,last,true);
         GingerProductRow target=last[current+1];
-        int state=Convert.ToInt32(target.Target.get_accState(0));
+        int state=RequireAccessibleState(target.Target.get_accState(0));
         if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
             throw new InvalidOperationException("Next product is not visibly selectable");
         RequireWindow(root,process);
@@ -1198,7 +1219,7 @@ public static class GingerMenuAccess {
                 string title=owner.get_accName(id), description=owner.get_accDescription(id)??"";
                 if(String.IsNullOrWhiteSpace(title) || title=="(null)" || title.Length>512 || description.Length>2048)
                     throw new InvalidOperationException("Missing or oversized candidate text");
-                int itemState=Convert.ToInt32(owner.get_accState(id));
+                int itemState=RequireAccessibleState(owner.get_accState(id));
                 if(searchWords && role==44 && (itemState & 32)!=0)
                     throw new InvalidOperationException("Indeterminate search checkbox");
                 IntPtr imageState=IntPtr.Zero;
@@ -1345,7 +1366,7 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Candidate identity ambiguous or changed");
         if(fresh.Source.LinkedProductText!="<не указано" && fresh.Source.LinkedProductText!="<не указано>")
             throw new InvalidOperationException("Source already linked; replacement is not permitted");
-        int state=Convert.ToInt32(target.ActionOwner.get_accState(target.ActionChild));
+        int state=RequireAccessibleState(target.ActionOwner.get_accState(target.ActionChild));
         if((state & (1|0x8000|0x10000))!=0 || target.Bounds==null || target.Bounds.Length!=4 ||
            target.Bounds[2]<4 || target.Bounds[3]<4 || Normalize(target.DefaultAction)!="двойной щелчок")
             throw new InvalidOperationException("Candidate is not visibly actionable");

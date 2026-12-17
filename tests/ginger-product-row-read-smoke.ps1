@@ -18,7 +18,7 @@ $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','G
     ForEach-Object {Definition "public sealed class $_ "}
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
 $methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
-    'private static int CheckAccessibilityResult(','private static GingerSelectedProduct ReadProductSnapshot(',
+    'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(','private static GingerSelectedProduct ReadProductSnapshot(',
     'private static void Walk(','public static string Normalize(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(',
@@ -27,7 +27,9 @@ $methods=@('private sealed class ProductReadSession ','private static object[] F
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static GingerProductRow[] ReadStableProductRows(','public static GingerSelectedProduct RestoreProductSelection(',
     'public static GingerProductRow[] RestoreProductSelectionRows(',
-    'public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(') |
+    'public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(',
+    'public static GingerProductRow[] RestoreProductSelectionValuesWithProgress(',
+    'private static GingerProductRow[] RestoreProductSelectionCore(') |
     ForEach-Object {Definition $_}
 $code=@'
 using System;
@@ -35,15 +37,17 @@ using System.Collections.Generic;
 using System.Text;
 public sealed class IAccessible {
     public int Role,State,CountReads,StateReads;
+    public bool OverrideState;
+    public object RawState;
     public string Text="value";
     public object[] Children=new object[0];
     public int? DeclaredWidth;
     public int accChildCount {get {CountReads++;return DeclaredWidth ?? Children.Length;}}
     public string get_accName(object child){return Text;}
     public int get_accRole(int child){return Role;}
-    public int get_accState(int child){StateReads++;return State;}
+    public object get_accState(int child){StateReads++;return OverrideState ? RawState : (object)State;}
     public int get_accRole(object child){return get_accRole((int)child);}
-    public int get_accState(object child){return get_accState((int)child);}
+    public object get_accState(object child){return get_accState((int)child);}
     public void accSelect(int flags,int child){Fixture.SelectCell(this,flags,child);}
 }
 '@ + ($types -join "`n") + @'
@@ -122,6 +126,7 @@ public static class Fixture {
         session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;
         header=Node(28,Node(25),Node(25),Node(25));
+        for(int i=0;i<3;i++)((IAccessible)header.Children[i]).Text=((char)('A'+i)).ToString();
         row=Node(28,Node(29),Node(29),Node(29));
         table=Node(24,header,row);
         rowFetches=0;forcedHresult=forcedObtained=null;growTable=throwRpc=false;
@@ -166,8 +171,14 @@ public static class Fixture {
                 Check(selects==(stage=="select_verify_table"?1:0),"Unexpected input count at "+stage);
             });
             Check(string.Join(",",stages.ToArray())=="select_recheck_table,select_read_target,select_dispatching,select_verify_table","Incorrect select progress");
-            Check(after.Length==2 && !after[0].Selected && after[1].Selected,"Incomplete selection receipt");
+            Check(after.Length==2 && !after[0].Selected && after[1].Selected && after[1].Target!=null,"Incomplete selection receipt");
             Check(selects==1 && rowFetches==2,"Selection/input or full table read repeated");
+            before=SelectionFixture(alreadySelected);
+            expectPause=true;stages.Clear();
+            var observed=RestoreProductSelectionValuesWithProgress(root,5,before,2,true,stages.Add);
+            RequireSameProductRows(after,observed,true);
+            Check(Array.TrueForAll(observed,r=>r.Target==null) && selects==1 && rowFetches==2,"Desktop kept live targets or lost verification");
+            Check(string.Join(",",stages.ToArray())=="select_recheck_table,select_read_target,select_dispatching,select_verify_table","Lost desktop progress");
         }
         foreach(string mutation in new[]{"selection","content"}){
             var before=SelectionFixture(false);
@@ -189,6 +200,30 @@ public static class Fixture {
         try {read();}
         catch(GingerProductReadStoppedException ex){Check(ex.Message.Contains(reason),"Wrong capacity refusal");return;}
         throw new Exception("Missing read stop: "+reason);
+    }
+    static void CheckUnknownSelection(){
+        var root=new IntPtr(1);
+        foreach(object invalid in new object[]{null,false,"0",new object(),-1,uint.MaxValue}){
+            foreach(bool cell in new[]{false,true}){
+                var before=SelectionFixture(false);
+                var node=cell ? (IAccessible)otherRow.Children[2] : otherRow;
+                node.OverrideState=true;node.RawState=invalid;
+                int reads=node.StateReads;
+                MustStop(delegate{ReadProductValues(root,5);},"state unavailable");
+                MustStop(delegate{ReadProductRowsForRecovery(root,5);},"state unavailable");
+                MustStop(delegate{InspectProductSelection(root,5);},"state unavailable");
+                MustStop(delegate{SelectNextProduct(root,5,before,true);},"state unavailable");
+                Check(node.StateReads==reads+4 && selects==0,"Unknown selection retried or dispatched input");
+            }
+        }
+        foreach(string mutation in new[]{"swap","missing","different-role"}){
+            Reset();row.State=2;
+            if(mutation=="swap")Array.Reverse(header.Children,1,2);
+            if(mutation=="missing")header.Children[1]=null;
+            if(mutation=="different-role")((IAccessible)header.Children[2]).Role=29;
+            MustStop(delegate{ReadProductValues(root,5);},"columns changed");
+            Check(rowFetches==0 && valuesRead==0 && selects==0,"Unverified layout reached data rows");
+        }
     }
     static void CheckCapacity(){
         var root=new IntPtr(1);
@@ -258,6 +293,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckUnknownSelection();
         CheckCapacity();
         for(int selected=-1;selected<3;selected++){
             Reset();

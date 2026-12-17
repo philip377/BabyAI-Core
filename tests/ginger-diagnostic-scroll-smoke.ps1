@@ -15,12 +15,15 @@ function Get-TestDefinition([string]$signature) {
     $source.Substring($start,$end-$start)
 }
 $types='GingerProductRow','GingerSelectedProduct','GingerPriceRow','GingerPriceSnapshot' | ForEach-Object {Get-TestDefinition "public sealed class $_ "}
+$types+=Get-TestDefinition 'public sealed class GingerProductReadStoppedException '
 $methods=@(
+    'private static int RequireAccessibleState(',
     'private static int[] PriceViewport(','private static GingerPriceSnapshot RevealPricePage(','private static void SamePrices(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static bool DiagnosticCellVisible(','private static int[] DiagnosticViewport(',
     'private static IntPtr DiagnosticVerticalBar(','public static GingerProductRow[] RevealDiagnosticProductRow(',
-    'public static GingerProductRow[] RestoreProductSelectionRowsWithProgress('
+    'public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(',
+    'private static GingerProductRow[] RestoreProductSelectionCore('
 ) | ForEach-Object {Get-TestDefinition $_}
 $fixture=@'
 using System;
@@ -134,8 +137,9 @@ public static class DiagnosticScrollFixture {
     static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false){
         RequireWindow(root,process);return Snapshot();
     }
-    static GingerProductRow[] ReadProductRowsForRecovery(IntPtr root,uint process){return ReadProductRowsOnce(root,process,true);}
-    static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settle){return ReadProductRowsOnce(root,process);}
+    static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settle,bool retainTargets=true,bool allowAmbiguous=false){
+        return ReadProductRowsOnce(root,process,allowAmbiguous);
+    }
     static void Block(Action action,int allowedScrolls){
         try{action();}catch(InvalidOperationException){
             Check(scrolls==allowedScrolls && selects==0 && !stages.Contains("select_dispatching"),"Unexpected input after refusal");

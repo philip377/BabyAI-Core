@@ -21,8 +21,10 @@ function Fragment([string]$Start,[string]$End) {
 }
 $types=@('public sealed class GingerSelectedProduct','public sealed class GingerProductRow','public sealed class GingerCatalogueCandidate','public sealed class GingerCandidateSnapshot','public sealed class GingerSearchContext') | ForEach-Object {Definition $_}
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
+$stateGuard=Definition 'private static int RequireAccessibleState('
 $methods=@('public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(','private static bool SameBounds(','public static void RequireSameCandidates(','public static void RequireMatchingInputDeadline(') | ForEach-Object {Definition $_}
 $invokeStart=$navigation.IndexOf('public static void RequireMatchingInputDeadline(')
+$methods+=$stateGuard
 $methods+=Definition 'public static void InvokeMatchingCandidate(' $invokeStart
 $code=@'
 using System;
@@ -30,7 +32,7 @@ using System.IO;
 using System.Threading;
 using System.Diagnostics;
 public interface IAccessible {object get_accState(object child);}
-public sealed class Accessible : IAccessible {public object get_accState(object child){return 0;}}
+public sealed class Accessible : IAccessible {public object get_accState(object child){return GingerMenuAccess.Fault=="unknown-state"?null:(object)0;}}
 public struct Point {public int X,Y;}
 public struct MouseInput {public int X,Y;public uint Flags;}
 public struct Input {public uint Type;public MouseInput Mouse;}
@@ -156,7 +158,7 @@ foreach($elapsed in @(175,721)) {
   Check ($null -ne $errorSeen -and [GingerMenuAccess]::Inputs -eq 0) 'Expired technical cutoff dispatched input'
  }
 }
-foreach($fault in @('','expired','utc-expired','late-expiry','source','selection','candidate','foreground','blue','hit','moved','partial','stop-before','missing-stop')) {
+foreach($fault in @('','expired','utc-expired','late-expiry','source','selection','candidate','unknown-state','foreground','blue','hit','moved','partial','stop-before','missing-stop')) {
  [GingerMenuAccess]::Reset($fault)
  [void]$stopSignal.Reset()
  $signalName=if($fault -eq 'missing-stop'){'Local\BabyAI-Ginger-Stop-'+[Guid]::NewGuid().ToString('N')}else{$StopEventName}
@@ -173,6 +175,7 @@ foreach($fault in @('','expired','utc-expired','late-expiry','source','selection
  if($fault -eq 'stop-before'){Check ([GingerMenuAccess]::PointReads -eq 2 -and $errorSeen.ToString().Contains('Matching stopped before dispatch')) 'Stop at final hit guard was lost'}
  if($fault -eq 'missing-stop'){Check ([GingerMenuAccess]::RowReads -eq 0 -and $errorSeen.ToString().Contains('Matching stop signal unavailable')) 'Parent signal absent but preparation continued'}
  if($fault -eq 'partial'){Check ($errorSeen.ToString().Contains('outcome unknown')) 'Partial dispatch is unknown, never retried'}
+ if($fault -eq 'unknown-state'){Check ($errorSeen.ToString().Contains('state unavailable') -and [GingerMenuAccess]::PointReads -eq 0) 'Unknown candidate state reached target geometry'}
 }
 $temp=[IO.Path]::Combine([IO.Path]::GetTempPath(),'ginger-writer-smoke-'+[Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temp)

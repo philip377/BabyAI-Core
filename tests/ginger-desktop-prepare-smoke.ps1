@@ -72,8 +72,8 @@ public static class GingerMenuAccess {
   if(before[0].Table!=after[0].Table) throw new Exception("Table changed");
   if(before[0].Selected!=after[0].Selected) throw new Exception("Selection changed");
  }
- public static GingerProductRow[] RestoreProductSelectionRowsWithProgress(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed,bool settleAfterInput,Action<string> progress) {
-  if(!confirmed || !settleAfterInput || position!=2 || rows[0].Snapshot!=1) throw new Exception("Wrong Select input");
+ public static GingerProductRow[] RestoreProductSelectionValuesWithProgress(IntPtr window,uint owner,GingerProductRow[] rows,int position,bool confirmed,Action<string> progress) {
+  if(!confirmed || position!=2 || rows[0].Snapshot!=1) throw new Exception("Wrong Select input");
   progress("select_recheck_table");progress("select_read_target");progress("select_dispatching");
   SelectInputs++;
   progress("select_verify_table");

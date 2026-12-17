@@ -122,6 +122,10 @@ internal static class GingerDiagnostics
                     ? "Чтение прайса остановлено. В 32-разрядном Ginger почти исчерпан запас виртуальной памяти. UNIX не будет повторять действие. Сначала проверь несохранённые изменения в Ginger."
                     : WriterError("Ginger process metrics unavailable")
                     ? "Не удалось проверить запас памяти процесса Ginger. Чтение прайса остановлено без автоматического повтора."
+                    : WriterError("Ginger accessibility state unavailable")
+                    ? "Ginger не передал состояние элемента. UNIX не может надёжно проверить выделение или доступность действия. Работа остановлена без автоматического повтора."
+                    : WriterError("Ginger product columns changed")
+                    ? "Не удалось подтвердить столбцы названия, цены и товара в Ginger. UNIX остановил чтение прайса без автоматического повтора."
                     : WriterError("Ginger process changed during product read")
                     ? "Окно или процесс Ginger изменился. Чтение прайса остановлено. При следующем запуске нужно заново проверить документ и выделение."
                     : WriterError("0x80010100")
