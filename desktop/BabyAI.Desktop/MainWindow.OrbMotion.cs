@@ -73,6 +73,8 @@ public sealed partial class MainWindow
             _ => "•"
         };
         var appearance = OrbAppearance.For(state);
+        CenterStop.Color = state == OrbState.Idle ? Color.FromArgb(255, 139, 34, 236) : Color.FromArgb(255, 253, 254, 255);
+        StateGlyph.Opacity = state == OrbState.Idle ? 0 : 1;
         MidStop.Color = appearance.Middle;
         EdgeStop.Color = appearance.Edge;
         OrbGlow.Fill = new SolidColorBrush(appearance.GlowColor);
@@ -209,7 +211,7 @@ public sealed partial class MainWindow
             OrbState.Error => new(1.016, 0.32, 0.39, 650, 0, false,
                 Rgb(255, 96, 113), Rgb(255, 160, 170), Rgb(208, 62, 84)),
             _ => new(1.018, 0.22, 0.30, 3400, 0, true,
-                Rgb(124, 141, 255), Rgb(184, 200, 255), Rgb(109, 124, 255))
+                Rgb(128, 99, 245), Rgb(75, 38, 183), Rgb(102, 237, 255))
         };
 
         private static Color Rgb(byte red, byte green, byte blue) => Color.FromArgb(255, red, green, blue);

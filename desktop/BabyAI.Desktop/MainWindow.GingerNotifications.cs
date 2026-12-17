@@ -55,6 +55,8 @@ public sealed partial class MainWindow
             _gingerDialogOpen || _agentsDialogOpen || ApprovalCard.Visibility == Visibility.Visible,
             _selectedChatId, _notificationChatId);
         if (action == GingerNotificationNavigationAction.Defer) return;
+        if (ControlHasUnsavedChanges) return;
+        if (ControlSurface.Visibility == Visibility.Visible) CloseControlPanel();
         var chatId = _notificationChatId;
         _notificationOpenPending = false;
         _notificationOpenTimer?.Stop();

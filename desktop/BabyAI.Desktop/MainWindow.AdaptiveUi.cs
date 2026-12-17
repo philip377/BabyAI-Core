@@ -13,23 +13,25 @@ namespace BabyAI.Desktop;
 
 public sealed partial class MainWindow
 {
-    private const int NavigationExpandedWidth = 224;
-    private const int NavigationCollapsedWidth = 80;
+    private const int NavigationExpandedWidth = 192;
+    private const int NavigationCollapsedWidth = 68;
 
     private bool _composerDraftingReady;
     private bool _orbPresenceReady;
     private bool _statusPresentationReady;
     private TextBlock? _elapsedText;
     private bool _navigationExpanded = true;
+    private bool? _navigationPreference;
 
     private void Panel_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         if (!_expanded)
             return;
 
-        if (Panel.ActualWidth < 620 && _navigationExpanded)
+        var showLabels = Panel.ActualWidth >= 620 && (_navigationPreference ?? Panel.ActualWidth >= 760);
+        if (_navigationExpanded != showLabels)
         {
-            _navigationExpanded = false;
+            _navigationExpanded = showLabels;
             UpdateNavigationPresentation();
         }
         ApplyStoredUiSettings();
@@ -96,6 +98,7 @@ public sealed partial class MainWindow
             _ => "UNIX · готов",
         };
 
+        ShellPresenceText.Text = stateLabel == "UNIX · готов" ? "UNIX на связи" : stateLabel;
         var label = stateLabel + (_expanded ? " · нажми, чтобы свернуть в орб" : " · нажми, чтобы открыть; перетащи, чтобы переместить");
         ToolTipService.SetToolTip(OrbButton, label);
         AutomationProperties.SetName(OrbButton, label);
@@ -191,6 +194,7 @@ public sealed partial class MainWindow
     private void NavigationToggleButton_Click(object sender, RoutedEventArgs e)
     {
         _navigationExpanded = !_navigationExpanded;
+        _navigationPreference = _navigationExpanded;
         UpdateNavigationPresentation();
         if (_expanded)
             ApplyAdaptiveExpandedLayout();
@@ -227,7 +231,8 @@ public sealed partial class MainWindow
         var labelVisibility = _navigationExpanded
             ? Visibility.Visible
             : Visibility.Collapsed;
-        NavigationBrandMark.Visibility = labelVisibility;
+        ChatNavigationLabel.Visibility = labelVisibility;
+        NavigationBrandMark.Margin = _navigationExpanded ? new Thickness(12, 0, 0, 0) : new Thickness(6, 0, 0, 0);
         NavigationHeaderLabel.Visibility = labelVisibility;
         NewChatLabel.Visibility = labelVisibility;
         ProjectsSectionLabel.Visibility = labelVisibility;
@@ -237,12 +242,14 @@ public sealed partial class MainWindow
         ProfileLabel.Visibility = labelVisibility;
         SettingsNavigationLabel.Visibility = labelVisibility;
         GingerNavigationLabel.Visibility = labelVisibility;
+        ControlNavigationLabel.Visibility = labelVisibility;
         VoiceNavigationLabel.Visibility = labelVisibility;
 
         NavigationToggleButton.HorizontalAlignment = _navigationExpanded
             ? HorizontalAlignment.Right : HorizontalAlignment.Center;
-        Grid.SetColumnSpan(NavigationToggleButton, _navigationExpanded ? 1 : 2);
+        Grid.SetRow(NavigationToggleButton, _navigationExpanded ? 0 : 1);
         Grid.SetColumn(NavigationToggleButton, _navigationExpanded ? 1 : 0);
+        UpdateShellSection();
         NavigationToggleButton.Content = _navigationExpanded ? "\uE76B" : "\uE76C";
         var tooltip = _navigationExpanded ? "Свернуть навигацию" : "Развернуть навигацию";
         ToolTipService.SetToolTip(NavigationToggleButton, tooltip);

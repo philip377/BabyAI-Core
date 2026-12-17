@@ -76,30 +76,45 @@
                     </Ellipse.Fill>
                 </Ellipse>
                 <Ellipse x:Name="OrbCore"
-                         Width="84"
-                         Height="84"
+                         Width="96"
+                         Height="96"
                          Opacity="0.98"
                          RenderTransformOrigin="0.5,0.5">
                     <Ellipse.RenderTransform>
                         <ScaleTransform x:Name="OrbScale" ScaleX="1" ScaleY="1" />
                     </Ellipse.RenderTransform>
                     <Ellipse.Fill>
-                        <RadialGradientBrush Center="0.35,0.3" GradientOrigin="0.32,0.27" RadiusX="0.78" RadiusY="0.78">
-                            <GradientStop x:Name="CenterStop" Color="#FFFDFEFF" Offset="0" />
-                            <GradientStop x:Name="MidStop" Color="#FFC7D1FF" Offset="0.46" />
-                            <GradientStop x:Name="EdgeStop" Color="#FF6673FF" Offset="1" />
+                        <RadialGradientBrush Center="0.48,0.50" GradientOrigin="0.32,0.63" RadiusX="0.54" RadiusY="0.54">
+                            <GradientStop x:Name="CenterStop" Color="#FF8B22EC" Offset="0" />
+                            <GradientStop x:Name="MidStop" Color="#FF4B26B7" Offset="0.46" />
+                            <GradientStop x:Name="EdgeStop" Color="#FF66EDFF" Offset="1" />
                         </RadialGradientBrush>
                     </Ellipse.Fill>
                 </Ellipse>
-                <Ellipse Width="62" Height="42" Margin="-18,-24,0,0" HorizontalAlignment="Center" VerticalAlignment="Center" Fill="#1FFFFFFF" />
-                <Ellipse x:Name="OrbRing" Width="54" Height="54" StrokeThickness="1.5" Stroke="#CFFFFFFF" Opacity="0.88" />
+                <Ellipse Width="66" Height="44" Margin="-12,-40,0,0" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Ellipse.Fill>
+                        <LinearGradientBrush StartPoint="0.4,0" EndPoint="0.6,1">
+                            <GradientStop Color="#B6F7EDFF" Offset="0" />
+                            <GradientStop Color="#00B277FF" Offset="1" />
+                        </LinearGradientBrush>
+                    </Ellipse.Fill>
+                </Ellipse>
+                <Ellipse x:Name="OrbRing" Width="96" Height="96" StrokeThickness="2" Stroke="#CFFFFFFF" Opacity="0.88" />
                 <TextBlock x:Name="StateGlyph"
+                           Opacity="0"
                            Text="•"
                            FontSize="30"
                            FontWeight="SemiBold"
                            HorizontalAlignment="Center"
                            VerticalAlignment="Center"
                            Foreground="White" />
+                <Border x:Name="ControlOrbBadge" Visibility="Collapsed" IsHitTestVisible="False"
+                        HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,9,10"
+                        Background="#FFF9BA72" BorderBrush="#FF171922" BorderThickness="3"
+                        MinWidth="30" Height="30" CornerRadius="15" Padding="4,0">
+                    <TextBlock x:Name="ControlOrbCount" Foreground="#FF221707" FontWeight="SemiBold"
+                               FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Border>
             </Grid>
             </Viewbox>
         </Button>
@@ -110,10 +125,10 @@
                 Width="0"
                 Height="420"
                 Margin="0"
-                CornerRadius="20"
-                Background="#E60E1016"
-                BorderBrush="Transparent"
-                BorderThickness="0"
+                CornerRadius="11"
+                Background="#FF161821"
+                BorderBrush="#FF393C48"
+                BorderThickness="1"
                 Opacity="0"
                 Visibility="Collapsed"
                 SizeChanged="Panel_SizeChanged">
@@ -129,196 +144,145 @@
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="NavigationColumn" Width="224" />
+                    <ColumnDefinition x:Name="NavigationColumn" Width="192" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
-                <Grid Grid.Row="0" Grid.ColumnSpan="2" Height="56" Margin="8,0,6,0" ColumnSpacing="6">
+                <Grid Grid.Column="1" Height="40">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <Grid x:Name="HeaderOrbHost" Width="40" Height="40" VerticalAlignment="Center" />
-                    <Border x:Name="WindowDragHandle" Grid.Column="1" Background="Transparent"
+                    <Border x:Name="WindowDragHandle" Background="Transparent"
                             PointerPressed="WindowDragHandle_PointerPressed"
-                            ToolTipService.ToolTip="Перетащи окно · двойной щелчок — развернуть">
-                        <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" Margin="4,0,0,0">
-                            <TextBlock Text="UNIX" FontSize="14" FontWeight="SemiBold" CharacterSpacing="90" Foreground="#FFF0F2FF" />
-                            <TextBlock Text="Личный помощник" FontSize="11" Foreground="#FF929BB2" VerticalAlignment="Center" />
-                        </StackPanel>
-                    </Border>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                        <Button Width="36" Height="32" CornerRadius="10" Padding="0"
-                                Style="{StaticResource IconButtonStyle}" Click="OrbButton_Click"
-                                AutomationProperties.Name="Компактный орб" ToolTipService.ToolTip="Компактный орб">
-                            <Ellipse Width="13" Height="13" Stroke="#FFBDC8FF" StrokeThickness="1.5" Fill="#287C8DFF" />
-                        </Button>
-                        <Button Width="36" Height="32" CornerRadius="10" Padding="0"
-                                Style="{StaticResource IconButtonStyle}" Click="WindowMinimize_Click"
+                            ToolTipService.ToolTip="Перетащи окно · двойной щелчок — развернуть" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button Width="45" Height="37" CornerRadius="4" Padding="0"
+                                Background="Transparent" BorderThickness="0" Click="WindowMinimize_Click"
                                 AutomationProperties.Name="Свернуть окно" ToolTipService.ToolTip="Свернуть на панель задач">
                             <FontIcon Glyph="&#xE921;" FontFamily="Segoe MDL2 Assets" FontSize="12" />
                         </Button>
-                        <Button x:Name="WindowMaximizeButton" Width="36" Height="32" CornerRadius="10" Padding="0"
-                                Style="{StaticResource IconButtonStyle}" Click="WindowMaximize_Click"
+                        <Button x:Name="WindowMaximizeButton" Width="45" Height="37" CornerRadius="4" Padding="0"
+                                Background="Transparent" BorderThickness="0" Click="WindowMaximize_Click"
                                 AutomationProperties.Name="Развернуть окно" ToolTipService.ToolTip="Развернуть на весь экран">
                             <FontIcon x:Name="WindowMaximizeIcon" Glyph="&#xE922;" FontFamily="Segoe MDL2 Assets" FontSize="12" />
                         </Button>
-                        <Button Width="36" Height="32" CornerRadius="10" Padding="0"
-                                Style="{StaticResource IconButtonStyle}" Click="WindowHide_Click"
+                        <Button Width="45" Height="37" CornerRadius="4" Padding="0"
+                                Background="Transparent" BorderThickness="0" Click="WindowHide_Click"
                                 AutomationProperties.Name="Скрыть в области уведомлений" ToolTipService.ToolTip="Скрыть в области уведомлений · UNIX продолжит работу">
                             <FontIcon Glyph="&#xE8BB;" FontFamily="Segoe MDL2 Assets" FontSize="12" />
                         </Button>
                     </StackPanel>
                 </Grid>
 
-                <Border Grid.Row="1" CornerRadius="20" Opacity="0.35">
-                    <Border.Background>
-                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                            <GradientStop Color="#162B3350" Offset="0" />
-                            <GradientStop Color="#00131822" Offset="0.45" />
-                            <GradientStop Color="#161C1830" Offset="1" />
-                        </LinearGradientBrush>
-                    </Border.Background>
-                </Border>
-
-                <Border x:Name="NavigationSurface" Grid.Row="1" Grid.Column="0"
-                        Margin="8"
-                        Padding="4,8"
-                        CornerRadius="16"
-                        Background="#4807080D"
-                        BorderBrush="#12FFFFFF"
-                        BorderThickness="1">
-                    <Grid RowSpacing="12">
+                <Border x:Name="NavigationSurface" Grid.RowSpan="2" Padding="7,8,7,10"
+                        Background="#B910121B" BorderBrush="#FF2D303A" BorderThickness="0,0,1,0">
+                    <Grid>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-
-                        <Grid Grid.Row="0" Height="38" ColumnSpacing="6">
+                        <Grid Margin="0,0,0,9">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0"
-                                        Orientation="Horizontal"
-                                        Spacing="8"
-                                        VerticalAlignment="Center">
-                                <Border x:Name="NavigationBrandMark"
-                                        Width="26"
-                                        Height="26"
-                                        CornerRadius="9"
-                                        Background="#257C8DFF"
-                                        BorderBrush="#38A2AEFF"
-                                        BorderThickness="1">
-                                    <TextBlock Text="✦"
-                                               FontSize="12"
-                                               HorizontalAlignment="Center"
-                                               VerticalAlignment="Center" />
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="70" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="9" VerticalAlignment="Center">
+                                <Border x:Name="NavigationBrandMark" Margin="12,0,0,0">
+                                    <Grid x:Name="HeaderOrbHost" Width="40" Height="40" />
                                 </Border>
-                                <TextBlock x:Name="NavigationHeaderLabel"
-                                           Text="UNIX"
-                                           Foreground="#FFC0C6D8"
-                                           FontSize="14"
-                                           FontWeight="SemiBold"
-                                           CharacterSpacing="45"
-                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="NavigationHeaderLabel" Text="UNIX" FontSize="27" FontWeight="SemiBold"
+                                           CharacterSpacing="24" Foreground="#FFF9F9FF" VerticalAlignment="Center" />
                             </StackPanel>
-                            <Button x:Name="NavigationToggleButton"
-                                    Grid.Column="1"
-                                    Width="34"
-                                    Height="34"
-                                    Padding="0"
-                                    CornerRadius="10"
-                                    Content="&#xE76B;"
-                                    FontFamily="Segoe MDL2 Assets"
-                                    FontSize="12"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Click="NavigationToggleButton_Click"
-                                    AutomationProperties.Name="Свернуть навигацию"
+                            <Button x:Name="NavigationToggleButton" Grid.Column="1" Width="26" Height="26" Padding="0"
+                                    CornerRadius="6" Foreground="#9DC4C4D8" Background="Transparent" BorderThickness="0"
+                                    FontFamily="Segoe MDL2 Assets" FontSize="11" Content="&#xE76B;"
+                                    Click="NavigationToggleButton_Click" AutomationProperties.Name="Свернуть навигацию"
                                     ToolTipService.ToolTip="Свернуть навигацию" />
                         </Grid>
 
-                        <Button x:Name="NewChatButton"
-                                Grid.Row="1"
-                                Style="{StaticResource NavigationButtonStyle}"
-                                Click="NewChatButton_Click"
-                                AutomationProperties.Name="Новый чат"
-                                ToolTipService.ToolTip="Новый чат">
-                            <StackPanel Orientation="Horizontal" Spacing="11">
-                                <FontIcon Glyph="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="16" Width="24" VerticalAlignment="Center" />
-                                <TextBlock x:Name="NewChatLabel"
-                                           Text="Новый чат"
-                                           FontSize="13"
-                                           VerticalAlignment="Center" />
-                            </StackPanel>
-                        </Button>
-
-                        <ScrollViewer Grid.Row="2"
-                                      VerticalScrollBarVisibility="Auto"
-                                      HorizontalScrollBarVisibility="Disabled">
-                            <StackPanel Spacing="5">
-                                <TextBlock x:Name="ProjectsSectionLabel"
+                        <StackPanel Grid.Row="1" Spacing="4">
+                            <Button x:Name="ChatNavigationButton" Style="{StaticResource NavigationButtonStyle}"
+                                    Click="ChatNavigationButton_Click" MinHeight="48" BorderThickness="1" CornerRadius="8"
+                                    AutomationProperties.Name="Чат" ToolTipService.ToolTip="Чат">
+                                <StackPanel Orientation="Horizontal" Spacing="17">
+                                    <FontIcon Glyph="&#xE8BD;" FontFamily="Segoe MDL2 Assets" FontSize="20" Width="24" />
+                                    <TextBlock x:Name="ChatNavigationLabel" Text="Чат" FontSize="17" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="ControlNavigationButton" Style="{StaticResource NavigationButtonStyle}"
+                                    Click="ControlNavigationButton_Click" MinHeight="48" BorderThickness="1" CornerRadius="8"
+                                    AutomationProperties.Name="Контроль" ToolTipService.ToolTip="Контроль">
+                                <StackPanel Orientation="Horizontal" Spacing="17">
+                                    <FontIcon Glyph="&#xE787;" FontFamily="Segoe MDL2 Assets" FontSize="20" Width="24" />
+                                    <TextBlock x:Name="ControlNavigationLabel" Text="Контроль" FontSize="17" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="GingerNavigationButton" Style="{StaticResource NavigationButtonStyle}"
+                                    Click="AgentsNavigationButton_Click" MinHeight="48" BorderThickness="1" CornerRadius="8"
+                                    AutomationProperties.Name="Агенты" ToolTipService.ToolTip="Агенты">
+                                <StackPanel Orientation="Horizontal" Spacing="17">
+                                    <FontIcon Glyph="&#xE81E;" FontFamily="Segoe MDL2 Assets" FontSize="20" Width="24" />
+                                    <TextBlock x:Name="GingerNavigationLabel" Text="Агенты" FontSize="17" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="SettingsNavigationButton" Style="{StaticResource NavigationButtonStyle}"
+                                    Click="SettingsButton_Click" MinHeight="48" BorderThickness="1" CornerRadius="8"
+                                    AutomationProperties.Name="Настройки" ToolTipService.ToolTip="Настройки">
+                                <StackPanel Orientation="Horizontal" Spacing="17">
+                                    <FontIcon Glyph="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="20" Width="24" />
+                                    <TextBlock x:Name="SettingsNavigationLabel" Text="Настройки" FontSize="17" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </StackPanel>
+                        <Grid x:Name="ChatSidebarExtras" Grid.Row="2" Margin="0,8,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Button x:Name="NewChatButton"
+                                    Style="{StaticResource NavigationButtonStyle}"
+                                    Click="NewChatButton_Click"
+                                    AutomationProperties.Name="Новый чат"
+                                    ToolTipService.ToolTip="Новый чат">
+                                <StackPanel Orientation="Horizontal" Spacing="11">
+                                    <FontIcon Glyph="&#xE710;" FontFamily="Segoe MDL2 Assets" FontSize="16" Width="24" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="NewChatLabel"
+                                               Text="Новый чат"
+                                               FontSize="13"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                                <StackPanel Spacing="5">
+                                    <TextBlock x:Name="ProjectsSectionLabel"
                                            Text="ПРОЕКТЫ"
                                            Margin="11,10,0,3"
                                            FontSize="9"
                                            CharacterSpacing="110"
                                            Foreground="#FFA0A6B8" />
-                                <StackPanel x:Name="WorkspaceItems" Spacing="3" />
-                                <TextBlock x:Name="ProjectNameText" Visibility="Collapsed" />
-                                <TextBlock x:Name="RecentsSectionLabel"
+                                    <StackPanel x:Name="WorkspaceItems" Spacing="3" />
+                                    <TextBlock x:Name="ProjectNameText" Visibility="Collapsed" />
+                                    <TextBlock x:Name="RecentsSectionLabel"
                                            Text="НЕДАВНИЕ"
                                            Margin="11,13,0,3"
                                            FontSize="9"
                                            CharacterSpacing="110"
                                            Foreground="#FFA0A6B8" />
-                                <StackPanel x:Name="RecentChatItems" Spacing="3" />
-                                <TextBlock x:Name="HistoryModeText" FontSize="10" Foreground="#FFA0A6B8" TextWrapping="Wrap" Margin="10,6" />
-                                <Button x:Name="CurrentChatButton" Visibility="Collapsed" />
-                                <TextBlock x:Name="RecentNameText" Visibility="Collapsed" />
-                            </StackPanel>
-                        </ScrollViewer>
-
-                        <StackPanel Grid.Row="3" Spacing="3">
-                            <Rectangle Height="1" Margin="7,1,7,5" Fill="#18FFFFFF" />
-                            <Button x:Name="ProfileButton"
-                                    Style="{StaticResource NavigationButtonStyle}"
-                                    AutomationProperties.Name="Локальный профиль" ToolTipService.ToolTip="Локальный профиль">
-                                <StackPanel Orientation="Horizontal" Spacing="11">
-                                    <Border Width="24" Height="24" CornerRadius="12" Background="#287C8DFF">
-                                        <TextBlock Text="U" FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Border>
-                                    <StackPanel x:Name="ProfileLabel" VerticalAlignment="Center">
-                                        <TextBlock Text="Локальный профиль" FontSize="12" />
-                                        <TextBlock Text="На этом устройстве" FontSize="9" Foreground="#FFA0A6B8" />
-                                    </StackPanel>
+                                    <StackPanel x:Name="RecentChatItems" Spacing="3" />
+                                    <TextBlock x:Name="HistoryModeText" FontSize="10" Foreground="#FFA0A6B8" TextWrapping="Wrap" Margin="10,6" />
+                                    <Button x:Name="CurrentChatButton" Visibility="Collapsed" />
+                                    <TextBlock x:Name="RecentNameText" Visibility="Collapsed" />
                                 </StackPanel>
-                            </Button>
-                            <Button x:Name="GingerNavigationButton"
-                                    Style="{StaticResource NavigationButtonStyle}"
-                                    Click="AgentsNavigationButton_Click"
-                                    AutomationProperties.Name="Агенты"
-                                    ToolTipService.ToolTip="Агенты UNIX">
-                                <StackPanel Orientation="Horizontal" Spacing="11">
-                                    <FontIcon Glyph="&#xE8D4;" FontFamily="Segoe MDL2 Assets"
-                                              FontSize="16" Width="24" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="GingerNavigationLabel"
-                                               Text="Агенты" FontSize="12"
-                                               VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="SettingsNavigationButton"
-                                    Style="{StaticResource NavigationButtonStyle}"
-                                    Click="SettingsButton_Click"
-                                    AutomationProperties.Name="Настройки" ToolTipService.ToolTip="Настройки">
-                                <StackPanel Orientation="Horizontal" Spacing="11">
-                                    <FontIcon Glyph="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="16" Width="24" VerticalAlignment="Center" />
-                                    <TextBlock x:Name="SettingsNavigationLabel" Text="Настройки" FontSize="12" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="VoiceNavigationButton"
+                            </ScrollViewer>
+                            <Button x:Name="VoiceNavigationButton" Grid.Row="2"
                                     Style="{StaticResource NavigationButtonStyle}"
                                     Click="VoiceButton_Click"
                                     IsEnabled="{Binding IsEnabled, ElementName=SendButton}"
@@ -328,11 +292,17 @@
                                     <TextBlock x:Name="VoiceNavigationLabel" Text="Голос" FontSize="12" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
+                        </Grid>
+                        <StackPanel Grid.Row="3" Height="62" Orientation="Horizontal" Spacing="11" Margin="12,0,0,0">
+                            <Grid x:Name="ConnectionOrbHost" Width="30" Height="30" VerticalAlignment="Center" />
+                            <StackPanel x:Name="ProfileLabel" VerticalAlignment="Center">
+                                <TextBlock x:Name="ShellPresenceText" Text="UNIX на связи" FontSize="14" TextWrapping="Wrap" MaxWidth="120" />
+                            </StackPanel>
                         </StackPanel>
                     </Grid>
                 </Border>
 
-                <Grid Grid.Row="1" Grid.Column="1" Padding="18,10,18,18" RowSpacing="14">
+                <Grid x:Name="ChatSurface" Grid.Row="1" Grid.Column="1" Padding="25,2,23,20" RowSpacing="12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
@@ -350,9 +320,8 @@
 
                         <StackPanel Grid.Column="0" Spacing="3">
                             <StackPanel Orientation="Horizontal" Spacing="7">
-                                <Ellipse Width="7" Height="7" Fill="#FF8F9CFF" VerticalAlignment="Center" />
                                 <TextBlock Text="Чат"
-                                           FontSize="19"
+                                           FontSize="31"
                                            FontWeight="SemiBold"
                                            CharacterSpacing="35"
                                            Foreground="#FFF7F8FC" />
@@ -360,7 +329,7 @@
                             </StackPanel>
                             <TextBlock x:Name="TaskText"
                                        Text="Нет активной задачи"
-                                       FontSize="11"
+                                       FontSize="14"
                                        Foreground="#FFA0A6B8"
                                        TextWrapping="Wrap"
                                        MaxLines="1" />
@@ -429,8 +398,12 @@
                                 Style="{StaticResource IconButtonStyle}"
                                 Click="RetryButton_Click"
                                 Visibility="Collapsed" />
+                        <Grid Grid.Row="1" Grid.ColumnSpan="3" ColumnSpacing="8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
                         <Button x:Name="GingerDeferredButton"
-                                Grid.Row="1" Grid.ColumnSpan="3"
                                 Margin="0,8,0,0" Padding="10,6" CornerRadius="11"
                                 HorizontalAlignment="Left"
                                 Style="{StaticResource IconButtonStyle}"
@@ -446,6 +419,14 @@
                                 </Border>
                             </StackPanel>
                         </Button>
+                        <Button x:Name="ControlDueButton" Grid.Column="1" Visibility="Collapsed"
+                                Margin="0,8,0,0" Padding="10,6" CornerRadius="11"
+                                HorizontalAlignment="Left" Style="{StaticResource IconButtonStyle}"
+                                Click="ControlDueButton_Click">
+                            <TextBlock x:Name="ControlDueText" FontSize="11" Foreground="#FFFFCA8F"
+                                       TextTrimming="CharacterEllipsis" />
+                        </Button>
+                        </Grid>
                     </Grid>
 
                     <Border Grid.Row="2"
@@ -476,7 +457,7 @@
                                     <Button Content="Что ты умеешь делать локально?" Click="QuickPrompt_Click" />
                                 </StackPanel>
                                 <Border x:Name="GingerChatActivity" Visibility="Collapsed"
-                                        Background="#141D2437" CornerRadius="12" Padding="12">
+                                        Background="#FF1F212C" CornerRadius="12" Padding="12">
                                     <StackPanel Orientation="Horizontal" Spacing="9">
                                         <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
                                             <Ellipse x:Name="GingerStepDot1" Width="5" Height="5" Fill="#FF8F9CFF" />
@@ -559,27 +540,32 @@
                     </Border>
 
                     <Border Grid.Row="3"
-                            Background="#141D2437"
-                            BorderBrush="#3D8997BE"
+                            Background="#FF1C1D29"
+                            BorderBrush="#FF504D67"
                             BorderThickness="1"
-                            CornerRadius="20"
-                            Padding="14,8,8,8">
-                        <Grid ColumnSpacing="6">
+                            CornerRadius="12"
+                            Padding="14,6,8,6">
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
+                            <StackPanel Orientation="Horizontal" Spacing="14" VerticalAlignment="Center">
+                                <Grid x:Name="ChatOrbHost" Width="27" Height="27" />
+                                <Rectangle Width="1" Height="25" Fill="#70C7C7D8" />
+                            </StackPanel>
                             <TextBox x:Name="MessageBox"
-                                     Grid.Column="0"
+                                     Grid.Column="1"
                                      PlaceholderText="Спроси UNIX…"
-                                     FontSize="14"
+                                     FontSize="15"
                                      AcceptsReturn="True"
                                      MinHeight="44"
                                      MaxHeight="88"
-                                     Padding="0,7"
+                                     Padding="2,8"
                                      TextWrapping="Wrap"
                                      Background="Transparent"
                                      BorderThickness="0"
@@ -587,39 +573,38 @@
                                      KeyDown="MessageBox_KeyDown" />
 
                             <Button x:Name="VoiceButton"
-                                    Grid.Column="1"
-                                    Width="40"
-                                    Height="40"
-                                    Padding="0"
-                                    CornerRadius="20"
-                                    Content="&#xE720;"
-                                    FontFamily="Segoe MDL2 Assets"
-                                    FontSize="16"
-                                    Style="{StaticResource IconButtonStyle}"
-                                    Click="VoiceButton_Click"
-                                    IsEnabled="{Binding IsEnabled, ElementName=SendButton}"
-                                    AutomationProperties.Name="Голосовой ввод"
-                                    VerticalAlignment="Bottom"
-                                    ToolTipService.ToolTip="Голосовой ввод" />
-
-                            <Button x:Name="SendButton"
                                     Grid.Column="2"
                                     Width="40"
                                     Height="40"
                                     Padding="0"
-                                    CornerRadius="20"
+                                    CornerRadius="9"
+                                    Content="&#xE720;"
+                                    FontFamily="Segoe MDL2 Assets"
+                                    FontSize="16"
+                                    Background="Transparent" BorderThickness="0" Foreground="#FFCBC7DD"
+                                    Click="VoiceButton_Click"
+                                    IsEnabled="{Binding IsEnabled, ElementName=SendButton}"
+                                    AutomationProperties.Name="Голосовой ввод"
+                                    VerticalAlignment="Center"
+                                    ToolTipService.ToolTip="Голосовой ввод" />
+
+                            <Button x:Name="SendButton"
+                                    Grid.Column="3"
+                                    Width="40"
+                                    Height="40"
+                                    Padding="0"
+                                    CornerRadius="9"
                                     FontSize="20"
                                     FontWeight="SemiBold"
                                     Style="{StaticResource PrimaryCircleButtonStyle}"
                                     VerticalAlignment="Bottom"
                                     Click="SendButton_Click"
                                     ToolTipService.ToolTip="Отправить · Enter">
-                                <Path Data="M 1,7 L 7,1 L 13,7 M 7,1 L 7,15"
-                                      Stroke="#FF11131A" StrokeThickness="1.8" Width="14" Height="16" />
+                                <FontIcon Glyph="&#xE724;" Foreground="White" FontSize="17" />
                             </Button>
 
                             <Button x:Name="StopButton"
-                                    Grid.Column="3"
+                                    Grid.Column="4"
                                     Width="40"
                                     Height="40"
                                     Padding="0"
@@ -688,6 +673,8 @@
                         <TextBlock x:Name="StartupText" Text="Startup: checking…" />
                     </StackPanel>
                 </Grid>
+                <Grid x:Name="ControlSurface" Grid.Row="1" Grid.Column="1"
+                      SizeChanged="ControlSurface_SizeChanged" Visibility="Collapsed" />
             </Grid>
         </Border>
     </Grid>

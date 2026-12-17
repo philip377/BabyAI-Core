@@ -193,7 +193,10 @@ try {
   $expectedContext=[pscustomobject]@{Products=[GingerMenuAccess]::Candidates()}
   $inputDeadlineTimestamp=[Diagnostics.Stopwatch]::GetTimestamp()+30L*[Diagnostics.Stopwatch]::Frequency
   if($fault -eq 'expired'){$inputDeadlineTimestamp=1L}
-  $matchingDeadlineTicks=0L;$ReconciliationTimeoutSeconds=1;$writerClock=[Diagnostics.Stopwatch]::StartNew()
+  # Only post-timeout tests the one-second clock. The other cases use the
+  # writer's normal budget so slow CI journal I/O cannot skip the first read.
+  $ReconciliationTimeoutSeconds=if($fault -eq 'post-timeout'){1}else{180}
+  $matchingDeadlineTicks=0L;$writerClock=[Diagnostics.Stopwatch]::StartNew()
   if($fault -eq 'claimed-expiry'){$matchingDeadlineTicks=[DateTime]::UtcNow.AddMinutes(48).Ticks}
   if($fault -eq 'expiry-after-input'){$matchingDeadlineTicks=[DateTime]::UtcNow.AddSeconds(1).Ticks}
   . ([scriptblock]::Create($phaseCode))
@@ -209,6 +212,9 @@ try {
   $expectedInputs=if($excluded -or $fault -in @('query','expired','phase-before','prepared-only','stop-before','claimed-expiry')){0}else{1}
   Check ([GingerMenuAccess]::Inputs -eq $expectedInputs) "Writer dispatch count $fault"
   Check ((Test-Path (Join-Path $ReceiptDirectory 'result.json')) -eq ($fault -in @('','phase-write','expiry-after-input','stop-after'))) "Writer verified receipt $fault"
+  if($fault -eq 'phase-write'){
+   Check ([IO.Directory]::Exists((Join-Path $ReceiptDirectory 'match-progress.jsonl')) -and [GingerMenuAccess]::PostReads -eq 1) 'Journal failure after dispatch must still allow one verified readback'
+  }
   if($fault -eq 'stop-after'){Check ($stopSignal.WaitOne(0) -and [GingerMenuAccess]::PostReads -eq 1) 'Stop after dispatch interrupted first readback'}
   if($fault -eq 'post-timeout'){Check ([GingerMenuAccess]::PostReads -eq 1) 'Reconciliation deadline stops subsequent reads'}
   if($fault -eq 'post-error'){Check ([GingerMenuAccess]::PostReads -eq 8) 'Read errors bounded to eight read-only attempts'}

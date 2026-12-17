@@ -252,6 +252,7 @@ public sealed partial class MainWindow : Window
         if (message.Length == 0)
             return;
 
+        if (await TryControlChatAsync(message)) return;
         if (await TryRunBottleResearchFromChatAsync(message))
         {
             ClearGingerFollowUp();
@@ -486,6 +487,7 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool busy, bool canStop = false)
     {
         _busy = busy;
+        RefreshControlComposerActions();
         UpdateGingerChatReviewControls();
         UpdateGingerChatLessonControls();
         GingerBottleSearchButton.IsEnabled = !busy;
@@ -496,6 +498,8 @@ public sealed partial class MainWindow : Window
         SendButton.IsEnabled = !busy;
         NewChatButton.IsEnabled = !busy;
         GingerNavigationButton.IsEnabled = !busy;
+        ControlNavigationButton.IsEnabled = !busy;
+        ControlDueButton.IsEnabled = !busy;
         GingerChatConfirmButton.IsEnabled = !busy;
         GingerChatRejectButton.IsEnabled = !busy;
         WorkspaceItems.IsHitTestVisible = !busy;
