@@ -8,7 +8,9 @@ void Require(bool condition, string message)
 }
 var main = new FrameBounds(0, 0, 1920, 1040);
 var placement = new WindowFramePlacement();
-Require(placement.ExpandedBounds(120, 80, main, 96) == new FrameBounds(120, 80, 840, 600), "Default size changed");
+Require(placement.ExpandedBounds(120, 80, main, 96) == new FrameBounds(120, 80, 1244, 720), "Default three-pane size changed");
+Require(placement.ExpandedBounds(120, 80, new(0, 0, 1024, 680), 96) == new FrameBounds(0, 0, 1024, 680),
+    "Initial window on small desktop should fit its work area");
 Require(!placement.WantsMaximized, "Initial window is maximized");
 
 // User resizes at 150%, maximizes, minimizes, collapses to an orb, moves to a

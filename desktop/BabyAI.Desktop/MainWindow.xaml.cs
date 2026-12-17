@@ -487,6 +487,7 @@ public sealed partial class MainWindow : Window
     private void SetBusy(bool busy, bool canStop = false)
     {
         _busy = busy;
+        RefreshControlComposerActions();
         UpdateGingerChatReviewControls();
         UpdateGingerChatLessonControls();
         GingerBottleSearchButton.IsEnabled = !busy;

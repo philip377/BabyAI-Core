@@ -26,12 +26,12 @@ public sealed partial class MainWindow
         StartVoiceListening();
     }
 
-    private void StartVoiceListening()
+    private void StartVoiceListening(bool forControl = false)
     {
         if (_voiceListening || _busy)
             return;
 
-        if (!TryLeaveControl()) return;
+        if (!forControl && !TryLeaveControl()) return;
         if (ApprovalCard.Visibility == Visibility.Visible)
         {
             ReplyText.Text = "Сначала решите текущий запрос разрешения, затем включите микрофон.";
@@ -57,8 +57,9 @@ public sealed partial class MainWindow
 
         _voiceCapture = capture;
         _voiceListening = true;
+        _controlRecording = forControl;
         AttachVoiceStopHooks();
-        VoiceButton.Content = "■";
+        if (!forControl) VoiceButton.Content = "\uE71A";
         ApplyState(OrbState.Listening);
         CoreStatusText.Text = "Core: слушаю";
         ReplyText.Text = "Слушаю · скажите что-нибудь…";
@@ -82,7 +83,13 @@ public sealed partial class MainWindow
             StartupDiagnostics.Log("Voice VAD stopped");
         }
 
-        VoiceButton.Content = "🎙";
+        if (_controlRecording)
+        {
+            _controlRecording = false;
+            SetComposerHint(updateUi ? statusMessage ?? "Микрофон выключен." : "");
+            RefreshControlComposerActions();
+        }
+        else VoiceButton.Content = "\uE720";
 
         if (!updateUi)
             return;
@@ -100,6 +107,7 @@ public sealed partial class MainWindow
                 return;
 
             ReplyText.Text = "Слышу речь…";
+            if (_controlRecording) SetComposerHint(ReplyText.Text);
             ApplyState(OrbState.Listening);
             StartupDiagnostics.Log("Voice VAD transition: speech_started");
         });
@@ -117,12 +125,15 @@ public sealed partial class MainWindow
 
         StartupDiagnostics.Log(
             $"Voice VAD transition: speech_ended; audio_ms={utterance.DurationMilliseconds}; bytes={utterance.Pcm16.Length}");
+        bool forControl = _controlRecording;
+        var epoch = _controlQuickEpoch;
         StopVoiceListening(updateUi: false);
 
         if (utterance.Pcm16.Length == 0)
         {
             CoreStatusText.Text = "Core: подключён";
             ReplyText.Text = "Фраза закончилась, но аудио не получено.";
+            if (forControl) SetComposerHint(ReplyText.Text, true);
             ApplyState(OrbState.Idle);
             return;
         }
@@ -132,6 +143,7 @@ public sealed partial class MainWindow
         var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         _sttCancellation = cancellation;
         var handedToChat = false;
+        _controlTranscribing = forControl;
 
         try
         {
@@ -139,12 +151,14 @@ public sealed partial class MainWindow
             ApplyState(OrbState.Thinking);
             CoreStatusText.Text = "Core: распознаю речь";
             ReplyText.Text = "Распознаю речь…";
+            if (forControl) SetComposerHint(ReplyText.Text);
 
             _speechToText ??= SpeechToTextProviderFactory.CreateDefault();
             var transcript = await _speechToText.TranscribeAsync(
                 utterance.Pcm16,
                 utterance.SampleRate,
                 cancellation.Token);
+            cancellation.Token.ThrowIfCancellationRequested();
 
             if (string.IsNullOrWhiteSpace(transcript))
             {
@@ -156,6 +170,13 @@ public sealed partial class MainWindow
 
             StartupDiagnostics.Log(
                 $"STT completed: provider={_speechToText.Name}; chars={transcript.Length}; audio_ms={utterance.DurationMilliseconds}; persistence=none");
+
+            if (forControl)
+            {
+                // Dictation in Control is a draft. It can never enter chat's agent/approval pipeline.
+                InsertComposerDictation(transcript, epoch);
+                return;
+            }
 
             MessageBox.Text = transcript;
             CoreStatusText.Text = "Core: подключён";
@@ -185,8 +206,14 @@ public sealed partial class MainWindow
             cancellation.Dispose();
             if (!handedToChat)
             {
+                _controlTranscribing = false;
                 SetBusy(false);
-                if (_expanded)
+                if (forControl && epoch == _controlQuickEpoch && !_exitRequested)
+                {
+                    SetComposerHint(ReplyText.Text);
+                    _controlQuickInput?.Focus(FocusState.Programmatic);
+                }
+                else if (_expanded && !forControl)
                     MessageBox.Focus(FocusState.Programmatic);
             }
         }
@@ -210,8 +237,10 @@ public sealed partial class MainWindow
             if (!_voiceListening || !ReferenceEquals(_voiceCapture, sender))
                 return;
 
+            bool forControl = _controlRecording;
             StopVoiceListening(updateUi: false);
             ShowVoiceCaptureError(e.Exception);
+            if (forControl) SetComposerHint(ReplyText.Text, true);
         });
     }
 

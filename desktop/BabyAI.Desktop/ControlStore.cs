@@ -39,7 +39,7 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
         var id = Guid.NewGuid();
         var task = new ControlTask(id, draft.Title.Trim(), draft.Due, draft.Repeat,
             draft.Important, null, now, 1, TimeZoneInfo.ConvertTime(draft.Due, _zone),
-            SeriesId: draft.Repeat == ControlRepeat.None ? null : id);
+            SeriesId: draft.Repeat == ControlRepeat.None ? null : id, Description: draft.Description.Trim());
         state.Tasks.Add(task);
         Save(state);
         return task;
@@ -54,11 +54,13 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
             // Stale toast actions must not complete a renamed or repurposed task.
             // Keep the alert count so a text edit won't redispatch a past reminder.
             string title = draft.Title.Trim();
-            if (title != task.Title || draft.Repeat != task.Repeat || draft.Important != task.Important)
+            string description = draft.Description.Trim();
+            if (title != task.Title || description != task.Description ||
+                draft.Repeat != task.Repeat || draft.Important != task.Important)
                 task = task with { Delivery = null };
             return task with
             {
-                Title = title, Repeat = draft.Repeat, Important = draft.Important,
+                Title = title, Description = description, Repeat = draft.Repeat, Important = draft.Important,
                 SeriesId = draft.Repeat == ControlRepeat.None ? null : task.SeriesId ?? task.Id
             };
         });
@@ -77,20 +79,32 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
     internal ControlTask Complete(Guid id, long revision, DateTimeOffset now) =>
         Change(id, revision, now, task => task with { Completed = now, Delivery = null });
 
+    internal ControlTask Reopen(Guid id, long revision, DateTimeOffset now) =>
+        Change(id, revision, now, task =>
+        {
+            // Completing a repeating occurrence already created its successor.
+            if (task.Completed is null || task.Repeat != ControlRepeat.None || task.SeriesId is not null)
+                throw new InvalidOperationException("Можно вернуть только выполненную разовую задачу.");
+            return task with { Completed = null, Delivery = null };
+        }, allowCompleted: true);
+
     internal void Delete(Guid id, long revision, DateTimeOffset now) =>
-        Change(id, revision, now, task => task with { Title = "", Deleted = now, Delivery = null }, deleting: true);
+        Change(id, revision, now, task => task with
+        {
+            Title = "", Description = "", Deleted = now, Delivery = null
+        }, allowCompleted: true);
 
     private ControlTask Change(Guid id, long revision, DateTimeOffset now,
-        Func<ControlTask, ControlTask> change, bool deleting = false) => Locked(state =>
+        Func<ControlTask, ControlTask> change, bool allowCompleted = false) => Locked(state =>
     {
         int index = state.Tasks.FindIndex(task => task.Id == id);
         if (index < 0 || state.Tasks[index] is not { Deleted: null } current ||
-            current.Revision != revision || (!deleting && current.Completed is not null))
+            current.Revision != revision || (!allowCompleted && current.Completed is not null))
             throw new InvalidOperationException("Задача уже изменена или удалена. Обновите список.");
 
         var changed = change(current) with { Updated = now, Revision = checked(revision + 1) };
         state.Tasks[index] = changed;
-        if (!deleting && changed.Completed is not null && changed.Repeat != ControlRepeat.None)
+        if (current.Completed is null && changed.Completed is not null && changed.Repeat != ControlRepeat.None)
             state.Tasks.Add(NextOccurrence(changed, now, state.Preferences));
         Save(state);
         return changed;
@@ -119,7 +133,8 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
             if (due <= now) continue;
             ValidateDue(due);
             return new ControlTask(Guid.NewGuid(), task.Title, due, task.Repeat, task.Important,
-                null, now, 1, new DateTimeOffset(local, offset), SeriesId: task.SeriesId ?? task.Id);
+                null, now, 1, new DateTimeOffset(local, offset),
+                SeriesId: task.SeriesId ?? task.Id, Description: task.Description);
         }
     }
 
@@ -159,6 +174,8 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
     {
         if (string.IsNullOrWhiteSpace(draft.Title) || draft.Title.Length > 300 || draft.Title.Any(char.IsControl))
             throw new ArgumentException("Введите название задачи от 1 до 300 символов.", nameof(draft));
+        if (!ControlDraft.IsValidDescription(draft.Description))
+            throw new ArgumentException("Проверьте длину и символы в описании задачи.", nameof(draft));
         if (!Enum.IsDefined(draft.Repeat))
             throw new ArgumentException("Неизвестный режим повтора.", nameof(draft));
         ValidateDue(draft.Due);
@@ -191,7 +208,8 @@ internal sealed class ControlStore(string? directory = null, TimeZoneInfo? zone 
             state = JsonSerializer.Deserialize<State>(input, Json)
                 ?? throw new InvalidDataException("Пустой файл задач.");
             if (state.Version != 1 || state.Tasks.Count > MaxTasks ||
-                state.Tasks.Any(task => task is null || task.Id == Guid.Empty || task.Revision < 1) ||
+                state.Tasks.Any(task => task is null || task.Id == Guid.Empty || task.Revision < 1 ||
+                                        !ControlDraft.IsValidDescription(task.Description)) ||
                 state.Tasks.Select(task => task.Id).Distinct().Count() != state.Tasks.Count)
                 throw new InvalidDataException("Неверный формат локального списка задач.");
             Validate(state.Preferences);

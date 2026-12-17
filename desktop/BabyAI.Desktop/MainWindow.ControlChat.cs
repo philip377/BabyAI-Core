@@ -12,7 +12,7 @@ public sealed partial class MainWindow
             return false;
         }
         var chat = _selectedChatId;
-        var now = DateTimeOffset.Now;
+        var now = _controlClock.GetLocalNow();
         var prefs = _controlPreferences;
 
         bool approval = ApprovalCard.Visibility == Visibility.Visible ||
@@ -44,12 +44,22 @@ public sealed partial class MainWindow
             if (chat != _selectedChatId || _exitRequested) return true;
         }
 
+        var response = ApplyControlReply(result, out _);
+        AppendConversation("UNIX", response);
+        if (chat is not null && message.Length <= 500) _ = RecordControlTurnAsync(chat, message, response);
+        if (_expanded && ChatSurface.Visibility == Visibility.Visible) MessageBox.Focus(FocusState.Programmatic);
+        return true;
+    }
+
+    private string ApplyControlReply(ControlParse result, out Guid? addedId)
+    {
+        addedId = null;
         string response;
         if (result.Kind == ControlParseKind.Ready && result.Draft is { } draft)
         {
             try
             {
-                _controlStore.Add(draft, DateTimeOffset.Now);
+                addedId = _controlStore.Add(draft, _controlClock.GetLocalNow()).Id;
                 response = $"Напоминание создано. {ControlDescription(draft)}";
                 ControlChanged();
             }
@@ -64,10 +74,7 @@ public sealed partial class MainWindow
         else
             response = result.Message ?? "Напоминание не создано.";
 
-        AppendConversation("UNIX", response);
-        if (chat is not null && message.Length <= 500) _ = RecordControlTurnAsync(chat, message, response);
-        if (_expanded && ChatSurface.Visibility == Visibility.Visible) MessageBox.Focus(FocusState.Programmatic);
-        return true;
+        return response;
     }
 
     private static string ControlDescription(ControlDraft draft)
@@ -85,7 +92,8 @@ public sealed partial class MainWindow
     }
 
     private async Task<ControlParse> AskControlModelAsync(
-        string message, string? chat, DateTimeOffset now, ControlPreferences prefs)
+        string message, string? chat, DateTimeOffset now, ControlPreferences prefs,
+        ControlConversation? conversation = null)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_controlLifetime.Token);
         _chatCancellation = cancellation;
@@ -97,7 +105,7 @@ public sealed partial class MainWindow
             var phrase = await _bridge.PreviewReminderAsync(message, now, cancellation.Token);
             cancellation.Token.ThrowIfCancellationRequested();
             if (chat == _selectedChatId)
-                return _controlConversation.ReviewPreview(phrase, chat, now, prefs);
+                return (conversation ?? _controlConversation).ReviewPreview(phrase, chat, now, prefs);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {

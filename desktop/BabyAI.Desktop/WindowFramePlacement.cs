@@ -9,8 +9,8 @@ internal sealed class WindowFramePlacement
 {
     internal const int MinimumWidthDip = 760;
     internal const int MinimumHeightDip = 520;
-    private double _widthDip = 840;
-    private double _heightDip = 600;
+    private double _widthDip = 1244;
+    private double _heightDip = 720;
     internal bool WantsMaximized { get; private set; }
 
     internal void Remember(bool expanded, FramePlacementMode mode, int width, int height, uint dpi)

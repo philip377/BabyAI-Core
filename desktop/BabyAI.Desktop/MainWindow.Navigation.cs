@@ -54,12 +54,12 @@ public sealed partial class MainWindow
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 11 };
         row.Children.Add(new FontIcon { Glyph = workspace ? "\uE8B7" : "\uE8A5", FontSize = 16, Width = 24 });
-        row.Children.Add(new TextBlock { Text = title, FontSize = 12, MaxWidth = 140,
+        row.Children.Add(new TextBlock { Text = title, FontSize = 13, MaxWidth = 116,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Visibility = _navigationExpanded ? Visibility.Visible : Visibility.Collapsed });
         var button = new Button { Content = row, Style = (Style)Root.Resources["NavigationButtonStyle"] };
         if (selected)
-            button.Background = new SolidColorBrush(Color.FromArgb(36, 130, 147, 218));
+            button.Background = ControlBrush(0xff28253a);
         ToolTipService.SetToolTip(button, title);
         AutomationProperties.SetName(button, selected ? $"{title}, выбран" : title);
         button.Click += async (_, _) => await SwitchNavigationAsync(

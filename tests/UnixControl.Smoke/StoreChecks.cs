@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace BabyAI.Desktop;
 
@@ -12,6 +13,7 @@ internal static class StoreChecks
         try
         {
             Delivery(Path.Combine(root.FullName, "delivery"));
+            Descriptions(Path.Combine(root.FullName, "descriptions"));
             Recurrence(Path.Combine(root.FullName, "recurrence"));
             DaylightSaving(Path.Combine(root.FullName, "dst"));
             Concurrency(Path.Combine(root.FullName, "concurrency"));
@@ -80,19 +82,60 @@ internal static class StoreChecks
         }
     }
 
+    private static void Descriptions(string path)
+    {
+        ControlStore Open() => new(path, TimeZoneInfo.Utc);
+        var old = Open().Add(new("Original", Monday), Monday);
+        var file = Directory.GetFiles(path, "*.json").Single();
+        var data = JsonNode.Parse(File.ReadAllText(file))!;
+        data["Tasks"]![0]!.AsObject().Remove("Description");
+        var legacy = data.ToJsonString();
+        File.WriteAllText(file, legacy);
+        Check(Open().List().Single() == old && old.Description == "" && File.ReadAllText(file) == legacy,
+            "Reading an older file changed it or lost an existing task");
+
+        const string note = "Local note\nSecond line";
+        var sent = Open().ClaimDue(Monday).Single();
+        var withNote = Open().Edit(sent.Id, sent.Revision, new(sent.Title, Monday, Description: $" {note} "), Monday);
+        Check(withNote.Description == note && withNote.Delivery is null && Open().ClaimDue(Monday).Length == 0,
+            "Description edit should invalidate older actions without reissuing a notification");
+        var delayed = Open().Snooze(old.Id, withNote.Revision, Monday.AddHours(1), Monday);
+        Check(delayed.Description == note, "Snooze lost the local description");
+        Throws<InvalidOperationException>(() => Open().Reopen(old.Id, delayed.Revision, Monday));
+        var done = Open().Complete(old.Id, delayed.Revision, Monday);
+        Throws<InvalidOperationException>(() => Open().Reopen(old.Id, delayed.Revision, Monday));
+        var reopened = Open().Reopen(old.Id, done.Revision, Monday);
+        Check(Open().List().Single() == reopened && reopened.Description == note &&
+              reopened.Completed is null && reopened.Revision > done.Revision && reopened.Due == delayed.Due,
+            "Reopening an individual task lost its description or deadline");
+        var alerted = Open().ClaimDue(reopened.Due).Single();
+        var closed = Open().Complete(alerted.Id, alerted.Revision, alerted.Due);
+        var undone = Open().Reopen(closed.Id, closed.Revision, closed.Due);
+        Check(undone.Delivery is null && Open().ClaimDue(closed.Due).Length == 0,
+            "Reopening repeated an already delivered alert");
+        Open().Delete(undone.Id, undone.Revision, undone.Due);
+        using var json = JsonDocument.Parse(File.ReadAllBytes(file));
+        var deleted = json.RootElement.GetProperty("Tasks")[0];
+        Check(deleted.GetProperty("Title").GetString() == "" && deleted.GetProperty("Description").GetString() == "",
+            "Deleted data retained task content");
+    }
+
     private static void Recurrence(string path)
     {
         var store = new ControlStore(path, TimeZoneInfo.Utc);
-        var weekly = store.Add(new("Weekly", Monday, ControlRepeat.Weekly, true), Monday);
+        var weekly = store.Add(new("Weekly", Monday, ControlRepeat.Weekly, true, "  Details  "), Monday);
         var snoozed = store.Snooze(weekly.Id, weekly.Revision, Monday.AddDays(2), Monday);
+        Check(snoozed.Description == "Details", "Weekly description lost on creation or snooze");
         var titled = store.Edit(weekly.Id, snoozed.Revision,
-            new("Weekly 2", snoozed.Due, snoozed.Repeat, snoozed.Important), Monday);
+            new("Weekly 2", snoozed.Due, snoozed.Repeat, snoozed.Important, "Updated"), Monday);
         Check(titled.Anchor == Monday && titled.SeriesId == weekly.SeriesId && titled.SeriesId is not null,
             "Snooze or title edit changed the series");
         var now = Monday.AddDays(70).AddMinutes(1);
         var done = store.Complete(titled.Id, titled.Revision, now);
+        Throws<InvalidOperationException>(() => store.Reopen(done.Id, done.Revision, now));
         var next = store.List().Single(item => item.Completed is null);
-        Check(next.Due == Monday.AddDays(77) && next.SeriesId == weekly.SeriesId && next.Id != titled.Id &&
+        Check(next.Description == "Updated" && next.Due == Monday.AddDays(77) &&
+              next.SeriesId == weekly.SeriesId && next.Id != titled.Id &&
               next.Title == titled.Title && next.Important && next.Alerts == 0 && next.Delivery is null,
             "Missed weeks were replayed or new occurrence lost its settings");
         store.Delete(done.Id, done.Revision, now);
@@ -187,7 +230,11 @@ internal static class StoreChecks
         Throws<ArgumentException>(() => store.Add(new(new string('x', 301), Monday), Monday));
         Throws<ArgumentException>(() => store.Add(new("Test", default), Monday));
         Throws<ArgumentException>(() => store.Add(new("Test", Monday, (ControlRepeat)123), Monday));
-        var valid = store.Add(new(new string('x', 300), Monday), Monday);
+        Throws<ArgumentException>(() => store.Add(new("Test", Monday, Description: null!), Monday));
+        Throws<ArgumentException>(() => store.Add(new("Test", Monday, Description: "a\0b"), Monday));
+        var longest = new string('x', ControlDraft.MaxDescriptionLength);
+        Throws<ArgumentException>(() => store.Add(new("Test", Monday, Description: longest + "x"), Monday));
+        var valid = store.Add(new(new string('x', 300), Monday, Description: longest), Monday);
         Throws<ArgumentException>(() => store.Snooze(valid.Id, valid.Revision, Monday, Monday));
         Check(store.List().Single() == valid && store.Preferences == prefs, "Invalid write altered state");
 

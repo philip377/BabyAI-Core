@@ -51,7 +51,7 @@ public sealed partial class MainWindow
 
     private static ControlCategory ControlBucket(ControlTask task, DateTimeOffset now) =>
         task.Completed.HasValue ? ControlCategory.Completed :
-        task.Due <= now ? ControlCategory.Overdue :
+        task.Due < now ? ControlCategory.Overdue :
         task.Due.LocalDateTime.Date == now.LocalDateTime.Date ? ControlCategory.Today : ControlCategory.Upcoming;
 
     private static string ControlRepeatLabel(ControlRepeat repeat) => repeat switch
@@ -75,22 +75,146 @@ public sealed partial class MainWindow
         return $"{day} · {local:HH:mm}";
     }
 
+    private readonly TimeProvider _controlClock = TimeProvider.System;
+    private ControlLayout _controlLayout;
+    private enum ControlLayout { Small, Inline, Split, Wide }
+    private Grid? _controlListHost;
+    private bool ControlSplit => _controlLayout >= ControlLayout.Split;
+
+    private void ControlSurface_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        UpdateControlLayout(e.NewSize.Width);
+
+    private void UpdateControlLayout(double width)
+    {
+        if (width <= 0) return;
+        var layout = width switch
+        {
+            >= 1130 => ControlLayout.Wide,
+            >= 900 => ControlLayout.Split,
+            >= 590 => ControlLayout.Inline,
+            _ => ControlLayout.Small,
+        };
+        if (layout == _controlLayout) return;
+        _controlLayout = layout;
+        if (_controlListHost is not null && !ControlHasUnsavedChanges && ControlSurface.Visibility == Visibility.Visible)
+            ShowControlList(keepScroll: true);
+    }
+
+    private static bool ControlNow(ControlTask task, DateTimeOffset now) =>
+        !task.Completed.HasValue && task.Due <= now && now - task.Due < TimeSpan.FromMinutes(1);
+
+    private static bool InControlCategory(ControlTask task, DateTimeOffset now, ControlCategory category) =>
+        category switch
+        {
+            ControlCategory.Today => task.Due.LocalDateTime.Date == now.LocalDateTime.Date,
+            ControlCategory.Repeating => task.Completed is null && task.Repeat != ControlRepeat.None,
+            _ => ControlBucket(task, now) == category,
+        };
+
+    private FrameworkElement ControlHeader(DateTimeOffset now, ControlPreferences schedule)
+    {
+        bool small = _controlLayout == ControlLayout.Small;
+        var title = new StackPanel { Spacing = 1 };
+        title.Children.Add(ControlLabel("Контроль", small ? 26 : 33, bold: true));
+        var settings = new MenuFlyout();
+        var summary = new MenuFlyoutItem { Text = "Итоги дня", Icon = new FontIcon { Glyph = "\uE9D9" } };
+        summary.Click += (_, _) => SelectControlCategory(_controlCategory, evening: true);
+        var hours = new MenuFlyoutItem { Text = "График и уведомления", Icon = new FontIcon { Glyph = "\uE713" } };
+        hours.Click += (_, _) => EditControlSchedule(schedule);
+        settings.Items.Add(summary);
+        settings.Items.Add(hours);
+        var date = new Button
+        {
+            Padding = new Thickness(0, 0, 5, 0), MinHeight = 24, Background = ControlBrush(0), BorderThickness = new Thickness(0),
+            HorizontalAlignment = HorizontalAlignment.Left, Flyout = settings,
+            Content = new StackPanel
+            {
+                Orientation = Orientation.Horizontal, Spacing = 8,
+                Children = { ControlLabel("Сегодня, " + now.LocalDateTime.ToString("d MMMM", ControlCulture), small ? 13 : 16, ControlMuted),
+                    ControlIcon("\uE70D", 10, ControlMuted) },
+            },
+        };
+        const string menu = "Итоги дня, график и уведомления";
+        AutomationProperties.SetName(date, menu);
+        ToolTipService.SetToolTip(date, menu);
+        title.Children.Add(date);
+        var create = ControlActionButton("Напоминание", "\uE710", () => EditControlTask(null), primary: true);
+        AutomationProperties.SetName(create, "Добавить напоминание");
+        if (small)
+        {
+            create.Content = ControlIcon("\uE710");
+            ToolTipService.SetToolTip(create, "Добавить напоминание");
+            create.Width = 46;
+        }
+        else create.Width = 194;
+        return ControlRow(false, title, create);
+    }
+
+    private FrameworkElement ControlTabs(int[] counts)
+    {
+        if (_controlLayout == ControlLayout.Small)
+        {
+            var filter = new ComboBox
+            {
+                ItemsSource = ControlCategoryNames.Select((name, i) => $"{name}  ·  {counts[i]}").ToArray(),
+                SelectedIndex = (int)_controlCategory, MinWidth = 0, FontSize = 15,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            AutomationProperties.SetName(filter, "Раздел задач");
+            filter.SelectionChanged += (_, _) =>
+            {
+                if (filter.IsLoaded && filter.SelectedIndex >= 0 && filter.SelectedIndex != (int)_controlCategory)
+                    SelectControlCategory((ControlCategory)filter.SelectedIndex);
+            };
+            return filter;
+        }
+        var tabs = new Grid { Padding = new Thickness(3), CornerRadius = new CornerRadius(10), Background = ControlBrush(0xff1d1f29),
+            BorderBrush = ControlBrush(0xff333540), BorderThickness = new Thickness(1), ColumnSpacing = 2 };
+        foreach (var category in new[] { ControlCategory.Today, ControlCategory.Upcoming, ControlCategory.Overdue,
+                     ControlCategory.Completed, ControlCategory.Repeating })
+        {
+            bool active = category == _controlCategory;
+            bool icon = category == ControlCategory.Repeating && _controlLayout != ControlLayout.Wide;
+            var text = ControlCategoryNames[(int)category];
+            string help = $"{text} · {counts[(int)category]}";
+            var tab = ControlFlatButton(text, () => SelectControlCategory(category));
+            tab.Height = 39;
+            tab.CornerRadius = new CornerRadius(7);
+            tab.Content = icon ? ControlIcon("\uE8EE", 16) : ControlLabel(text, 15, active ? 0xffffffffu : 0xffd0d0de);
+            if (active)
+            {
+                tab.Background = ControlPrimaryBrush();
+                tab.BorderBrush = ControlBrush(0x55c7bcff);
+                AutomationProperties.SetItemStatus(tab, "Выбрано");
+            }
+            ToolTipService.SetToolTip(tab, help);
+            AutomationProperties.SetName(tab, help);
+            tabs.ColumnDefinitions.Add(new ColumnDefinition
+            {
+                Width = icon ? new GridLength(40) : new GridLength(category == ControlCategory.Today ? 0.78 : 1, GridUnitType.Star),
+            });
+            Grid.SetColumn(tab, tabs.ColumnDefinitions.Count - 1);
+            tabs.Children.Add(tab);
+        }
+        return tabs;
+    }
+
     private void ShowControlList(bool locate = false, bool reschedule = false, bool refresh = false,
         string? message = null, bool keepScroll = false)
     {
         try
         {
-            var now = DateTimeOffset.Now;
+            var now = _controlClock.GetLocalNow();
             var tasks = _controlStore.List();
             var schedule = _controlStore.Preferences;
             if (refresh && _controlSnapshot is not null && _controlSchedule == schedule
                 && _controlViewedAt.LocalDateTime.Date == now.LocalDateTime.Date
                 && _controlViewedAt.Offset == now.Offset && _controlSnapshot.SequenceEqual(tasks)
-                && tasks.All(t => ControlBucket(t, now) == ControlBucket(t, _controlViewedAt))) return;
+                && tasks.All(t => ControlBucket(t, now) == ControlBucket(t, _controlViewedAt)
+                    && ControlNow(t, now) == ControlNow(t, _controlViewedAt))) return;
 
             var selected = tasks.FirstOrDefault(t => t.Id == _controlSelection);
-            if (locate && selected is null)
-                message = "Задача больше недоступна.";
+            if (locate && selected is null) message = "Задача больше недоступна.";
             if (selected is null) _controlSelection = null;
             else if (locate)
             {
@@ -103,22 +227,10 @@ public sealed partial class MainWindow
                 if (reschedule) message = "Эта задача уже выполнена.";
             }
 
-            var counts = new int[ControlCategoryNames.Length];
-            foreach (var task in tasks)
-            {
-                counts[(int)ControlBucket(task, now)]++;
-                if (task.Completed is null && task.Repeat != ControlRepeat.None)
-                    counts[(int)ControlCategory.Repeating]++;
-            }
-            bool Matches(ControlTask task)
-            {
-                if (_controlEvening)
-                    return ControlBucket(task, now) is ControlCategory.Today or ControlCategory.Overdue;
-                return _controlCategory == ControlCategory.Repeating
-                    ? task.Completed is null && task.Repeat != ControlRepeat.None
-                    : ControlBucket(task, now) == _controlCategory;
-            }
-            var matches = tasks.Where(Matches);
+            var counts = Enum.GetValues<ControlCategory>().Select(c => tasks.Count(t => InControlCategory(t, now, c))).ToArray();
+            var matches = tasks.Where(t => _controlEvening
+                ? ControlBucket(t, now) is ControlCategory.Today or ControlCategory.Overdue
+                : InControlCategory(t, now, _controlCategory));
             var results = !_controlEvening && _controlCategory == ControlCategory.Completed
                 ? matches.OrderByDescending(t => t.Completed).ToArray()
                 : matches.OrderBy(t => t.Due).ThenByDescending(t => t.Important).ToArray();
@@ -128,68 +240,54 @@ public sealed partial class MainWindow
             else _controlPage = position / ControlPageSize;
             int lastPage = Math.Max(0, results.Length - 1) / ControlPageSize;
             _controlPage = Math.Clamp(_controlPage, 0, lastPage);
+            var pageTasks = results.Skip(_controlPage * ControlPageSize).Take(ControlPageSize).ToArray();
+            if (ControlSplit && _controlSelection is null)
+                _controlSelection = (pageTasks.FirstOrDefault(t => t.Completed is null && (ControlNow(t, now) || t.Due >= now))
+                    ?? pageTasks.FirstOrDefault(t => t.Completed is null) ?? pageTasks.FirstOrDefault())?.Id;
+            selected = pageTasks.FirstOrDefault(t => t.Id == _controlSelection);
 
-            var body = new StackPanel { Spacing = 10 };
-            var title = new StackPanel { Spacing = 2 };
-            title.Children.Add(ControlLabel("Контроль", 20, bold: true));
-            title.Children.Add(ControlLabel(now.LocalDateTime.ToString("dddd, d MMMM", ControlCulture), 12, ControlMuted));
-            var header = ControlRow(false, title,
-                ControlButton("Добавить", () => EditControlTask(null), accent: true),
-                ControlButton("График и уведомления", () => EditControlSchedule(schedule), "\uE713"),
-                ControlButton("Вернуться в чат", CloseControlPanel, "\uE8BB"));
+            var header = new StackPanel { Spacing = ControlSplit ? 20 : 10 };
+            header.Children.Add(ControlHeader(now, schedule));
             if (_controlEvening)
             {
-                body.Children.Add(ControlRow(false, ControlLabel("Итоги дня", 17, bold: true),
+                var summary = new StackPanel { Spacing = 4 };
+                summary.Children.Add(ControlRow(false, ControlLabel("Итоги дня", 17, bold: true),
                     ControlButton("К списку", () => SelectControlCategory(_controlCategory))));
-                body.Children.Add(ControlLabel(
+                summary.Children.Add(ControlLabel(
                     $"Выполнено сегодня — {tasks.Count(t => t.Completed?.LocalDateTime.Date == now.LocalDateTime.Date)}. " +
-                    $"Осталось на сегодня — {counts[(int)ControlCategory.Today]}. " +
+                    $"Осталось до конца дня — {results.Count(t => t.Due >= now)}. " +
                     $"Просрочено — {counts[(int)ControlCategory.Overdue]}.", 13, ControlMuted));
+                header.Children.Add(summary);
             }
-            else
-            {
-                var filter = new ComboBox
-                {
-                    ItemsSource = ControlCategoryNames.Select((name, i) => $"{name}  ·  {counts[i]}").ToArray(),
-                    SelectedIndex = (int)_controlCategory, MinWidth = 0, FontSize = 13,
-                    HorizontalAlignment = HorizontalAlignment.Stretch,
-                };
-                AutomationProperties.SetName(filter, "Раздел задач");
-                filter.SelectionChanged += (_, _) =>
-                {
-                    if (filter.IsLoaded && filter.SelectedIndex >= 0 && filter.SelectedIndex != (int)_controlCategory)
-                        SelectControlCategory((ControlCategory)filter.SelectedIndex);
-                };
-                body.Children.Add(ControlRow(false, filter,
-                    ControlButton("Итоги дня", () => SelectControlCategory(_controlCategory, evening: true))));
-                if (_controlCategory == ControlCategory.Today && counts[(int)ControlCategory.Overdue] > 0)
-                {
-                    var overdue = ControlButton($"Просроченные  ·  {counts[(int)ControlCategory.Overdue]}",
-                        () => SelectControlCategory(ControlCategory.Overdue));
-                    overdue.Background = ControlBrush(0x18ffa269);
-                    overdue.BorderBrush = ControlBrush(0x48ffb899);
-                    body.Children.Add(overdue);
-                }
-            }
+            else header.Children.Add(ControlTabs(counts));
 
+            var body = new StackPanel { Spacing = 10 };
             if (results.Length == 0)
             {
-                var empty = new StackPanel { Spacing = 10, Padding = new Thickness(12, 20, 12, 20) };
                 string hint = _controlEvening ? "На сегодня всё выполнено" : _controlCategory switch
                 {
-                    ControlCategory.Today => "До конца дня задач нет",
+                    ControlCategory.Today => "На сегодня задач нет",
                     ControlCategory.Upcoming => "На будущие дни задач нет",
                     ControlCategory.Overdue => "Просроченных задач нет",
                     ControlCategory.Repeating => "Задач с повтором нет",
                     _ => "Выполненных задач пока нет",
                 };
-                empty.Children.Add(ControlLabel(hint, 16, bold: true));
-                if (!_controlEvening && _controlCategory is ControlCategory.Today or ControlCategory.Upcoming)
-                    empty.Children.Add(ControlLabel("Нажмите «Добавить» или напишите в чате «Напомни завтра в 10:00 проверить почту».", 13, ControlMuted));
-                body.Children.Add(ControlTile(empty));
+                var empty = new StackPanel { Spacing = 12, Margin = new Thickness(14, 30, 14, 30) };
+                empty.Children.Add(ControlIcon("\uE823", 30, ControlAccent));
+                var label = ControlLabel(hint, 18, bold: true);
+                label.TextAlignment = TextAlignment.Center;
+                empty.Children.Add(label);
+                if (!_controlEvening && _controlCategory == ControlCategory.Today && counts[(int)ControlCategory.Overdue] > 0)
+                    empty.Children.Add(ControlButton($"Просроченные · {counts[(int)ControlCategory.Overdue]}",
+                        () => SelectControlCategory(ControlCategory.Overdue)));
+                body.Children.Add(empty);
             }
-            foreach (var task in results.Skip(_controlPage * ControlPageSize).Take(ControlPageSize))
-                body.Children.Add(ControlTaskCard(task, now, schedule, focus: !refresh && task.Id == _controlSelection));
+            foreach (var task in pageTasks)
+            {
+                bool active = task.Id == _controlSelection;
+                body.Children.Add(ControlTaskCard(task, now, active, active && (locate || keepScroll && !refresh)));
+                if (!ControlSplit && active) body.Children.Add(ControlDetails(task, now, schedule));
+            }
             if (lastPage > 0)
             {
                 void TurnPage(int delta)
@@ -210,7 +308,7 @@ public sealed partial class MainWindow
             _controlSnapshot = tasks;
             _controlViewedAt = now;
             _controlSchedule = schedule;
-            ShowControlScreen(header, body, preserveScroll: refresh || keepScroll);
+            PresentControlList(header, body, selected, now, schedule, refresh || (keepScroll && (ControlSplit || selected is null)));
             if (message is not null) ControlFeedback(message);
         }
         catch (Exception)
@@ -235,101 +333,80 @@ public sealed partial class MainWindow
         ShowControlList();
     }
 
-    private Border ControlTaskCard(ControlTask task, DateTimeOffset now, ControlPreferences schedule, bool focus)
+    // Keep the composer alive during paging, refresh and selection. Its caret, dictation and
+    // pending clarification belong to the user, not to the row currently being inspected.
+    private void PresentControlList(FrameworkElement header, StackPanel body, ControlTask? selected,
+        DateTimeOffset now, ControlPreferences schedule, bool preserveScroll)
     {
-        bool expanded = task.Id == _controlSelection;
-        var card = new StackPanel { Spacing = 8 };
-        var summary = new StackPanel { Spacing = 4 };
-        var title = ControlLabel(task.Title, 15, bold: true);
-        if (!expanded) { title.MaxLines = 2; title.TextTrimming = TextTrimming.CharacterEllipsis; }
-        summary.Children.Add(title);
-        bool late = ControlBucket(task, now) == ControlCategory.Overdue;
-        var time = task.Completed is { } finished ? "Выполнено · " + ControlWhen(finished, now)
-            : (late ? "Просрочено · " : "") + ControlWhen(task.Due, now);
-        var details = time + (task.Important ? "  ·  Важно" : "") +
-            (task.Repeat == ControlRepeat.None ? "" : "  ·  " + ControlRepeatLabel(task.Repeat));
-        summary.Children.Add(ControlLabel(details, 12, late ? ControlWarning : task.Important ? ControlAccent : ControlMuted));
-
-        var toggle = ControlButton($"{task.Title}. {details}. {(expanded ? "Свернуть" : "Показать действия")}", () =>
+        if (_controlListHost is null)
         {
-            _controlSelection = expanded ? null : task.Id;
-            ShowControlList(keepScroll: expanded);
-        });
-        toggle.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-        toggle.Content = ControlRow(false, summary,
-            new FontIcon { Glyph = expanded ? "\uE70E" : "\uE70D", FontSize = 12, Foreground = ControlBrush(ControlMuted) });
-        toggle.Background = ControlBrush(0x00000000);
-        toggle.BorderThickness = new Thickness(0);
-        toggle.Padding = new Thickness(4);
-        card.Children.Add(toggle);
-        if (_controlEvening)
+            _controlListHost = new Grid { ColumnSpacing = 21 };
+            _controlListHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            _controlListHost.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            _controlListHost.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+            _controlListHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var footer = new StackPanel { Spacing = 6, Margin = new Thickness(0, 10, 0, 0) };
+            _controlNotice = ControlLabel("", 13, ControlAccent);
+            _controlNotice.Visibility = Visibility.Collapsed;
+            _controlNotice.MaxLines = 3;
+            _controlNotice.TextTrimming = TextTrimming.CharacterEllipsis;
+            AutomationProperties.SetLiveSetting(_controlNotice, AutomationLiveSetting.Polite);
+            footer.Children.Add(_controlNotice);
+            footer.Children.Add(BuildControlComposer());
+            Grid.SetRow(footer, 1);
+            _controlListHost.Children.Add(footer);
+            ControlSurface.Children.Clear();
+            ControlSurface.Children.Add(_controlListHost);
+        }
+        else
         {
-            var next = ControlNextWorkday(schedule, now);
-            card.Children.Add(ControlButton("Перенести · " + ControlWhen(next, now), () =>
+            while (_controlListHost.Children.Count > 1) _controlListHost.Children.RemoveAt(1);
+            if (!preserveScroll && _controlNotice is not null)
             {
-                if (_controlStore.Preferences != schedule || ControlNextWorkday(schedule, DateTimeOffset.Now) != next)
-                {
-                    ShowControlList(message: "График изменился. Проверьте новое время.");
-                    return;
-                }
-                MoveControlTask(task, next);
-            }, accent: true));
+                _controlNotice.Text = "";
+                _controlNotice.Visibility = Visibility.Collapsed;
+            }
         }
 
-        if (expanded)
+        var host = _controlListHost;
+        host.Padding = ControlSplit ? new Thickness(25, 2, 8, 20) : new Thickness(16, 0, 16, 14);
+        var main = new Grid();
+        main.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        main.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        var top = new Border
         {
-            var actions = new StackPanel { Spacing = 8 };
-            var confirm = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
-            var delete = ControlButton("Удалить задачу", () =>
-            {
-                actions.Visibility = Visibility.Collapsed;
-                confirm.Visibility = Visibility.Visible;
-                confirm.StartBringIntoView();
-            }, "\uE74D");
-            if (task.Completed is null)
-            {
-                var complete = ControlButton("Выполнить", () => SaveControlChange(
-                    () => { _controlStore.Complete(task.Id, task.Revision, DateTimeOffset.Now); return null; },
-                    "Задача выполнена."), accent: true);
-                actions.Children.Add(ControlRow(false, complete,
-                    ControlButton("Перенести", () => EditControlTask(task, transfer: true)),
-                    ControlButton("Изменить задачу", () => EditControlTask(task), "\uE70F"), delete));
-                actions.Children.Add(ControlLabel("Напомнить через", 12, ControlMuted));
-                Button Delay(int minutes) => ControlButton(minutes == 60 ? "1 час" : $"{minutes} мин",
-                    () => MoveControlTask(task, DateTimeOffset.Now.AddMinutes(minutes)));
-                actions.Children.Add(ControlRow(true, Delay(5), Delay(15), Delay(60)));
-            }
-            else
-            {
-                actions.Children.Add(ControlRow(false,
-                    ControlLabel($"Срок · {ControlWhen(task.Due, now)}", 12, ControlMuted), delete));
-            }
-            confirm.Children.Add(ControlLabel(task.Completed is null && task.Repeat != ControlRepeat.None
-                ? "Удалить задачу и отменить будущие повторы?" : "Удалить эту задачу?", 14, ControlWarning));
-            confirm.Children.Add(ControlRow(true,
-                ControlButton("Отмена", () =>
-                {
-                    confirm.Visibility = Visibility.Collapsed;
-                    actions.Visibility = Visibility.Visible;
-                    delete.Focus(FocusState.Programmatic);
-                }),
-                ControlButton("Удалить", () => SaveControlChange(
-                    () => { _controlStore.Delete(task.Id, task.Revision, DateTimeOffset.Now); return null; },
-                    "Задача удалена."))));
-            card.Children.Add(actions);
-            card.Children.Add(confirm);
-        }
-        var tile = ControlTile(card, expanded);
-        if (focus)
+            Child = header, BorderBrush = ControlBrush(0xff333441), BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(0, 0, 0, 10), Margin = new Thickness(0, 0, 0, ControlSplit ? 18 : 10),
+        };
+        main.Children.Add(top);
+        var offset = preserveScroll ? _controlScroll?.VerticalOffset ?? 0 : 0;
+        var scroll = ControlScroller(body);
+        if (offset > 0) scroll.Loaded += (_, _) => scroll.ChangeView(null, offset, null, true);
+        _controlScroll = scroll;
+        Grid.SetRow(scroll, 1);
+        main.Children.Add(scroll);
+        host.Children.Add(main);
+        if (ControlSplit && selected is not null)
         {
-            tile.Loaded += (_, _) =>
-            {
-                toggle.Focus(FocusState.Programmatic);
-                tile.StartBringIntoView();
-            };
+            var details = ControlScroller(ControlDetails(selected, now, schedule));
+            details.VerticalContentAlignment = VerticalAlignment.Stretch;
+            Grid.SetColumn(details, 1);
+            Grid.SetRowSpan(details, 2);
+            host.ColumnDefinitions[1].Width = new GridLength(.58, GridUnitType.Star);
+            host.ColumnDefinitions[1].MaxWidth = 435;
+            host.Children.Add(details);
         }
-        return tile;
+        else host.ColumnDefinitions[1].Width = new GridLength(0);
+        host.ColumnSpacing = ControlSplit && selected is not null ? 21 : 0;
+        ControlSurface.Visibility = Visibility.Visible;
     }
+
+    private static ScrollViewer ControlScroller(FrameworkElement content) => new()
+    {
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollMode = ScrollMode.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        Content = content,
+    };
 
     private static DateTimeOffset ControlNextWorkday(ControlPreferences preferences, DateTimeOffset now)
     {
@@ -346,7 +423,7 @@ public sealed partial class MainWindow
 
     private void MoveControlTask(ControlTask task, DateTimeOffset due)
     {
-        var now = DateTimeOffset.Now;
+        var now = _controlClock.GetLocalNow();
         if (due <= now) { ControlFeedback("Для переноса выберите время в будущем.", error: true); return; }
         SaveControlChange(() =>
         {
@@ -389,7 +466,9 @@ public sealed partial class MainWindow
         bool editing = false, bool preserveScroll = false)
     {
         var oldOffset = preserveScroll ? _controlScroll?.VerticalOffset ?? 0 : 0;
-        var pane = new Grid { RowSpacing = 10, MaxWidth = 780 };
+        StopControlComposer();
+        _controlListHost = null;
+        var pane = new Grid { RowSpacing = 10, MaxWidth = 780, Margin = new Thickness(20, 6, 20, 18) };
         pane.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         pane.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         var top = new StackPanel { Spacing = 6 };
@@ -428,8 +507,8 @@ public sealed partial class MainWindow
         _controlNotice.Visibility = Visibility.Visible;
     }
 
-    private const uint ControlMuted = 0xffb3bbd1;
-    private const uint ControlAccent = 0xffc0cbff;
+    private const uint ControlMuted = 0xffadb0c1;
+    private const uint ControlAccent = 0xffc3adff;
     private const uint ControlWarning = 0xffffb899;
 
     private static SolidColorBrush ControlBrush(uint color) => new(Color.FromArgb((byte)(color >> 24),
@@ -478,8 +557,8 @@ public sealed partial class MainWindow
             CornerRadius = new CornerRadius(9), MinHeight = 34, MinWidth = 0,
             Padding = new Thickness(9, 5, 9, 5), HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Center, UseSystemFocusVisuals = true,
-            Background = ControlBrush(accent ? 0x49798effu : 0x0effffffu),
-            BorderBrush = ControlBrush(accent ? 0x798fa2ffu : 0x1cffffffu),
+            Background = accent ? ControlPrimaryBrush() : ControlBrush(0x10ffffff),
+            BorderBrush = ControlBrush(accent ? 0x79c4afffu : 0x30ffffffu),
         };
         AutomationProperties.SetName(button, label);
         if (icon is not null) { button.Width = 34; ToolTipService.SetToolTip(button, label); }

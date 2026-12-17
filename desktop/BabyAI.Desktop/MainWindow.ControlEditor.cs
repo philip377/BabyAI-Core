@@ -25,8 +25,10 @@ public sealed partial class MainWindow
             ControlHasUnsavedChanges = false;
             ShowControlList();
         }
-        var header = ControlRow(false, ControlLabel(heading, 19, bold: true), ControlButton("Отмена", Cancel));
-        body.Children.Add(ControlButton(saveLabel, save, accent: true));
+        var header = ControlRow(false, ControlLabel(heading, 22, bold: true), ControlButton("Отмена", Cancel));
+        var submit = ControlButton(saveLabel, save, accent: true);
+        submit.MinHeight = 42;
+        body.Children.Add(submit);
         ShowControlScreen(header, body, editing: true);
     }
 
@@ -65,7 +67,20 @@ public sealed partial class MainWindow
         {
             Header = "Задача", PlaceholderText = "Что нужно сделать?", MaxLength = 300,
             Text = task?.Title ?? "", TextWrapping = TextWrapping.Wrap, AcceptsReturn = false, MinWidth = 0,
+            CornerRadius = new CornerRadius(8), Background = ControlBrush(0xff22242e),
+            BorderBrush = ControlBrush(0x43b9b3dc), Padding = new Thickness(12, 9, 12, 9),
         };
+        var description = new TextBox
+        {
+            Header = "Описание (необязательно)", PlaceholderText = "Добавьте детали задачи",
+            Text = task?.Description ?? "", MaxLength = ControlDraft.MaxDescriptionLength,
+            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinWidth = 0, MinHeight = 90, MaxHeight = 154,
+            CornerRadius = new CornerRadius(8), Background = ControlBrush(0xff22242e),
+            BorderBrush = ControlBrush(0x43b9b3dc), Padding = new Thickness(12, 9, 12, 9),
+        };
+        AutomationProperties.SetName(title, "Название задачи");
+        AutomationProperties.SetName(description, "Описание задачи");
+        ScrollViewer.SetVerticalScrollBarVisibility(description, ScrollBarVisibility.Auto);
         var repeats = Enum.GetValues<ControlRepeat>();
         var repeat = new ComboBox
         {
@@ -77,13 +92,16 @@ public sealed partial class MainWindow
         var body = new StackPanel { Spacing = 12 };
         if (transfer)
         {
-            body.Children.Add(ControlLabel(task!.Title, 16, bold: true));
+            body.Children.Add(ControlLabel(task!.Title, 18, bold: true));
+            if (task.Description.Length != 0)
+                body.Children.Add(ControlLabel(task.Description, 14, ControlMuted));
             body.Children.Add(ControlLabel("Текущий срок · " + ControlWhen(task.Due, now), 13, ControlMuted));
         }
         else
         {
             title.Loaded += (_, _) => { title.Focus(FocusState.Programmatic); title.Select(title.Text.Length, 0); };
             body.Children.Add(title);
+            body.Children.Add(description);
         }
         body.Children.Add(ControlRow(true, date, time));
         if (transfer)
@@ -112,6 +130,12 @@ public sealed partial class MainWindow
                 title.Focus(FocusState.Programmatic);
                 return;
             }
+            if (!transfer && !ControlDraft.IsValidDescription(description.Text))
+            {
+                ControlFeedback("Уберите служебные символы или сократите описание до 1000 знаков.", error: true);
+                description.Focus(FocusState.Programmatic);
+                return;
+            }
             if (date.Date is not { } chosen || repeat.SelectedIndex < 0)
             {
                 ControlFeedback("Выберите дату и режим повтора.", error: true);
@@ -137,13 +161,14 @@ public sealed partial class MainWindow
                 ControlFeedback("Выберите будущую дату и время для напоминания.", error: true);
                 return;
             }
-            var draft = new ControlDraft(name, due, repeats[repeat.SelectedIndex], important.IsChecked == true);
+            var draft = new ControlDraft(name, due, repeats[repeat.SelectedIndex], important.IsChecked == true,
+                Description: description.Text.Trim());
             SaveControlChange(() => task is null
                 ? _controlStore.Add(draft, savedAt).Id
                 : _controlStore.Edit(task.Id, ControlEditVersion(task).Revision, draft, savedAt).Id,
                 task is null ? "Задача добавлена." : "Изменения сохранены.");
         }
-        ShowControlEditor(transfer ? "Перенести задачу" : task is null ? "Новая задача" : "Изменить задачу",
+        ShowControlEditor(transfer ? "Изменить срок" : task is null ? "Новое напоминание" : "Изменить напоминание",
             body, Save, transfer ? "Перенести" : "Сохранить");
     }
 

@@ -95,7 +95,7 @@ public sealed partial class MainWindow
     private void UpdateControlBadge(ControlTask[] tasks)
     {
         _controlFailed = false;
-        var now = DateTimeOffset.Now;
+        var now = _controlClock.GetLocalNow();
         var overdue = tasks.Where(t => t.Completed is null && t.Due <= now).ToArray();
         if (_controlDigestDate != now.Date) _controlDigest = null;
         var live = overdue.Where(t => t.Delivery.HasValue).Select(t => t.Id).ToHashSet();
@@ -120,8 +120,7 @@ public sealed partial class MainWindow
 
     private void ControlNavigationButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ControlSurface.Visibility == Visibility.Visible) TryLeaveControl();
-        else OpenControlPanel();
+        if (ControlSurface.Visibility != Visibility.Visible) OpenControlPanel();
     }
 
     private void ControlDueButton_Click(object sender, RoutedEventArgs e) =>
@@ -142,17 +141,24 @@ public sealed partial class MainWindow
 
     private void CloseControlPanel()
     {
+        StopControlComposer();
+        _controlListHost = null;
+        _controlScroll = null;
+        _controlNotice = null;
         ControlSurface.Visibility = Visibility.Collapsed;
         ControlSurface.Children.Clear();
         ChatSurface.Visibility = Visibility.Visible;
+        UpdateShellSection();
         if (!_busy) MessageBox.Focus(FocusState.Programmatic);
     }
 
     private void OpenControlPanel(Guid? id = null, bool move = false, bool evening = false)
     {
         if (_voiceListening) StopVoiceListening(updateUi: true, "Микрофон выключен.");
+        UpdateControlLayout(Panel.ActualWidth - NavigationColumn.Width.Value);
         RenderControlPanel(id, move, evening);
         if (ControlSurface.Visibility == Visibility.Visible) ChatSurface.Visibility = Visibility.Collapsed;
+        UpdateShellSection();
         if (!ControlHasUnsavedChanges && _controlDigest is not null)
         {
             ControlFeedback(_controlDigest.Text);
