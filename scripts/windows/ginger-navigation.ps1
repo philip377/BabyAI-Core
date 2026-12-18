@@ -1174,6 +1174,7 @@ public static class GingerMenuAccess {
         private readonly System.Diagnostics.Stopwatch clock;
         private readonly long budget;
         private int attempted;
+        private string issued;
 
         public BaselineReader(Guid sessionId,uint processId,long startedUtcTicks,long mainHandle,long tableHandle,
             string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks,Func<string,object[]> current) {
@@ -1195,6 +1196,16 @@ public static class GingerMenuAccess {
         internal void CheckTime() {
             if(clock.Elapsed.Ticks>=budget || DateTime.UtcNow.Ticks>=deadline) throw Stopped();
         }
+        internal void CheckLimits(int expectedCount,long expectedDeadline) {
+            if(count!=expectedCount || deadline!=expectedDeadline) throw Stopped();
+            CheckTime();
+        }
+        internal void Consume(string response) {
+            // A rejected handoff spends the issue as well. Never accept null/null.
+            string expected=System.Threading.Interlocked.Exchange(ref issued,null);
+            if(expected==null || !String.Equals(expected,response,StringComparison.Ordinal)) throw Stopped();
+        }
+        internal void Discard() { System.Threading.Interlocked.Exchange(ref issued,null); }
         private object[] Check(string stage) {
             CheckTime();
             object[] answer=inspect(stage);
@@ -1225,6 +1236,7 @@ public static class GingerMenuAccess {
             if(String.IsNullOrWhiteSpace(json) || json.Length>3999998 ||
                new UTF8Encoding(false,true).GetByteCount(json)>15999998) throw Stopped();
             Check("baseline_release");
+            System.Threading.Interlocked.Exchange(ref issued,json);
             return json;
         }
     }
@@ -1252,7 +1264,7 @@ public static class GingerMenuAccess {
         private readonly uint process;
         private readonly long started,table;
         private readonly IntPtr root;
-        private readonly string document,supplier,folder,stop,reservation;
+        private readonly string document,supplier,folder,stop,reservation,originalRoot;
         private readonly Func<System.Drawing.Bitmap,byte[]> sample;
         private readonly Func<byte[],int,int,bool,object[]> recognize;
         private readonly System.IO.FileStream lease;
@@ -1270,6 +1282,7 @@ public static class GingerMenuAccess {
             if(drive.DriveType!=System.IO.DriveType.Fixed && drive.DriveType!=System.IO.DriveType.Removable &&
                drive.DriveType!=System.IO.DriveType.Ram) throw Invalid();
             id=sessionId; process=processId; started=startedUtcTicks; table=tableHandle;
+            originalRoot=sessionRoot;
             root=new IntPtr(mainHandle); document=documentNumber; supplier=supplierName;
             sample=readPixels; recognize=readLabel;
             folder=System.IO.Path.Combine(path,id.ToString("N"));
@@ -1289,7 +1302,26 @@ public static class GingerMenuAccess {
                 CheckLease();
             } catch { lease.Dispose(); throw; }
         }
-        public void Dispose() { lease.Dispose(); }
+        public void Dispose() {
+            Reader.Discard();
+            lease.Dispose();
+        }
+        // Check the independently decoded request before the first window
+        // access and again after consuming the exact single issued response.
+        public void VerifyRequest(Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
+            long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks) {
+            if(id!=sessionId || originalRoot!=sessionRoot || process!=processId || started!=startedUtcTicks ||
+               root.ToInt64()!=mainHandle || table!=tableHandle || document!=documentNumber || supplier!=supplierName)
+                throw Invalid();
+            Reader.CheckLimits(rowCount,deadlineUtcTicks);
+            CheckOwner();
+        }
+        public void VerifyResponse(string packet,Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
+            long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks) {
+            Reader.Consume(packet);
+            VerifyRequest(sessionId,sessionRoot,processId,startedUtcTicks,mainHandle,tableHandle,
+                documentNumber,supplierName,rowCount,deadlineUtcTicks);
+        }
         private static GingerProductReadStoppedException Invalid() {
             return new GingerProductReadStoppedException("Ginger baseline tab or session changed");
         }
@@ -2222,7 +2254,9 @@ function Read-GingerBaselinePacket([GingerMenuAccess+BaselineTabSession]$Session
     # Emit one complete payload only after the final session check. No file or command parameters.
     $Session.Reader.ReadPacket([Func[object,string]]{
         param($payload)
-        ConvertTo-Json -InputObject $payload -Depth 10 -Compress
+        $encoded=@(Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $payload -Depth 10 -Compress -ErrorAction Stop *>&1)
+        if($encoded.Count -ne 1 -or $encoded[0] -isnot [string]){throw 'Invalid baseline encoding'}
+        return $encoded[0]
     })
 }
 

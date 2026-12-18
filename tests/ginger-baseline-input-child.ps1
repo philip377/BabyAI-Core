@@ -1,11 +1,15 @@
 # Windows PowerShell test child. No production navigation or desktop entry points.
-param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','EarlyExit','Parser')]
+param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','EarlyExit','Parser','Guards')]
       [string]$Scenario,[Parameter(Mandatory)][ValidateSet(32,64)][int]$ExpectedBits)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 try {
     if([IntPtr]::Size*8 -ne $ExpectedBits){throw 'Wrong test host'}
+    if($Scenario -eq 'Guards'){
+        & (Join-Path $PSScriptRoot 'ginger-baseline-reader-guards.ps1')
+        return
+    }
     if($Scenario -eq 'Parser'){
         & (Join-Path $PSScriptRoot 'ginger-baseline-input-smoke.ps1')
         return
@@ -14,7 +18,15 @@ try {
     if($Scenario -eq 'EarlyExit'){exit 4}
     . (Join-Path $PSScriptRoot '../scripts/windows/ginger-baseline-input.ps1')
     $stream=[Console]::OpenStandardInput()
-    try {$request=[GingerBaselineInput]::Read($stream)}finally{$stream.Dispose()}
+    try {
+        if($Scenario -in @('Read','Switch')){
+            # The standalone guard cases get a separate synthetic id. Only the
+            # production reader consumes the actual request from the parent.
+            & (Join-Path $PSScriptRoot 'ginger-baseline-packet-smoke.ps1') -SessionId ([guid]::NewGuid()) -ExpectedBits $ExpectedBits -BridgeSource $stream -RevokeTab:($Scenario -eq 'Switch')
+            return
+        }
+        $request=[GingerBaselineInput]::Read($stream)
+    }finally{$stream.Dispose()}
     $rejected=$false
     try {$null=[GingerBaselineInput]::Read([IO.Stream]::Null)}catch{$rejected=$true}
     if(!$rejected){throw 'Reused process'}
@@ -36,10 +48,7 @@ try {
         [Console]::Out.Write('received')
         return
     }
-    if($request.ProcessId -ne 5 -or $request.StartedUtcTicks -ne [DateTime]::FromFileTimeUtc(123).Ticks -or
-       $request.MainHandle -ne 1 -or $request.TableHandle -ne 2 -or $request.DocumentNumber -cne '1' -or
-       $request.SupplierName -cne 'S' -or $request.RowCount -ne 500){throw 'Wrong test fixture'}
-    & (Join-Path $PSScriptRoot 'ginger-baseline-packet-smoke.ps1') -SessionId $request.SessionId -TestRoot $request.SessionRoot -ExpectedBits $ExpectedBits -DeadlineUtcTicks $request.DeadlineUtcTicks -RevokeTab:($Scenario -eq 'Switch')
+    throw 'Unexpected scenario'
 }catch{
     [Console]::Error.Write('Synthetic baseline failed')
     exit 1

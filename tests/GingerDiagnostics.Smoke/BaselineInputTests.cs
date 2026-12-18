@@ -103,9 +103,12 @@ internal static class BaselineInputTests
         await CheckSpent(noTime);
         foreach (string system in new[] { "System32", "SysWOW64" })
         {
-            var parser = await GingerDiagnostics.RunAsync(Child(system, "Parser"), TimeSpan.FromSeconds(30), default);
-            if (!parser.StartsWith("PASS:")) throw new Exception("Parser tests did not finish");
-            Console.WriteLine(parser.Trim());
+            foreach (var scenario in new[] { "Parser", "Guards" })
+            {
+                var test = await GingerDiagnostics.RunAsync(Child(system, scenario), TimeSpan.FromSeconds(30), default);
+                if (!test.StartsWith("PASS:")) throw new Exception("Input checks did not finish: " + scenario);
+                Console.WriteLine(test.Trim());
+            }
             var start = Child(system, "Unicode");
             var arguments = start.ArgumentList.ToArray();
             var environment = start.Environment.ToArray();

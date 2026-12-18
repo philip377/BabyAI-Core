@@ -1,5 +1,5 @@
 # Called by ginger-baseline-packet-smoke.ps1. Only the in-memory Fixture is available.
-param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTab,[long]$DeadlineUtcTicks)
+param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTab,[long]$DeadlineUtcTicks,[IO.Stream]$BridgeSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/windows/ginger-tab-imaging.ps1')
@@ -27,12 +27,12 @@ $caption=-join ([char[]]@(1057,1086,1087,1086,1089,1090,1072,1074,1083,1077,1085
 $started=[DateTime]::FromFileTimeUtc(123).Ticks
 $invalidGroup=@('table-handle','root-handle','self-parent','overlap','gap','width','height','outside')
 
-function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) {
-    $temporary=($Fault -and !$RevokeTab) -or !$TestRoot
+function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[switch]$UseBridge,[string]$Handoff) {
+    $temporary=!$UseBridge -and ($Handoff -or ($Fault -and !$RevokeTab) -or !$TestRoot)
     $id=if($temporary){[guid]::NewGuid()}else{$SessionId}
     $name='unix-tab-test-'+$id.ToString('N')
     $root=if($temporary){Join-Path $temp $name}else{$TestRoot}
-    $folder=Join-Path $root $id.ToString('N')
+    if(!$UseBridge){$folder=Join-Path $root $id.ToString('N')}
     if($temporary){[void][IO.Directory]::CreateDirectory($folder)}
     $session=$null;$reservation=$null
     try {
@@ -123,6 +123,11 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) 
             $engine=[SyntheticTabOcr]::new()
             $engine.Caption=$caption
             $engine.Mode='shape'
+            if($UseBridge){
+                if($null -eq $BridgeSource -or $TestRoot -or $Fault -notin @('','other-active')){throw 'Wrong bridge setup'}
+                & (Join-Path $PSScriptRoot 'ginger-baseline-reader-fixture.ps1') -Source $BridgeSource -Recognizer $engine -Switched:$RevokeTab
+                return
+            }
             $images=[GingerTabImageSource]::new($engine.ReadPng,4096,$deadline,15000)
             $sample=$images.ReadBoundPixels
             $ocr=$images.ReadLabel
@@ -134,6 +139,22 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) 
             $second.Dispose()
         }catch [IO.IOException]{$locked=$true}
         if(!$locked){throw 'Lease was not exclusive'}
+        if($Handoff){
+            # Each changed field must fail before reading any pixels or cells.
+            if(!$temporary -or $Fault){throw 'Handoff test requires its own reservation'}
+            $binding=@($id,$root,5,$started,1,2,'1','S',500,$deadline)
+            $otherBinding=@([guid]::NewGuid(),($root+'x'),6,($started+1),11,22,'2','T',499,($deadline+1))
+            for($i=0;$i -lt $binding.Length;$i++){
+                $b=$binding.Clone()
+                $b[$i]=$otherBinding[$i]
+                $denied=$false
+                try {$session.VerifyRequest($b[0],$b[1],$b[2],$b[3],$b[4],$b[5],$b[6],$b[7],$b[8],$b[9])}
+                catch {$denied=$true}
+                if(!$denied){throw "Accepted changed request field $i"}
+            }
+            $session.VerifyRequest($id,$root,5,$started,1,2,'1','S',500,$deadline)
+            if([Fixture]::valuesRead -or [Fixture]::DcRequests){throw 'Read during identity guard'}
+        }
         if($BeforeCopy){
             $state.injected=$true
             switch($Fault){
@@ -146,6 +167,30 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) 
         $failed=$false
         try {Read-GingerBaselinePacket $session | ForEach-Object {$result.Add($_)}}
         catch {if(!$Fault){throw};$failed=$true}
+        if($Handoff){
+            if($result.Count -ne 1 -or [Fixture]::valuesRead -ne 3000){throw 'Missing handoff input'}
+            $reply=$result[0]
+            $supplier='S'
+            switch($Handoff){
+                'different-reply' {$reply=$reply.Replace('"sessionId"','"otherId"')}
+                'different-owner' {$supplier='T'}
+                'stopped' {[IO.File]::WriteAllText((Join-Path $root 'STOP'),'test')}
+                'lost-reservation' {$reservation.Dispose()}
+                'lost-focus' {[Fixture]::FocusLost=$true}
+                'ok' {}
+                default {throw 'Unknown handoff test'}
+            }
+            $success=$false
+            try {$session.VerifyResponse($reply,$id,$root,5,$started,1,2,'1',$supplier,500,$deadline);$success=$true}
+            catch {if($Handoff -eq 'ok'){throw}}
+            if($success -ne ($Handoff -eq 'ok')){throw "Unsafe response: $Handoff"}
+            [Fixture]::FocusLost=$false
+            $again=$false
+            try {$session.VerifyResponse($result[0],$id,$root,5,$started,1,2,'1','S',500,$deadline);$again=$true}
+            catch {}
+            if($again -or [Fixture]::valuesRead -ne 3000 -or [Fixture]::Selects){throw 'Repeated response or read'}
+            return
+        }
         if($UseImages){
             $state.ocr=$engine.Calls
             if($engine.Alive -or $engine.Limits -ne $engine.Calls){throw 'Incomplete synthetic OCR operation'}
@@ -203,9 +248,12 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) 
 }
 
 if($RevokeTab){
-    if(!$TestRoot){throw 'Expected a disposable .NET test session'}
-    Test-TabSession 'other-active' -UseImages
+    if(!$TestRoot -and $null -eq $BridgeSource){throw 'Expected a disposable .NET test session'}
+    Test-TabSession 'other-active' -UseImages -UseBridge:($null -ne $BridgeSource)
     return
+}
+foreach($handoff in @('ok','different-reply','different-owner','stopped','lost-reservation','lost-focus')){
+    Test-TabSession '' -Handoff $handoff
 }
 foreach($fault in @('changed-after-ocr','two-blue','inactive','short','duplicate-label','suffix','no-label',
     'extra-output','ocr-stop','other-active','pixels','stop','lost-lock','focus','budget','capture-failed',
@@ -218,4 +266,4 @@ $guards=@('stop','focus','foreign-parent','hidden-parent','detached-parent','par
           'missing-origin','short-clip','offset-clip','complex-clip')
 foreach($fault in ($guards+$invalidGroup+@('no-dc','copy-failed','copy-threw'))){Test-TabSession $fault -UseImages -BeforeCopy}
 foreach($fault in ($guards+@('foreign','moved','resize','covered','release-failed'))){Test-TabSession $fault -UseImages}
-Test-TabSession '' -UseImages
+Test-TabSession '' -UseImages -UseBridge:($null -ne $BridgeSource)

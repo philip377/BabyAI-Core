@@ -1,6 +1,6 @@
 # Test-only transport between the in-memory MSAA fixture and the .NET baseline store.
 param([Parameter(Mandatory)][guid]$SessionId,[ValidateSet(32,64)][int]$ExpectedBits=([IntPtr]::Size*8),
-      [string]$TestRoot,[switch]$RevokeTab,[long]$DeadlineUtcTicks)
+      [string]$TestRoot,[switch]$RevokeTab,[long]$DeadlineUtcTicks,[IO.Stream]$BridgeSource)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -16,7 +16,7 @@ if($encoder -match 'Get-Process|GingerMenuAccess|DllImport|SendInput|Add-Type|St
 
 $created=[DateTime]::FromFileTimeUtc(123).Ticks
 if($RevokeTab){
-    & (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot -RevokeTab -DeadlineUtcTicks $DeadlineUtcTicks
+    & (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot -RevokeTab -DeadlineUtcTicks $DeadlineUtcTicks -BridgeSource $BridgeSource
     return
 }
 function Invoke-SyntheticPacket([string]$Fault,[string]$At) {
@@ -105,4 +105,4 @@ foreach($stage in @('product_1_document','product_1_table','product_1_rows','pro
     Invoke-SyntheticPacket 'stop' $stage
 }
 $null=Invoke-SyntheticPacket '' ''
-& (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot -DeadlineUtcTicks $DeadlineUtcTicks
+& (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot -DeadlineUtcTicks $DeadlineUtcTicks -BridgeSource $BridgeSource

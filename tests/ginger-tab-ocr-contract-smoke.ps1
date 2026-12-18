@@ -6,6 +6,7 @@ $desktop=Join-Path $PSScriptRoot '../desktop/BabyAI.Desktop'
 $name='ginger-tab-ocr.ps1'
 $library='ginger-baseline-window.ps1'
 $inputLibrary='ginger-baseline-input.ps1'
+$readerLibrary='ginger-baseline-reader.ps1'
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -81,7 +82,7 @@ if($native -match 'CopyFromScreen|PrintWindow|GetDC\(|GetWindowDC|SendInput|Crea
     throw 'Tab source must use only the verified child window at local origin'
 }
 [xml]$project=[IO.File]::ReadAllText((Join-Path $desktop 'BabyAI.Desktop.csproj'))
-foreach($helper in $name,$library,$inputLibrary,'ginger-tab-imaging.ps1'){
+foreach($helper in $name,$library,$inputLibrary,$readerLibrary,'ginger-tab-imaging.ps1'){
     $entries=@(foreach($node in $project.SelectNodes('/Project/ItemGroup/Content')){
         foreach($part in $node.GetAttribute('Include').Split(';')){
             if($part.Trim().Replace('/','\') -ieq ('..\..\scripts\windows\'+$helper)){$node}
@@ -93,27 +94,105 @@ foreach($helper in $name,$library,$inputLibrary,'ginger-tab-imaging.ps1'){
         throw "Expected one Ginger build and publish binding: $helper"
     }
 }
-# Stdin is still a library only. Keep the receiver separate from the window
-# factory, running jobs and all diagnostics until a verified caller exists.
+# The decoder remains independent of the window factory and diagnostics.
 $receiver=[IO.File]::ReadAllText((Join-Path $scripts $inputLibrary))
 if($receiver -match 'Get-Process|Start-Process|DllImport|System\.Net|GingerMenuAccess|GingerTabOcr|New-GingerBaselineTabSession|Read-GingerBaselinePacket|OpenStandardInput|Write-Host|Out-File|Set-Content|FileStream|\$env:'){
     throw 'Baseline frame decoder must be isolated'
 }
+# Only the inert reader may connect the decoder to the session factory.
+$reader=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $readerLibrary),[ref]$tokens,[ref]$errors)
+if($errors.Count -or !$reader -or !$reader.EndBlock -or $reader.ParamBlock -or $reader.BeginBlock -or
+   $reader.ProcessBlock -or $reader.DynamicParamBlock -or $reader.EndBlock.Traps -or $reader.UsingStatements.Count -or
+   $reader.EndBlock.Statements.Count -ne 1){
+    throw 'Expected an isolated baseline reader definition'
+}
+$entry=$reader.EndBlock.Statements[0]
+if($entry -isnot [Management.Automation.Language.FunctionDefinitionAst] -or $entry.IsFilter -or
+   $entry.Name -ne 'Invoke-GingerBaselineRead' -or $entry.Body.DynamicParamBlock){
+    throw 'Unexpected baseline reader entry point'
+}
+$parameters=@($entry.Parameters)
+if($entry.Body.ParamBlock){$parameters+=@($entry.Body.ParamBlock.Parameters)}
+$parameters=@($parameters | Where-Object { $null -ne $_ })
+if($parameters.Count -ne 1 -or $parameters[0].Name.VariablePath.UserPath -ne 'Source' -or
+   $parameters[0].StaticType -ne [IO.Stream] -or $parameters[0].DefaultValue){
+    throw 'Only an explicit input stream may be supplied to the reader'
+}
+$commands=@($reader.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
+$allowedCommands=@('Set-StrictMode','ForEach-Object','New-GingerBaselineTabSession','Read-GingerBaselinePacket')
+foreach($command in $commands){
+    if($command.InvocationOperator -ne [Management.Automation.Language.TokenKind]::Unknown -or
+       $command.GetCommandName() -notin $allowedCommands){
+        throw 'Unexpected command or import in baseline reader'
+    }
+}
+$redirects=$reader.FindAll({param($n) $n -is [Management.Automation.Language.RedirectionAst]},$true)
+foreach($redirect in $redirects){
+    if($redirect -isnot [Management.Automation.Language.MergingRedirectionAst] -or
+       $redirect.FromStream -ne 'All' -or $redirect.ToStream -ne 'Output'){
+        throw 'The reader may only merge diagnostics into the checked pipeline'
+    }
+}
+foreach($required in 'New-GingerBaselineTabSession','Read-GingerBaselinePacket'){
+    $calls=@($commands | Where-Object { $_.GetCommandName() -eq $required })
+    if($calls.Count -ne 1 -or $calls[0].Redirections.Count -ne 1){
+        throw "Expected one call with merged diagnostics for $required"
+    }
+}
+$methods=@($reader.FindAll({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst]},$true))
+$allowedMethods=@('Read','StartNew','VerifyRequest','VerifyResponse','ReferenceEquals','Dispose','GetByteCount')
+foreach($method in $methods){
+    if($method.Member -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
+       $method.Member.Value -notin $allowedMethods){
+        throw 'Unexpected method or dynamic invocation in baseline reader'
+    }
+}
+foreach($required in 'Read','VerifyRequest','VerifyResponse'){
+    if(@($methods | Where-Object { $_.Member.Value -eq $required }).Count -ne 1){
+        throw "Expected one baseline reader method call to $required"
+    }
+}
+$packet=$commands | Where-Object { $_.GetCommandName() -eq 'Read-GingerBaselinePacket' }
+$verifyRequest=$methods | Where-Object { $_.Member.Value -eq 'VerifyRequest' }
+$verifyResponse=$methods | Where-Object { $_.Member.Value -eq 'VerifyResponse' }
+if($verifyRequest.Expression -isnot [Management.Automation.Language.VariableExpressionAst] -or
+   $verifyRequest.Expression.Extent.Text -ne $verifyResponse.Expression.Extent.Text -or
+   $verifyRequest.Extent.StartOffset -gt $packet.Extent.StartOffset -or
+   $verifyResponse.Extent.StartOffset -lt $packet.Extent.StartOffset){
+    throw 'The request and response checks must bracket the packet read'
+}
+# Besides the checked session, a malformed factory may emit extra sessions.
+$release=@($methods | Where-Object {
+    $_.Member.Value -eq 'Dispose' -and $_.Expression.Extent.Text -eq $verifyRequest.Expression.Extent.Text
+})
+if($release.Count -ne 1){throw 'Expected one release of the checked session'}
+$guard=$release[0].Parent
+while($guard -and !($guard -is [Management.Automation.Language.TryStatementAst] -and $guard.Finally -and
+                    $release[0].Extent.StartOffset -ge $guard.Finally.Extent.StartOffset)){$guard=$guard.Parent}
+if(!$guard){
+    throw 'The reader must release its session in finally'
+}
+$read=$methods | Where-Object { $_.Member.Value -eq 'Read' }
+if(!$read.Static -or $read.Expression -isnot [Management.Automation.Language.TypeExpressionAst] -or
+   $read.Expression.TypeName.FullName -ne 'GingerBaselineInput' -or $read.Arguments.Count -ne 1 -or
+   $read.Arguments[0] -isnot [Management.Automation.Language.VariableExpressionAst] -or
+   $read.Arguments[0].VariablePath.UserPath -ne 'Source'){
+    throw 'The decoder must read only the supplied stream'
+}
+# The reader itself must not be used by a live command, the desktop or a dependency.
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
-    if($file.Name -eq $inputLibrary){continue}
     $code=[IO.File]::ReadAllText($file.FullName)
-    if($code -match 'ginger-baseline-input\.ps1|\bGingerBaselineInput\b|new\s+GingerBaselineRequest\b'){
+    if($file.Name -ne $readerLibrary -and $code -match 'ginger-baseline-reader\.ps1|\bInvoke-GingerBaselineRead\b'){
+        throw "Unexpected live baseline reader in $($file.Name)"
+    }
+    if($file.Name -ne $inputLibrary -and ($code -match 'ginger-baseline-input\.ps1|new\s+GingerBaselineRequest\b' -or
+       ($file.Name -ne $readerLibrary -and $code -match '\bGingerBaselineInput\b'))){
         throw "Unexpected active baseline input in $($file.Name)"
     }
-}
-# Neither library may be connected to an existing live entry point.
-$callers=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object {
-    $_.Name -notin @($name,$library) -and $_.Extension -in @('.ps1','.py')
-})+@(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
-foreach($file in $callers){
-    if([IO.File]::ReadAllText($file.FullName) -match 'ginger-(?:tab-ocr|baseline-window)\.ps1|New-GingerBaselineTabSession|\bGingerTabOcr\b'){
+    if($file.Name -notin @($name,$library) -and ($code -match 'ginger-(?:tab-ocr|baseline-window)\.ps1|\bGingerTabOcr\b' -or
+       ($file.Name -ne $readerLibrary -and $code -match 'New-GingerBaselineTabSession'))){
         throw "Unexpected live reference to the baseline window or OCR in $($file.Name)"
     }
 }
