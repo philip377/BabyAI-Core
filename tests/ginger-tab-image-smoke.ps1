@@ -28,3 +28,4 @@ try {
 Write-Output 'Tab image smoke checks passed'
 & (Join-Path $PSScriptRoot 'ginger-tab-rgb-smoke.ps1')
 & (Join-Path $PSScriptRoot 'ginger-tab-source-smoke.ps1')
+& (Join-Path $PSScriptRoot 'ginger-tab-ocr-smoke.ps1')

@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTa
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/windows/ginger-tab-imaging.ps1')
+. (Join-Path $PSScriptRoot 'ginger-tab-ocr-fixture.ps1')
 $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
 if($TestRoot){
     $TestRoot=[IO.Path]::GetFullPath($TestRoot)
@@ -88,7 +89,7 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
         $deadline=[DateTime]::UtcNow.AddSeconds(60).Ticks
         if($UseImages){
             # Only the geometric shape of the synthetic ink identifies a label.
-            # This exercises the RGB24 and PNG paths without desktop or WinRT.
+            # Only the Windows in-memory PNG decoder runs. OCR is a C# fake.
             $bounds=[Func[Drawing.Rectangle]]{return [Drawing.Rectangle]::new(-200,-50,900,400)}
             $region=[Func[Drawing.Rectangle,Drawing.Bitmap]]{
                 param($area)
@@ -117,23 +118,10 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
                 }finally{$g.Dispose()}
                 return $image
             }
-            $local={
-                param($png,$token)
-                $state.ocr++
-                $token.ThrowIfCancellationRequested()
-                $stream=[IO.MemoryStream]::new($png,$false)
-                try{
-                    $label=[Drawing.Bitmap]::new($stream)
-                    try{
-                        if($label.GetPixel(13,13).R -gt 100){throw 'Ink lost'}
-                        $text=if($label.Width -gt 130){$caption}else{'Other'}
-                    }finally{$label.Dispose()}
-                }finally{$stream.Dispose()}
-                $t=[Threading.Tasks.TaskCompletionSource[string]]::new()
-                $t.SetResult($text)
-                return $t.Task
-            }
-            $images=[GingerTabImageSource]::new($bounds,$region,$local,4096,$deadline,15000)
+            $engine=[SyntheticTabOcr]::new()
+            $engine.Caption=$caption
+            $engine.Mode='shape'
+            $images=[GingerTabImageSource]::new($bounds,$region,$engine.ReadPng,4096,$deadline,15000)
             $sample=$images.ReadPixels
             $ocr=$images.ReadLabel
         }
@@ -148,6 +136,10 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
         $failed=$false
         try {Read-GingerBaselinePacket $session | ForEach-Object {$result.Add($_)}}
         catch {if(!$Fault){throw};$failed=$true}
+        if($UseImages){
+            $state.ocr=$engine.Calls
+            if($engine.Alive -or $engine.Limits -ne $engine.Calls){throw 'Incomplete synthetic OCR operation'}
+        }
         $session.Dispose()
         $again=$null
         try {$again=[Fixture+BaselineTabSession]::new($id,$root,5,$started,1,2,'1','S',500,$deadline,$sample,$ocr)}
