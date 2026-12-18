@@ -19,6 +19,7 @@ $types+=Get-TestDefinition 'public sealed class GingerProductReadStoppedExceptio
 $methods=@(
     'private static void RequireReadOwner(',
     'private static int RequireAccessibleState(',
+    'private static void DispatchProductSelection(',
     'private static int[] PriceViewport(','private static GingerPriceSnapshot RevealPricePage(','private static void SamePrices(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
     'private static bool DiagnosticCellVisible(','private static int[] DiagnosticViewport(',
@@ -136,11 +137,14 @@ public static class DiagnosticScrollFixture {
         }
         return rows;
     }
-    static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false){
-        RequireWindow(root,process);return Snapshot();
+    static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null){
+        RequireWindow(root,process);
+        var rows=Snapshot();
+        foreach(var row in rows)if(!retainTargets || (targetPosition.HasValue && row.Observation.ObservedRowPosition!=targetPosition.Value))row.Target=null;
+        return rows;
     }
     static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settle,bool retainTargets=true,bool allowAmbiguous=false){
-        return ReadProductRowsOnce(root,process,allowAmbiguous);
+        return ReadProductRowsOnce(root,process,allowAmbiguous,retainTargets);
     }
     static void Block(Action action,int allowedScrolls){
         try{action();}catch(InvalidOperationException){

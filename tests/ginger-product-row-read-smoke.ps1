@@ -16,6 +16,9 @@ function Definition([string]$signature) {
 }
 $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode') |
     ForEach-Object {Definition "public sealed class $_ "}
+# Count only references stored on product rows. Do not retain the objects in the
+# counter or change the reader, its enumeration, or the pre-dispatch comparisons.
+$types=$types -replace 'internal IAccessible Target;', 'internal static int Attached; private IAccessible target; internal IAccessible Target { get {return target;} set {if(value!=null)Attached++;target=value;} }'
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
 $methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
     'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(','private static GingerSelectedProduct ReadProductSnapshot(',
@@ -23,6 +26,7 @@ $methods=@('private sealed class ProductReadSession ','private static object[] F
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
+    'private static void DispatchProductSelection(',
     'public static GingerProductRow[] ReadProductValuesForRecovery(',
     'public static GingerSelectionEvidence[] InspectProductSelection(',
     'private static GingerProductRow[] ReadProductRowsOnce(','public static GingerProductRow[] ReadProductRowsForRecovery(',
@@ -73,7 +77,7 @@ public static class Fixture {
     static bool growTable;
     static int selects;
     static IAccessible otherRow;
-    static string postSelectChange,secondSnapshotChange;
+    static string postSelectChange,secondSnapshotChange,preSelectChange;
     static bool expectPause;
     static readonly System.Diagnostics.Stopwatch sinceFirstRead=new System.Diagnostics.Stopwatch();
     static IAccessible Node(int role,params object[] children){return new IAccessible{Role=role,Children=children};}
@@ -94,6 +98,11 @@ public static class Fixture {
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
     static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){
         documentReads++;
+        if(documentReads==9 && preSelectChange!=null){
+            var tail=(IAccessible)table.Children[table.Children.Length-1];
+            if(preSelectChange=="last")((IAccessible)tail.Children[2]).Text="different";
+            if(preSelectChange=="selection"){((IAccessible)row.Children[0]).State=0x200000;tail.State=2;}
+        }
         if(documentReads==3 && secondSnapshotChange!=null){
             var last=(IAccessible)table.Children[table.Children.Length-1];
             if(secondSnapshotChange=="selection"){row.State=0;last.State=2;}
@@ -141,6 +150,7 @@ public static class Fixture {
         return target && forcedHresult.HasValue ? forcedHresult.Value : obtained==requested ? 0 : 1;
     }
     static void Reset(){
+        GingerProductRow.Attached=0;preSelectChange=null;
         session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));
@@ -167,13 +177,41 @@ public static class Fixture {
         SetUpSelection(targetAlreadySelected);
         return ReadProductRowsForRecovery(new IntPtr(1),5);
     }
+    static void SetUpWideTable(){
+        SetUpSelection(false);
+        Array.Resize(ref table.Children,501);
+        for(int i=3;i<=500;i++)table.Children[i]=Node(28,Node(29),Node(29),Node(29));
+    }
+    static void CheckSingleTarget(){
+        var root=new IntPtr(1);
+        foreach(int position in new[]{1,250,500}){
+            SetUpWideTable();
+            var rows=ReadProductRowsOnce(root,5,false,true,position);
+            Check(rows.Length==500 && rows[0].Selected && valuesRead==1500 && documentReads==2,
+                "Target filter skipped product data or selection");
+            Check(GingerProductRow.Attached==1 && rows[position-1].Target==((IAccessible)table.Children[position]).Children[0] &&
+                Array.FindAll(rows,r=>r.Target!=null).Length==1,"Incorrect one-based target");
+            int states=0;
+            for(int i=1;i<=500;i++)foreach(IAccessible cell in ((IAccessible)table.Children[i]).Children)states+=cell.StateReads;
+            Check(states==1500 && selects==0,"Target filter skipped state checks or sent input");
+        }
+        SetUpWideTable();
+        var viewport=ReadProductRowsForRecovery(root,5);
+        Check(GingerProductRow.Attached==500 && Array.TrueForAll(viewport,r=>r.Target!=null),
+            "Recovery viewport lost a diagnostic target");
+        var source=ReadProductRows(root,5);
+        Check(GingerProductRow.Attached==1000 && Array.TrueForAll(source,r=>r.Target!=null),
+            "Geometry snapshot lost a target");
+        var detached=ReadProductValues(root,5);
+        Check(GingerProductRow.Attached==1000 && Array.TrueForAll(detached,r=>r.Target==null),
+            "Detached snapshot retained a cell");
+        RequireSameProductRows(source,detached,true);
+    }
     static void CheckJournalReceipts(){
         var root=new IntPtr(1);
         foreach(bool recover in new[]{false,true}){
             foreach(string mutation in new[]{"","last","selection"}){
-                SetUpSelection(false);
-                Array.Resize(ref table.Children,501);
-                for(int i=3;i<=500;i++)table.Children[i]=Node(28,Node(29),Node(29),Node(29));
+                SetUpWideTable();
                 if(recover)((IAccessible)row.Children[0]).State=0x200000;
                 var before=recover ? ReadProductValuesForRecovery(root,5) : ReadProductValues(root,5);
                 Check(before.Length==500 && Array.TrueForAll(before,r=>r.Target==null),"Live pre-input target in journal");
@@ -192,6 +230,21 @@ public static class Fixture {
                 // Two initial observations, two independent prechecks, one fresh target, two settled observations.
                 Check(documentReads==7*2 && valuesRead==7*500*3 && selects==1 && rowFetches==2,
                     "Missing or redundant snapshots, dispatch or verification");
+                Check(GingerProductRow.Attached==1,"Expected one live cell per journal operation, got "+GingerProductRow.Attached);
+            }
+            foreach(string mutation in new[]{"last","selection"}){
+                SetUpWideTable();
+                var before=recover ? ReadProductValuesForRecovery(root,5) : ReadProductValues(root,5);
+                preSelectChange=mutation;
+                try {
+                    if(recover)RestoreProductSelectionValuesWithProgress(root,5,before,2,true,null);
+                    else SelectNextProductValues(root,5,before,true);
+                    throw new Exception("Stale target selected");
+                } catch(InvalidOperationException failure) {
+                    string expected=mutation=="last"?"Selected product changed":"Product selection changed";
+                    Check(failure.Message.Contains(expected) && documentReads==10 && valuesRead==5*500*3 &&
+                        selects==0,"A different row changed during the final full recheck");
+                }
             }
             SetUpSelection(false);
             var original=ReadProductValues(root,5);
@@ -409,6 +462,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckSingleTarget();
         CheckJournalReceipts();
         CheckDataCellRoles();
         CheckTableOwnership();

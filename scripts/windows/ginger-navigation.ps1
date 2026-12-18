@@ -874,15 +874,15 @@ public static class GingerMenuAccess {
         }
         productSession.Check(process,started,!Environment.Is64BitOperatingSystem || wow64,virtualBytes);
     }
-    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false,bool retainTargets=true) {
+    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null) {
         try {
-            return ReadProductSnapshot(root,process,all,evidence,allowAmbiguous,retainTargets);
+            return ReadProductSnapshot(root,process,all,evidence,allowAmbiguous,retainTargets,targetPosition);
         } catch(System.Runtime.InteropServices.COMException ex) {
             CheckAccessibilityResult(ex.ErrorCode);
             throw;
         }
     }
-    private static GingerSelectedProduct ReadProductSnapshot(IntPtr root,uint process,List<GingerProductRow> all,List<GingerSelectionEvidence> evidence,bool allowAmbiguous,bool retainTargets) {
+    private static GingerSelectedProduct ReadProductSnapshot(IntPtr root,uint process,List<GingerProductRow> all,List<GingerSelectionEvidence> evidence,bool allowAmbiguous,bool retainTargets,int? targetPosition) {
         RequireProductReadCapacity(root,process);
         GingerPriceDocument document=ReadPriceDocument(root,process);
         GingerSelectedProduct result=null;
@@ -970,7 +970,8 @@ public static class GingerMenuAccess {
                     LinkedProductText=CellValue(cells[linked] as IAccessible)
                 };
                 if(all!=null) all.Add(new GingerProductRow {
-                    Observation=observation, Selected=selected, Target=retainTargets ? nameCell : null
+                    Observation=observation, Selected=selected,
+                    Target=retainTargets && (!targetPosition.HasValue || targetPosition.Value==position) ? nameCell : null
                 });
                 if(!allowAmbiguous && selected) result=observation;
             }
@@ -1014,9 +1015,11 @@ public static class GingerMenuAccess {
            first.Title!=second.Title || first.PriceText!=second.PriceText || first.LinkedProductText!=second.LinkedProductText)
             throw new InvalidOperationException("Selected product changed between observations");
     }
-    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true) {
+    // targetPosition is one-based. It only limits which live cells survive
+    // enumeration, never which rows, values and selection flags are checked.
+    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null) {
         List<GingerProductRow> rows=new List<GingerProductRow>();
-        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous,retainTargets);
+        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous,retainTargets,targetPosition);
         return rows.ToArray();
     }
     public static void RequireSameProductRows(GingerProductRow[] first,GingerProductRow[] second,bool selection) {
@@ -1173,17 +1176,7 @@ public static class GingerMenuAccess {
                 throw new InvalidOperationException("Finish the active table edit before recovery");
         }
         if(progress!=null) progress("select_read_target");
-        GingerProductRow[] last=ReadProductRowsOnce(root,process,true);
-        RequireSameProductRows(fresh,last,true);
-        GingerProductRow target=last[position-1];
-        int state=RequireAccessibleState(target.Target.get_accState(0));
-        if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
-            throw new InvalidOperationException("Recovery row is not visibly selectable");
-        RequireWindow(root,process);
-        if(progress!=null) progress("select_dispatching");
-        RequireProductReadCapacity(root,process);
-        RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
-        target.Target.accSelect(3,0);
+        DispatchProductSelection(root,process,fresh,position,true,progress);
         if(progress!=null) progress("select_verify_table");
         GingerProductRow[] after=ReadStableProductRows(root,process,settleAfterInput,retainTargets);
         RequireSameProductRows(fresh,after,false);
@@ -1211,21 +1204,31 @@ public static class GingerMenuAccess {
             if(IsWindowVisible(child) && cls.ToString().IndexOf("EDIT",StringComparison.OrdinalIgnoreCase)>=0)
                 throw new InvalidOperationException("Finish the active table edit before navigation");
         }
-        GingerProductRow[] last=ReadProductRowsOnce(root,process);
-        RequireSameProductRows(fresh,last,true);
-        GingerProductRow target=last[current+1];
-        int state=RequireAccessibleState(target.Target.get_accState(0));
-        if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
-            throw new InvalidOperationException("Next product is not visibly selectable");
-        RequireWindow(root,process);
-        RequireProductReadCapacity(root,process);
-        RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
-        target.Target.accSelect(3,0);
+        DispatchProductSelection(root,process,fresh,current+2,false,null);
         GingerProductRow[] after=ReadStableProductRows(root,process,true,false);
         RequireSameProductRows(fresh,after,false);
         if(!after[current+1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Next product selection unverified; no automatic retry");
         return after;
+    }
+    // Scope the only dispatch target to this call. Post-input observations must
+    // not borrow it, and diagnostic scrolling still reads its own full viewport.
+    private static void DispatchProductSelection(IntPtr root,uint process,GingerProductRow[] expected,int position,bool recovery,Action<string> progress) {
+        if(position<1 || position>expected.Length)
+            throw new InvalidOperationException("Product selection outside table");
+        GingerProductRow[] last=ReadProductRowsOnce(root,process,recovery,true,position);
+        RequireSameProductRows(expected,last,true);
+        GingerProductRow target=last[position-1];
+        if(target.Target==null || target.Observation.ObservedRowPosition!=position)
+            throw new InvalidOperationException("Missing product selection target");
+        int state=RequireAccessibleState(target.Target.get_accState(0));
+        if((state & (1|0x8000|0x10000))!=0 || (state & 0x200000)==0)
+            throw new InvalidOperationException(recovery ? "Recovery row is not visibly selectable" : "Next product is not visibly selectable");
+        RequireWindow(root,process);
+        if(progress!=null) progress("select_dispatching");
+        RequireProductReadCapacity(root,process);
+        RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
+        target.Target.accSelect(3,0);
     }
     private static long ListCount(IntPtr hwnd,uint process) {
         uint owner; IntPtr count;
