@@ -120,6 +120,14 @@ public sealed class GingerProductRow {
     public bool Selected;
     internal IAccessible Target;
 }
+public sealed class GingerProductBaseline {
+    public readonly GingerProductRow[] Rows;
+    public readonly GingerSelectedProduct Source;
+    public readonly bool CanWrite=false,CanMatch=false;
+    internal GingerProductBaseline(GingerProductRow[] rows,GingerSelectedProduct source) {
+        Rows=rows; Source=source;
+    }
+}
 public sealed class GingerSelectedProduct {
     public long TableHandle;
     public int ObservedRowPosition;
@@ -892,18 +900,23 @@ public static class GingerMenuAccess {
         }
         productSession.Check(process,started,!Environment.Is64BitOperatingSystem || wow64,virtualBytes);
     }
-    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null,Action<string> progress=null) {
+    private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process, List<GingerProductRow> all=null,List<GingerSelectionEvidence> evidence=null,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null,Action<string> progress=null,ProductReadBinding expected=null) {
         try {
-            return ReadProductSnapshot(root,process,all,evidence,allowAmbiguous,retainTargets,targetPosition,progress);
+            return ReadProductSnapshot(root,process,all,evidence,allowAmbiguous,retainTargets,targetPosition,progress,expected);
         } catch(System.Runtime.InteropServices.COMException ex) {
             CheckAccessibilityResult(ex.ErrorCode);
             throw;
         }
     }
-    private static GingerSelectedProduct ReadProductSnapshot(IntPtr root,uint process,List<GingerProductRow> all,List<GingerSelectionEvidence> evidence,bool allowAmbiguous,bool retainTargets,int? targetPosition,Action<string> progress) {
+    private static GingerSelectedProduct ReadProductSnapshot(IntPtr root,uint process,List<GingerProductRow> all,List<GingerSelectionEvidence> evidence,bool allowAmbiguous,bool retainTargets,int? targetPosition,Action<string> progress,ProductReadBinding expected) {
         if(progress!=null) progress("document");
+        if(expected!=null) RequireForeground(root,process);
         RequireProductReadCapacity(root,process);
         GingerPriceDocument document=ReadPriceDocument(root,process);
+        // Two identical snapshots of the wrong document are still invalid.
+        // Check the external binding before consuming any rows on either pass.
+        if(expected!=null && (document.Number!=expected.Number || document.Supplier!=expected.Supplier))
+            throw new GingerProductReadStoppedException("Ginger baseline document changed");
         GingerSelectedProduct result=null;
         int tables=0;
         IntPtr productTable=IntPtr.Zero;
@@ -922,6 +935,10 @@ public static class GingerMenuAccess {
             if(progress!=null) progress("rows");
             int count=table.accChildCount, position=0;
             if(count<1 || count>503) throw new InvalidOperationException("Product read limit exceeded");
+            // The header takes one slot. Scroll bars can add slots, so the
+            // actual data-row count is also checked during and after the loop.
+            if(expected!=null && count<=expected.RowCount)
+                throw new GingerProductReadStoppedException("Product rows changed");
             RequireProductReadCapacity(root,process);
             RequireReadOwner(root,process,hwnd);
             bool headerSeen=false;
@@ -958,6 +975,8 @@ public static class GingerMenuAccess {
                     headerSeen=true; continue;
                 }
                 position++;
+                if(expected!=null && position>expected.RowCount)
+                    throw new GingerProductReadStoppedException("Product rows changed");
                 int rowState=RequireAccessibleState(row.get_accState(0));
                 int[] cellStates=evidence==null ? null : new int[headers.Length];
                 bool selected=(rowState & 2)!=0;
@@ -994,7 +1013,8 @@ public static class GingerMenuAccess {
             }
             if(progress!=null) progress("recheck");
             RequireReadOwner(root,process,hwnd);
-            if(table.accChildCount!=count) throw new GingerProductReadStoppedException("Product rows changed");
+            if(table.accChildCount!=count || (expected!=null && position!=expected.RowCount))
+                throw new GingerProductReadStoppedException("Product rows changed");
         }
         GingerPriceDocument after=ReadPriceDocument(root,process);
         if(after.Number!=document.Number || after.Supplier!=document.Supplier)
@@ -1035,9 +1055,9 @@ public static class GingerMenuAccess {
     }
     // targetPosition is one-based. It only limits which live cells survive
     // enumeration, never which rows, values and selection flags are checked.
-    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null,Action<string> progress=null) {
+    private static GingerProductRow[] ReadProductRowsOnce(IntPtr root,uint process,bool allowAmbiguous=false,bool retainTargets=true,int? targetPosition=null,Action<string> progress=null,ProductReadBinding expected=null) {
         List<GingerProductRow> rows=new List<GingerProductRow>();
-        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous,retainTargets,targetPosition,progress);
+        ReadSelectedProductOnce(root,process,rows,null,allowAmbiguous,retainTargets,targetPosition,progress,expected);
         return rows.ToArray();
     }
     public static void RequireSameProductRows(GingerProductRow[] first,GingerProductRow[] second,bool selection) {
@@ -1057,12 +1077,55 @@ public static class GingerMenuAccess {
     public static GingerProductRow[] ReadProductValues(IntPtr root,uint process) {
         return ReadStableProductRows(root,process,false,false);
     }
-    // Only the desktop's initial, value-only read opts in. Fixed stage codes
-    // never contain a window title, supplier, document or cell value.
+    // Fixed stage codes never contain a window title, supplier, document or cell value.
     public static GingerProductRow[] ReadProductValuesWithProgress(IntPtr root,uint process,Action<string> progress) {
-        return ReadStableProductRows(root,process,false,false,false,progress);
+        return ReadProductValuesWithProgress(root,process,progress,null);
     }
-    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true,bool allowAmbiguous=false,Action<string> progress=null) {
+    private sealed class ProductReadBinding {
+        public readonly string Number,Supplier;
+        public readonly int RowCount;
+        public ProductReadBinding(string number,string supplier,int rowCount) {
+            Number=number; Supplier=supplier; RowCount=rowCount;
+        }
+    }
+    private static GingerProductRow[] ReadProductValuesWithProgress(IntPtr root,uint process,Action<string> progress,ProductReadBinding expected) {
+        return ReadStableProductRows(root,process,false,false,false,progress,expected);
+    }
+    // Read only. The caller owns the session lock, verified tab, process start
+    // and stop signal. No progress event is a receipt or permission to act.
+    public static GingerProductBaseline ReadProductBaseline(IntPtr root,uint process,string documentNumber,string supplier,int expectedRows,Func<string,object[]> sessionCurrent) {
+        if(root==IntPtr.Zero || process==0 || String.IsNullOrWhiteSpace(documentNumber) ||
+           String.IsNullOrWhiteSpace(supplier) || expectedRows<1 || expectedRows>500 || sessionCurrent==null)
+            throw new GingerProductReadStoppedException("Missing Ginger baseline context");
+        var expected=new ProductReadBinding(documentNumber,supplier,expectedRows);
+        Action<string> progress=delegate(string stage) {
+            // PowerShell casts both the string "false" and multiple outputs
+            // (including a log line followed by $false) to true in a bool delegate.
+            object[] decision=sessionCurrent(stage);
+            if(decision==null || decision.Length!=1 || !(decision[0] is bool) || !(bool)decision[0])
+                throw new GingerProductReadStoppedException("Ginger baseline session stopped");
+        };
+        GingerProductRow[] rows=ReadProductValuesWithProgress(root,process,progress,expected);
+        if(rows.Length!=expectedRows) throw new GingerProductReadStoppedException("Product rows changed");
+        GingerSelectedProduct selected=null;
+        long table=rows[0].Observation.TableHandle;
+        for(int i=0;i<rows.Length;i++) {
+            GingerSelectedProduct item=rows[i].Observation;
+            if(table==0 || item.TableHandle!=table || item.ObservedRowPosition!=i+1 ||
+               item.DocumentNumber!=documentNumber || item.Supplier!=supplier || rows[i].Target!=null)
+                throw new GingerProductReadStoppedException("Ginger baseline context changed");
+            if(!rows[i].Selected) continue;
+            if(selected!=null) throw new GingerProductReadStoppedException("Multiple selected products");
+            selected=item;
+        }
+        if(selected==null) throw new GingerProductReadStoppedException("Exactly one selected product required");
+        progress("baseline_check");
+        RequireForeground(root,process);
+        RequireProductReadCapacity(root,process);
+        RequireReadOwner(root,process,new IntPtr(table));
+        return new GingerProductBaseline(rows,selected);
+    }
+    private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true,bool allowAmbiguous=false,Action<string> progress=null,ProductReadBinding expected=null) {
         // Equality needs values and selection flags only. Do not retain hundreds
         // of MSAA cell proxies while collecting the independent second snapshot.
         Action<string> firstStage=null,secondStage=null;
@@ -1070,10 +1133,10 @@ public static class GingerMenuAccess {
             firstStage=delegate(string stage){progress("product_1_"+stage);};
             secondStage=delegate(string stage){progress("product_2_"+stage);};
         }
-        GingerProductRow[] first=ReadProductRowsOnce(root,process,allowAmbiguous,false,null,firstStage);
+        GingerProductRow[] first=ReadProductRowsOnce(root,process,allowAmbiguous,false,null,firstStage,expected);
         // After selection the two complete snapshots must agree across the settling pause.
         if(settleAfterInput) System.Threading.Thread.Sleep(600);
-        GingerProductRow[] second=ReadProductRowsOnce(root,process,allowAmbiguous,retainTargets,null,secondStage);
+        GingerProductRow[] second=ReadProductRowsOnce(root,process,allowAmbiguous,retainTargets,null,secondStage,expected);
         if(progress!=null) progress("product_compare");
         RequireSameProductRows(first,second,true);
         if(progress!=null) progress("product_done");

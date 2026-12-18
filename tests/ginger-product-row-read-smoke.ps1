@@ -14,7 +14,7 @@ function Definition([string]$signature) {
     if($depth){throw 'Incomplete production definition'}
     $source.Substring($start,$end-$start)
 }
-$types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode') |
+$types=@('GingerSelectionEvidence','GingerProductRow','GingerProductBaseline','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode') |
     ForEach-Object {Definition "public sealed class $_ "}
 # Count only references stored on product rows. Do not retain the objects in the
 # counter or change the reader, its enumeration, or the pre-dispatch comparisons.
@@ -25,6 +25,8 @@ $methods=@('private sealed class ProductReadSession ','private static object[] E
     'private static string CellValue(',
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductValuesWithProgress(',
+    'private static GingerProductRow[] ReadProductValuesWithProgress(','public static GingerProductBaseline ReadProductBaseline(',
+    'private sealed class ProductReadBinding ',
     'public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
     'private static void DispatchProductSelection(',
@@ -67,6 +69,7 @@ public static class Fixture {
     static int checks,rowFetches,clientReads;
     static string windowFault;
     static int capacityReads,blockAt,documentReads;
+    static int foregroundChecks,loseFocusAt,changedDocumentAt;
     public static int valuesRead;
     static ProductReadSession session;
     static void RequireProductReadCapacity(IntPtr root,uint p){
@@ -96,6 +99,9 @@ public static class Fixture {
     }
     static IAccessible Client(IntPtr hwnd){clientReads++;return table;}
     static void RequireWindow(IntPtr root,uint p){}
+    static void RequireForeground(IntPtr root,uint p){
+        if(++foregroundChecks==loseFocusAt)throw new InvalidOperationException("Synthetic foreground lost");
+    }
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
     static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){
         documentReads++;
@@ -109,7 +115,8 @@ public static class Fixture {
             if(secondSnapshotChange=="selection"){row.State=0;last.State=2;}
             if(secondSnapshotChange=="linked")((IAccessible)last.Children[2]).Text="changed";
         }
-        return new GingerPriceDocument{Number="1",Supplier=documentReads>=3 && secondSnapshotChange=="supplier"?"other":"S"};
+        return new GingerPriceDocument{Number=documentReads==changedDocumentAt?"other":"1",
+            Supplier=documentReads>=3 && secondSnapshotChange=="supplier"?"other":"S"};
     }
     static string[] TableHeaders(IAccessible t){return new[]{"A","B","C"};}
     static int Column(string[] headers,params string[] names){
@@ -152,6 +159,7 @@ public static class Fixture {
     }
     static void Reset(){
         GingerProductRow.Attached=0;preSelectChange=null;
+        foregroundChecks=loseFocusAt=changedDocumentAt=0;
         session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));
@@ -178,10 +186,102 @@ public static class Fixture {
         SetUpSelection(targetAlreadySelected);
         return ReadProductRowsForRecovery(new IntPtr(1),5);
     }
-    static void SetUpWideTable(){
+    public static void SetUpWideTable(){
         SetUpSelection(false);
         Array.Resize(ref table.Children,501);
         for(int i=3;i<=500;i++)table.Children[i]=Node(28,Node(29),Node(29),Node(29));
+        for(int i=1;i<=500;i++){
+            var cells=((IAccessible)table.Children[i]).Children;
+            ((IAccessible)cells[0]).Text="item-"+i;
+            ((IAccessible)cells[1]).Text="price-"+i;
+            ((IAccessible)cells[2]).Text="link-"+i;
+        }
+    }
+    static void CheckBaseline(){
+        var root=new IntPtr(1);
+        SetUpWideTable();
+        var previous=ReadProductRows(root,5);
+        Check(GingerProductRow.Attached==500 && Array.TrueForAll(previous,r=>r.Target!=null),
+            "Reference path did not retain the expected targets");
+        SetUpWideTable();
+        var stages=new List<string>();
+        var baseline=ReadProductBaseline(root,5,"1","S",500,delegate(string stage){stages.Add(stage);return new object[]{true};});
+        RequireSameProductRows(previous,baseline.Rows,true);
+        Check(GingerProductRow.Attached==0 && Array.TrueForAll(baseline.Rows,r=>r.Target==null) &&
+            baseline.Source==baseline.Rows[0].Observation && !baseline.Source.CanMatch &&
+            !baseline.CanWrite && !baseline.CanMatch,"Baseline retained live cells or granted input");
+        Check(documentReads==4 && rowFetches==2 && valuesRead==3000 && selects==0 && foregroundChecks==3 &&
+            stages[0]=="product_1_document" && stages[stages.Count-1]=="baseline_check",
+            "Incomplete or repeated baseline");
+        SetUpSelection(false);
+        table.Children=new object[]{Node(3),header,row,otherRow,Node(3)};
+        Check(ReadProductBaseline(root,5,"1","S",2,stage=>new object[]{true}).Rows.Length==2 && valuesRead==12,
+            "Scroll bars counted as products");
+        foreach(string mutation in new[]{"missing","number","supplier","count","limit","no-guard","wrong-count","short","short-scroll",
+            "selection","duplicate","none","linked","second-supplier","first-before","first-after","second-before",
+            "second-after","initial-focus","mid-focus","final-focus","foreign","rpc","memory","last-owner","last-memory",
+            "stop-before","stop-midway","stop-after","stop-final"}){
+            SetUpSelection(false);stages.Clear();
+            string number="1",supplier="S",failure="";
+            int total=2;
+            if(mutation=="missing"){number="";failure="Missing Ginger baseline context";}
+            if(mutation=="limit" || mutation=="count"){
+                total=mutation=="limit"?501:0;failure="Missing Ginger baseline context";
+            }
+            if(mutation=="number"){number="2";failure="baseline document changed";}
+            if(mutation=="supplier"){supplier="s";failure="baseline document changed";}
+            if(mutation=="wrong-count"){total=1;failure="Product rows changed";}
+            if(mutation=="short" || mutation=="short-scroll"){
+                total=3;failure="Product rows changed";
+                if(mutation=="short-scroll")table.Children=new object[]{header,row,otherRow,Node(3)};
+            }
+            if(mutation=="selection"){
+                ((IAccessible)row.Children[0]).State=0;row.State=2;secondSnapshotChange="selection";
+                failure="Product selection changed";
+            }
+            if(mutation=="duplicate"){otherRow.State=2;failure="Multiple selected products";}
+            if(mutation=="none"){((IAccessible)row.Children[0]).State=0;failure="Exactly one selected product";}
+            if(mutation=="linked"){secondSnapshotChange="linked";failure="Selected product changed";}
+            if(mutation=="second-supplier"){secondSnapshotChange="supplier";failure="baseline document changed";}
+            changedDocumentAt=Array.IndexOf(new[]{"first-before","first-after","second-before","second-after"},mutation)+1;
+            if(changedDocumentAt>0)failure=changedDocumentAt%2==1?"baseline document changed":"document changed during read";
+            loseFocusAt=Array.IndexOf(new[]{"initial-focus","mid-focus","final-focus"},mutation)+1;
+            if(loseFocusAt>0)failure="foreground lost";
+            if(mutation=="foreign" || mutation=="last-owner")failure="process changed";
+            if(mutation=="foreign")windowFault="foreign";
+            if(mutation=="rpc"){forcedHresult=unchecked((int)0x80010100);failure="0x80010100";}
+            if(mutation=="memory" || mutation=="last-memory"){blockAt=mutation=="memory"?1:9;failure="budget exhausted";}
+            if(mutation.StartsWith("stop-"))failure="baseline session stopped";
+            Func<string,object[]> current=delegate(string stage){
+                stages.Add(stage);
+                if(mutation=="last-owner" && stage=="baseline_check")windowFault="foreign";
+                bool stop=mutation=="stop-before" && stage=="product_1_document" ||
+                    mutation=="stop-midway" && stage=="product_2_cells" ||
+                    mutation=="stop-after" && stage=="product_done" || mutation=="stop-final" && stage=="baseline_check";
+                return new object[]{!stop};
+            };
+            if(mutation=="no-guard"){current=null;failure="Missing Ginger baseline context";}
+            GingerProductBaseline result=null;
+            try{
+                result=ReadProductBaseline(root,5,number,supplier,total,current);
+                throw new Exception("Invalid baseline accepted: "+mutation);
+            }catch(InvalidOperationException ex){
+                Check(failure!="" && ex.Message.Contains(failure),"Unexpected baseline rejection: "+mutation+" / "+ex.Message);
+            }
+            Check(result==null && selects==0 && rowFetches<=2 && documentReads<=4 && GingerProductRow.Attached==0,
+                "Partial result, input or retry: "+mutation);
+            if(changedDocumentAt>0)Check(documentReads==changedDocumentAt && valuesRead==6*(changedDocumentAt/2),
+                "Read data from a different document");
+            if(mutation=="supplier" || mutation=="number" || mutation=="memory" || mutation=="stop-before" ||
+               mutation=="foreign" || mutation=="initial-focus" || failure=="Missing Ginger baseline context")
+                Check(valuesRead==0 && rowFetches==0,"Invalid context reached the row reader");
+            if(mutation=="second-supplier" || mutation=="stop-midway" || mutation=="mid-focus")
+                Check(rowFetches==1 && valuesRead==6,"Second snapshot continued after context loss");
+            if(mutation=="wrong-count" || mutation=="short" || mutation=="short-scroll")
+                Check(documentReads==1 && valuesRead==(mutation=="wrong-count"?3:mutation=="short"?0:6) &&
+                    !stages.Contains("product_2_document") && !stages.Contains("product_done"),
+                    "Wrong row count reached another snapshot or completion");
+        }
     }
     static void CheckReadProgress(){
         var root=new IntPtr(1);
@@ -515,6 +615,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckBaseline();
         CheckTableCount();
         CheckReadProgress();
         CheckSingleTarget();
@@ -584,3 +685,4 @@ foreach($last in @($true,$false)){
 
 # Exercise the same pair with the full header and identity readers, not stubs.
 & (Join-Path $PSScriptRoot 'ginger-snapshot-cost-smoke.ps1')
+& (Join-Path $PSScriptRoot 'ginger-baseline-serialization-smoke.ps1')

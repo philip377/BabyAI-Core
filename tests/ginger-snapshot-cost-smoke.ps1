@@ -18,6 +18,7 @@ $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','G
     'GingerMenuNode','GingerUiBusyException','GingerProductReadStoppedException') |
     ForEach-Object {Definition "public sealed class $_ "}
 $methods=@('public static string Normalize(','private static void RequireReadOwner(',
+    'private sealed class ProductReadBinding ',
     'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(',
     'private static object[] FirstChildren(','private static object[] ExactChildren(','public static string[] TableHeaders(',
     'public static List<string[]> Headers(','private static int Column(','private static string DocumentTableFailure(',
@@ -52,6 +53,7 @@ public static class SnapshotCost {
     static IAccessible[] nodes;
     static void Check(bool ok){if(!ok)throw new Exception("Invalid synthetic snapshot or access count");}
     static void RequireWindow(IntPtr root,uint p){checks++;Check(root.ToInt32()==1 && p==5);}
+    static void RequireForeground(IntPtr root,uint p){throw new Exception("Unbound read changed focus requirements");}
     static void RequireProductReadCapacity(IntPtr root,uint p){capacity++;Check(root.ToInt32()==1 && p==5);}
     static IntPtr[] Windows(IntPtr root,uint p){
         RequireWindow(root,p);windows++;
