@@ -20,7 +20,7 @@ $types=@('GingerSelectionEvidence','GingerProductRow','GingerSelectedProduct','G
 # counter or change the reader, its enumeration, or the pre-dispatch comparisons.
 $types=$types -replace 'internal IAccessible Target;', 'internal static int Attached; private IAccessible target; internal IAccessible Target { get {return target;} set {if(value!=null)Attached++;target=value;} }'
 $types+=Definition 'public sealed class GingerProductReadStoppedException'
-$methods=@('private sealed class ProductReadSession ','private static object[] FirstChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
+$methods=@('private sealed class ProductReadSession ','private static object[] ExactChildren(','private static GingerSelectedProduct ReadSelectedProductOnce(',
     'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(','private static GingerSelectedProduct ReadProductSnapshot(',
     'private static string CellValue(',
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
@@ -220,6 +220,20 @@ public static class Fixture {
             Check(failure.Message.Contains("Selected product changed") && stages[stages.Count-1]=="product_compare" &&
                 documentReads==4 && selects==0,"Conflicting snapshots reported completion or retried");
         }
+    }
+    static void CheckTableCount(){
+        var root=new IntPtr(1);
+        foreach(int width in new[]{2,4,503}){
+            SetUpSelection(false);
+            table.DeclaredWidth=width; // Three actual children, including the header.
+            MustStop(delegate{ReadProductValues(root,5);},"Product rows changed");
+            Check(lastRows.Length==width+1 && rowFetches==0 && valuesRead==0 &&
+                documentReads==1 && selects==0,"Table changed but a partial snapshot was consumed");
+        }
+        SetUpSelection(false);growTable=true;
+        MustStop(delegate{ReadProductValues(root,5);},"Product rows changed");
+        Check(rowFetches==1 && valuesRead==6 && documentReads==1 && selects==0,
+            "Final row count check was skipped or input replayed");
     }
     static void CheckSingleTarget(){
         var root=new IntPtr(1);
@@ -501,6 +515,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckTableCount();
         CheckReadProgress();
         CheckSingleTarget();
         CheckJournalReceipts();
@@ -521,10 +536,16 @@ public static class Fixture {
         Reset();row.State=2;var other=Node(28,Node(29),Node(29),Node(29));((IAccessible)other.Children[2]).State=2;
         table.Children=new object[]{header,row,other};Reject("Multiple selected");
         foreach(int width in new[]{2,4}){
-            Reset();row.DeclaredWidth=width;Reject("Unexpected product row structure");
-            Check(rowFetches==0,"Width mismatch reached enumeration");
-            Reset();row.DeclaredWidth=3;Array.Resize(ref row.Children,width);Reject("Product row width changed");
+            Reset();row.DeclaredWidth=width;
+            MustStop(delegate{ReadProductValues(new IntPtr(1),5);},"Unexpected product row structure");
+            Check(rowFetches==0 && documentReads==1 && valuesRead==0 && selects==0,"Width mismatch reached enumeration");
+            Reset();row.DeclaredWidth=3;Array.Resize(ref row.Children,width);
+            MustStop(delegate{ReadProductValues(new IntPtr(1),5);},"Product row width changed");
+            Check(rowFetches==1 && documentReads==1 && valuesRead==0 && selects==0,"Unstable width reached data or retried");
         }
+        Reset();row.Role=9;
+        MustStop(delegate{ReadProductValues(new IntPtr(1),5);},"Unexpected product row structure");
+        Check(rowFetches==0 && valuesRead==0 && selects==0,"Invalid row role reached enumeration");
         foreach(int hr in new[]{-1,unchecked((int)0x80070057),0,2}){
             Reset();forcedHresult=hr;Reject("Product row width changed");
         }
@@ -560,3 +581,6 @@ foreach($last in @($true,$false)){
     }
 }
 'PASS: next row and end of observed table reported separately'
+
+# Exercise the same pair with the full header and identity readers, not stubs.
+& (Join-Path $PSScriptRoot 'ginger-snapshot-cost-smoke.ps1')

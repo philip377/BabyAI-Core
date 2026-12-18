@@ -130,6 +130,12 @@ internal static class GingerDiagnostics
                     ? "Окно или процесс Ginger изменился. Чтение прайса остановлено. При следующем запуске нужно заново проверить документ и выделение."
                     : WriterError("0x80010100")
                     ? "Windows прервала чтение интерфейса Ginger (0x80010100). Список не подтверждён. UNIX остановился без автоматического повтора."
+                    : WriterError("Ginger header width changed")
+                    ? "Не удалось подтвердить число столбцов в заголовке таблицы Ginger. UNIX остановил чтение без автоматического повтора."
+                    : WriterError("Product rows changed")
+                    ? "Не удалось подтвердить число строк в прайсе Ginger. Список нужно прочитать заново. Автоматического повтора нет."
+                    : WriterError("Product row width changed") || WriterError("Unexpected product row structure")
+                    ? "Не удалось подтвердить состав ячеек в строке прайса Ginger. UNIX остановил чтение без автоматического повтора."
                     : error.Contains("Foreground changed", StringComparison.OrdinalIgnoreCase)
                     ? "Активное окно сменилось во время проверки Ginger. Проход остановлен; автоматический повтор запрещён. Подробности — в журнале сессии."
                     : error.Contains("Exactly one Ginger", StringComparison.OrdinalIgnoreCase)

@@ -291,8 +291,6 @@ public static class GingerMenuAccess {
     public static List<string[]> Headers(IntPtr root, uint process) {
         List<string[]> result = new List<string[]>();
         foreach (IntPtr hwnd in Windows(root, process)) {
-            StringBuilder name = new StringBuilder(256);
-            GetClassNameW(hwnd, name, name.Capacity);
             if (!IsWindowVisible(hwnd)) continue;
             RequireReadOwner(root,process,hwnd);
             IAccessible value = Client(hwnd);
@@ -303,7 +301,11 @@ public static class GingerMenuAccess {
                 if (columns.Length > 0) result.Add(columns);
                 continue;
             }
+            // Only a visible non-grid client can need the native header fallback.
+            StringBuilder name = new StringBuilder(256);
+            GetClassNameW(hwnd, name, name.Capacity);
             if (!name.ToString().Contains("SysHeader32")) continue;
+            RequireReadOwner(root,process,hwnd);
             List<GingerMenuNode> nodes = new List<GingerMenuNode>();
             Walk(value, 0, "", 0, nodes);
             RequireReadOwner(root,process,hwnd);
@@ -324,14 +326,30 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Incomplete header read");
         return children;
     }
+    // The caller has already checked the count. Ask for one extra slot instead
+    // of recounting and accepting a prefix if the provider grows in between.
+    // S_FALSE with exactly the expected count is the only complete result.
+    // The spare slot is never a row or column and must not be iterated.
+    private static object[] ExactChildren(IAccessible parent,int expected,string failure) {
+        if(expected<1 || expected>503) throw new GingerProductReadStoppedException(failure);
+        object[] children=new object[expected+1];
+        int obtained;
+        if(CheckAccessibilityResult(AccessibleChildren(parent,0,children.Length,children,out obtained))!=1 || obtained!=expected)
+            throw new GingerProductReadStoppedException(failure);
+        return children;
+    }
     public static string[] TableHeaders(IAccessible table) {
         foreach (object child in FirstChildren(table, 4)) {
             IAccessible row = child as IAccessible;
             if (row == null || Convert.ToInt32(row.get_accRole(0)) != 28) continue;
-            if (row.accChildCount > 64) continue;
+            int width = row.accChildCount;
+            if (width < 0) throw new GingerProductReadStoppedException("Ginger header width changed");
+            if (width == 0 || width > 64) continue;
+            object[] cells = ExactChildren(row,width,"Ginger header width changed");
             List<string> names = new List<string>();
             bool headerOnly = true;
-            foreach (object cell in FirstChildren(row, 64)) {
+            for (int column=0;column<width;column++) {
+                object cell = cells[column];
                 IAccessible nested = cell as IAccessible;
                 IAccessible owner = nested ?? row;
                 object id = nested != null ? (object)0 : cell;
@@ -907,9 +925,8 @@ public static class GingerMenuAccess {
             RequireProductReadCapacity(root,process);
             RequireReadOwner(root,process,hwnd);
             bool headerSeen=false;
-            object[] items=FirstChildren(table,503);
-            if(items.Length!=count) throw new InvalidOperationException("Product rows changed");
-            for(int index=0;index<items.Length;index++) {
+            object[] items=ExactChildren(table,count,"Product rows changed");
+            for(int index=0;index<count;index++) {
                 if(index%16==0) {
                     // A checkpoint starts a group of grid items. It does not certify
                     // a row count, selection or match. Keep I/O before the guards.
@@ -923,14 +940,8 @@ public static class GingerMenuAccess {
                 int role=Convert.ToInt32(row.get_accRole(0));
                 if(role==3) continue;
                 if(role!=28 || row.accChildCount!=headers.Length)
-                    throw new InvalidOperationException("Unexpected product row structure");
-                // Request one extra slot so a row growing after the count check
-                // cannot masquerade as an exact prefix. S_FALSE is the documented
-                // partial result when the row has exactly the expected width.
-                object[] cells=new object[headers.Length+1];
-                int obtained;
-                if(CheckAccessibilityResult(AccessibleChildren(row,0,cells.Length,cells,out obtained))!=1 || obtained!=headers.Length)
-                    throw new InvalidOperationException("Product row width changed or cells unavailable");
+                    throw new GingerProductReadStoppedException("Unexpected product row structure");
+                object[] cells=ExactChildren(row,headers.Length,"Product row width changed or cells unavailable");
                 IAccessible nameCell=cells[title] as IAccessible;
                 if(nameCell==null) throw new InvalidOperationException("Missing product cell");
                 if(!headerSeen) {
@@ -948,9 +959,9 @@ public static class GingerMenuAccess {
                 }
                 position++;
                 int rowState=RequireAccessibleState(row.get_accState(0));
-                int[] cellStates=evidence==null ? null : new int[obtained];
+                int[] cellStates=evidence==null ? null : new int[headers.Length];
                 bool selected=(rowState & 2)!=0;
-                for(int i=0;i<obtained;i++) {
+                for(int i=0;i<headers.Length;i++) {
                     IAccessible accessible=cells[i] as IAccessible;
                     if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
                     int cellState=RequireAccessibleState(accessible.get_accState(0));
@@ -983,7 +994,7 @@ public static class GingerMenuAccess {
             }
             if(progress!=null) progress("recheck");
             RequireReadOwner(root,process,hwnd);
-            if(table.accChildCount!=count) throw new InvalidOperationException("Product rows changed");
+            if(table.accChildCount!=count) throw new GingerProductReadStoppedException("Product rows changed");
         }
         GingerPriceDocument after=ReadPriceDocument(root,process);
         if(after.Number!=document.Number || after.Supplier!=document.Supplier)
