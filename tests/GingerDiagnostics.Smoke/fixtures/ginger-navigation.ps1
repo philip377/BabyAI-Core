@@ -1,0 +1,108 @@
+# The host must load only the type and packet function, never the navigation script.
+throw 'fixture trap'
+
+Add-Type -TypeDefinition @'
+using System;
+
+public static class GingerMenuAccess {
+    public static bool IsFixture { get { return true; } }
+    public sealed class BaselineTabSession : IDisposable {
+        private const string Label = "\u0422\u0435\u0441\u0442 \uD83C\uDF38";
+        private readonly Guid id;
+        private readonly string root, supplier;
+        private readonly long deadline;
+        private bool verified, issued, consumed, disposed;
+        public readonly string DocumentNumber;
+
+        public BaselineTabSession(Guid sessionId, string sessionRoot, uint processId, long startedUtcTicks,
+            long mainHandle, long tableHandle, string documentNumber, string supplierName, int rowCount,
+            long deadlineUtcTicks, Func<System.Drawing.Bitmap,byte[]> readPixels,
+            Func<byte[],int,int,bool,object[]> readLabel) {
+            if (readPixels == null || readLabel == null || sessionId == Guid.Empty ||
+                String.IsNullOrWhiteSpace(sessionRoot) || supplierName == null || !supplierName.Contains(Label))
+                throw new InvalidOperationException();
+            switch (documentNumber) {
+                case "ok": case "noise": case "warning": case "failed":
+                case "dispose": case "unicode": case "stall": case "500": break;
+                default: throw new InvalidOperationException();
+            }
+            id = sessionId; root = sessionRoot; supplier = supplierName;
+            DocumentNumber = documentNumber; deadline = deadlineUtcTicks;
+            Check(sessionId, sessionRoot, processId, startedUtcTicks, mainHandle, tableHandle,
+                documentNumber, supplierName, rowCount, deadlineUtcTicks);
+        }
+
+        private void Check(Guid sessionId, string sessionRoot, uint processId, long startedUtcTicks,
+            long mainHandle, long tableHandle, string documentNumber, string supplierName, int rowCount,
+            long deadlineUtcTicks) {
+            if (disposed || sessionId != id || sessionRoot != root || processId != 5 || startedUtcTicks != 123 ||
+                mainHandle != 42 || tableHandle != 43 || documentNumber != DocumentNumber ||
+                supplierName != supplier || rowCount != (DocumentNumber == "500" ? 500 : 1) || deadlineUtcTicks != deadline ||
+                deadline <= DateTime.UtcNow.Ticks) throw new InvalidOperationException();
+        }
+
+        public void VerifyRequest(Guid sessionId, string sessionRoot, uint processId, long startedUtcTicks,
+            long mainHandle, long tableHandle, string documentNumber, string supplierName, int rowCount,
+            long deadlineUtcTicks) {
+            Check(sessionId, sessionRoot, processId, startedUtcTicks, mainHandle, tableHandle,
+                documentNumber, supplierName, rowCount, deadlineUtcTicks);
+            if (verified) throw new InvalidOperationException();
+            verified = true;
+        }
+
+        private string packet;
+
+        public string Read(Func<object,string> encode) {
+            if (!verified || issued || disposed) throw new InvalidOperationException();
+            issued = true;
+            if (DocumentNumber == "stall") System.Threading.Thread.Sleep(60000);
+            if (DocumentNumber != "500")
+                return packet = "{\"ok\":\"" + (DocumentNumber == "unicode" ? "\uD800" : Label) + "\"}";
+            var rows = new object[500];
+            object source = null;
+            for (int position = 1; position <= rows.Length; position++) {
+                var row = new {
+                    TableHandle = 43, ObservedRowPosition = position, DocumentNumber = DocumentNumber,
+                    Supplier = supplier, Title = Label + "-" + position, PriceText = "1", LinkedProductText = "fixture",
+                    IdentityVerified = false, CanMatch = false
+                };
+                if (position == 251) source = row;
+                rows[position - 1] = new { Observation = row, Selected = position == 251 };
+            }
+            return packet = encode(new {
+                sessionId = id.ToString("N"), processId = 5, started = 123, mainHandle = 42,
+                snapshot = new { Rows = rows, Source = source, CanMatch = false, CanWrite = false }
+            });
+        }
+
+        public void VerifyResponse(string packet, Guid sessionId, string sessionRoot, uint processId,
+            long startedUtcTicks, long mainHandle, long tableHandle, string documentNumber, string supplierName,
+            int rowCount, long deadlineUtcTicks) {
+            if (!issued || consumed || packet != this.packet) throw new InvalidOperationException();
+            consumed = true;
+            Check(sessionId, sessionRoot, processId, startedUtcTicks, mainHandle, tableHandle,
+                documentNumber, supplierName, rowCount, deadlineUtcTicks);
+        }
+
+        public void Dispose() {
+            if (disposed || DocumentNumber == "dispose") throw new InvalidOperationException("synthetic-secret");
+            disposed = true;
+        }
+    }
+}
+'@
+
+function Read-GingerBaselinePacket([GingerMenuAccess+BaselineTabSession]$Session) {
+    if(![GingerMenuAccess]::IsFixture){throw 'Wrong type'}
+    switch -CaseSensitive ($Session.DocumentNumber) {
+        'noise' { 'synthetic-secret' }
+        'warning' { Write-Warning 'synthetic-secret' }
+        'failed' { throw 'synthetic-secret' }
+    }
+    $Session.Read([Func[object,string]]{
+        param($payload)
+        Microsoft.PowerShell.Utility\ConvertTo-Json -InputObject $payload -Depth 10 -Compress
+    })
+}
+
+throw 'fixture trap'

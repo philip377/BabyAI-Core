@@ -1,5 +1,5 @@
 # Windows PowerShell test child. No production navigation or desktop entry points.
-param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','EarlyExit','Parser','Guards')]
+param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','Whitespace','EarlyExit','Parser','Guards')]
       [string]$Scenario,[Parameter(Mandatory)][ValidateSet(32,64)][int]$ExpectedBits)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -31,6 +31,11 @@ try {
     try {$null=[GingerBaselineInput]::Read([IO.Stream]::Null)}catch{$rejected=$true}
     if(!$rejected){throw 'Reused process'}
     if($Scenario -eq 'Partial'){[Console]::Out.Write('partial');Start-Sleep -Seconds 30;exit 5}
+    if($Scenario -eq 'Whitespace'){
+        [Console]::Error.Write(' ')
+        [Console]::Out.Write('{}')
+        exit 0
+    }
     if($Scenario -eq 'Error'){
         [Console]::Error.Write($request.DocumentNumber)
         [Console]::Out.Write($request.SupplierName)

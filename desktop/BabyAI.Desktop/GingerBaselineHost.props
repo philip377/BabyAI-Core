@@ -1,0 +1,14 @@
+<Project>
+  <!-- Each project supplies its own navigation declaration. The smoke project
+       supplies a synthetic one with no native calls. Keep exact build bytes,
+       including the checkout's encoding and line endings, in the assembly. -->
+  <ItemGroup>
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-reader.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tab-imaging.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tab-ocr.ps1" />
+    <EmbeddedResource Include="@(_BaselinePackage)" WithCulture="false" LogicalName="UNIX.Ginger.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

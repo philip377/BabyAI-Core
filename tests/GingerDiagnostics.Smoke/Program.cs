@@ -128,7 +128,11 @@ if (args.Length == 1 && args[0] == "--live-candidates")
 }
 
 CandidateReaderTests.Run();
-if (OperatingSystem.IsWindows()) await BaselineInputTests.Run();
+if (OperatingSystem.IsWindows())
+{
+    await BaselineHostTests.Run();
+    await BaselineInputTests.Run();
+}
 BaselineStoreTests.Run();
 ReadinessTests.Run();
 NativeSelectionTests.Run();

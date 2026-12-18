@@ -84,11 +84,21 @@ internal static class GingerDiagnostics
 
     // The trusted caller supplies the fixed child. Packet contents must never enter failure reports.
     internal static async Task<byte[]> RunBaselineAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
-        GingerBaselineRequest? request = null)
+        GingerBaselineRequest? request = null, Func<IDisposable>? verifyPackage = null)
     {
+        var started = Stopwatch.GetTimestamp();
         if (request is not null) timeout = request.Claim(timeout);
         try
         {
+            token.ThrowIfCancellationRequested();
+            using var package = verifyPackage?.Invoke();
+            if (verifyPackage is not null)
+            {
+                if (request is null || package is null) throw new InvalidDataException("Комплект Ginger не проверен.");
+                timeout -= Stopwatch.GetElapsedTime(started);
+                if (timeout <= TimeSpan.Zero) throw new TimeoutException("Время проверки комплекта Ginger истекло.");
+                request.Remaining();
+            }
             if (request is not null)
             {
                 token.ThrowIfCancellationRequested();
@@ -118,7 +128,8 @@ internal static class GingerDiagnostics
             throw new InvalidOperationException("Probe did not start");
         var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline)
             : ReadBoundedAsync(process.StandardOutput, deadline);
-        var stderr = ReadBoundedAsync(process.StandardError, deadline);
+        var stderr = request is not null ? ReadBaselineAsync(process.StandardError.BaseStream, deadline)
+            : ReadBoundedAsync(process.StandardError, deadline);
         try
         {
             var exit = process.WaitForExitAsync(deadline.Token);
@@ -148,7 +159,7 @@ internal static class GingerDiagnostics
             {
                 deadline.Token.ThrowIfCancellationRequested();
                 // A PowerShell error can be non-terminating and still leave a zero exit code.
-                if (process.ExitCode != 0 || !string.IsNullOrWhiteSpace(await stderr))
+                if (process.ExitCode != 0 || (request is not null ? (await stderr).Length != 0 : !string.IsNullOrWhiteSpace(await stderr)))
                     throw new InvalidOperationException("Считыватель Ginger сообщил об ошибке. Снимок отклонён.");
                 if (string.IsNullOrWhiteSpace(await stdout))
                     throw new InvalidDataException("Считыватель Ginger не вернул снимок.");

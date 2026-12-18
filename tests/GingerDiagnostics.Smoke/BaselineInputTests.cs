@@ -126,6 +126,7 @@ internal static class BaselineInputTests
             await Reject<System.ComponentModel.Win32Exception>(missing, New());
             await Reject<OperationCanceledException>(Child(system, "Unicode"), New(), token: new(true));
             await Reject<InvalidOperationException>(Child(system, "Error"), New());
+            await Reject<InvalidOperationException>(Child(system, "Whitespace"), New());
             // A broken pipe or a completed write followed by a failed process are both fatal.
             var early = New();
             try { await Reject<InvalidOperationException>(Child(system, "EarlyExit"), early); }

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineHost.cs" Link="GingerBaselineHost.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineStore.cs" Link="GingerBaselineStore.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineRequest.cs" Link="GingerBaselineRequest.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerCandidateReader.cs" Link="GingerCandidateReader.cs" />
@@ -13,5 +14,13 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerProductReadTimeout.cs" Link="GingerProductReadTimeout.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerReadiness.cs" Link="GingerReadiness.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerNativeSelection.cs" Link="GingerNativeSelection.cs" />
+  </ItemGroup>
+  <!-- The child can only see the inert fixture in this assembly and directory. -->
+  <ItemGroup>
+    <_BaselinePackage Include="fixtures/ginger-navigation.ps1" />
+  </ItemGroup>
+  <Import Project="../../desktop/BabyAI.Desktop/GingerBaselineHost.props" />
+  <ItemGroup>
+    <Content Include="@(_BaselinePackage)" Link="Ginger/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>

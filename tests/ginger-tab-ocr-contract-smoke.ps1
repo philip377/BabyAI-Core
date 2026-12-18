@@ -7,6 +7,9 @@ $name='ginger-tab-ocr.ps1'
 $library='ginger-baseline-window.ps1'
 $inputLibrary='ginger-baseline-input.ps1'
 $readerLibrary='ginger-baseline-reader.ps1'
+$hostScript='ginger-baseline-host.ps1'
+$launcher='GingerBaselineHost.cs'
+$bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -82,7 +85,7 @@ if($native -match 'CopyFromScreen|PrintWindow|GetDC\(|GetWindowDC|SendInput|Crea
     throw 'Tab source must use only the verified child window at local origin'
 }
 [xml]$project=[IO.File]::ReadAllText((Join-Path $desktop 'BabyAI.Desktop.csproj'))
-foreach($helper in $name,$library,$inputLibrary,$readerLibrary,'ginger-tab-imaging.ps1'){
+foreach($helper in $bundle){
     $entries=@(foreach($node in $project.SelectNodes('/Project/ItemGroup/Content')){
         foreach($part in $node.GetAttribute('Include').Split(';')){
             if($part.Trim().Replace('/','\') -ieq ('..\..\scripts\windows\'+$helper)){$node}
@@ -179,12 +182,68 @@ if(!$read.Static -or $read.Expression -isnot [Management.Automation.Language.Typ
    $read.Arguments[0].VariablePath.UserPath -ne 'Source'){
     throw 'The decoder must read only the supplied stream'
 }
-# The reader itself must not be used by a live command, the desktop or a dependency.
+# Inspect the child without running it. Only three fixed libraries and the
+# packet encoder may be dot-sourced. Never execute the navigation script.
+$hostTree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $hostScript),[ref]$tokens,[ref]$errors)
+if($errors.Count -or !$hostTree -or $hostTree.ParamBlock -or $hostTree.DynamicParamBlock -or $hostTree.UsingStatements.Count){
+    throw 'Expected a standalone baseline host without parameters'
+}
+$hostCode=($hostTree.Extent.Text -replace '(?m)^\s*#.*$', '') -replace '\s+',''
+if($hostCode -notmatch 'if\(\$args\.Count\b' -or
+   $hostCode -match '\$env:|Invoke-Expression|Get-Process|Start-Process|SendInput|SendKeys|Open-GingerPriceList' -or
+   $hostCode -notmatch 'Parser\]::ParseInput\(' -or $hostCode -notmatch 'SingleQuotedHereString' -or
+   $hostCode -notmatch 'Read-GingerBaselinePacket'){
+    throw 'Expected an argument guard and static navigation definitions only'
+}
+$calls=@($hostTree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
+$imports=@(foreach($call in $calls){
+    if($call.InvocationOperator -eq 'Dot'){
+        if($call.CommandElements.Count -ne 1){throw 'Unexpected baseline import arguments'}
+        $call.CommandElements[0].Extent.Text -replace '\s+',''
+    }elseif($call.InvocationOperator -eq 'Ampersand' -and
+            $call.CommandElements[0] -isnot [Management.Automation.Language.ScriptBlockExpressionAst]){
+        throw 'Unexpected dynamic command in baseline host'
+    }elseif($call.GetCommandName() -match '\.ps1$|^(?:iex|gps|powershell|pwsh|cmd)(?:\.exe)?$'){
+        throw 'Unexpected external command in baseline host'
+    }
+})
+$expected=@('([scriptblock]::Create($encoder.Extent.Text))')
+foreach($helper in $inputLibrary,$library,$readerLibrary){
+    $expected+=('(Join-Path$PSScriptRoot''{0}'')' -f $helper)
+}
+if(Compare-Object $expected $imports){throw 'Unexpected baseline host imports'}
+$readCalls=@($calls | Where-Object { $_.GetCommandName() -eq 'Invoke-GingerBaselineRead' })
+if($readCalls.Count -ne 1 -or
+   (($readCalls[0].CommandElements | ForEach-Object {$_.Extent.Text}) -join ' ') -ine 'Invoke-GingerBaselineRead -Source $stream'){
+    throw 'The host may invoke its reader once with the input stream only'
+}
+$hostMethods=@($hostTree.FindAll({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst]},$true))
+$scriptBlocks=@($hostMethods | Where-Object { $_.Expression.Extent.Text -eq '[scriptblock]' })
+if($scriptBlocks.Count -ne 1 -or ($scriptBlocks[0].Extent.Text -replace '\s+','') -ine '[scriptblock]::Create($encoder.Extent.Text)'){
+    throw 'Only the checked packet encoder may be compiled as a script block'
+}
+$fileReads=@($hostMethods | Where-Object { $_.Member.Extent.Text -eq 'ReadAllText' })
+if($fileReads.Count -ne 1 -or ($fileReads[0].Extent.Text -replace '\s+','') -ine
+   '[IO.File]::ReadAllText((Join-Path$PSScriptRoot''ginger-navigation.ps1''),$utf8)' -or
+   @($hostMethods | Where-Object { $_.Member.Extent.Text -eq 'OpenStandardInput' }).Count -ne 1){
+    throw 'The host must read only the packaged navigation source and a single stdin stream'
+}
+# The launcher may verify package names and start the host, but no live
+# command, agent or desktop route may use the launcher or run this child.
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
-    if($file.Name -ne $readerLibrary -and $code -match 'ginger-baseline-reader\.ps1|\bInvoke-GingerBaselineRead\b'){
+    if($file.Name -eq $launcher){
+        foreach($helper in $bundle){$code=$code.Replace($helper,'')}
+    }elseif($code -match 'ginger-baseline-host\.ps1|\bGingerBaselineHost\b'){
+        throw "Unexpected baseline host activation in $($file.Name)"
+    }
+    if($file.Name -eq $hostScript){
+        foreach($helper in $inputLibrary,$library,$readerLibrary){$code=$code.Replace($helper,'')}
+    }
+    if($file.Name -ne $readerLibrary -and ($code -match 'ginger-baseline-reader\.ps1' -or
+       ($file.Name -ne $hostScript -and $code -match '\bInvoke-GingerBaselineRead\b'))){
         throw "Unexpected live baseline reader in $($file.Name)"
     }
     if($file.Name -ne $inputLibrary -and ($code -match 'ginger-baseline-input\.ps1|new\s+GingerBaselineRequest\b' -or
