@@ -241,8 +241,25 @@ internal static class GingerDiagnostics
                     ? "Не удалось подтвердить единственную таблицу товаров открытого прайса Ginger. Проверь, что открыт сам документ нужного прайса и видна его таблица товаров; дождись загрузки и повтори чтение. Подробности сохранены в журнале сессии."
                     : error.Contains("Candidate panel missing", StringComparison.OrdinalIgnoreCase)
                     ? "Не найдена панель кандидатов Ginger. Проверь, что прайс открыт двойным кликом, выбрана вкладка «Сопоставление — новые» и включено «Дополнительно → Сопоставления снизу». Дождись загрузки и повтори чтение прайса."
-                    : error.Contains("Product selection changed", StringComparison.OrdinalIgnoreCase)
-                    ? "Выделение товара в Ginger изменилось. Дальнейшие действия остановлены; нужно заново прочитать текущую строку."
+                    : WriterError("Ambiguous matching panel") || WriterError("Ambiguous candidate panels") ||
+                      WriterError("Search and product panels must be distinct") || WriterError("Duplicate matching panels")
+                    ? "UNIX не смог однозначно определить панели слов и кандидатов в Ginger. Сравнение остановлено."
+                    : WriterError("Invalid candidate child identifier")
+                    ? "В панели Ginger обнаружен повтор или неверный идентификатор элемента. UNIX отклонил список."
+                    : WriterError("Unsupported candidate list") || WriterError("Unsupported candidate role") ||
+                      WriterError("Unexpected candidate child role")
+                    ? "UNIX не распознал структуру панели Ginger. Список слов или кандидатов отклонён."
+                    : WriterError("Candidate list changed or incomplete") || WriterError("Candidate panel changed") ||
+                      WriterError("Candidate rows changed between observations") || WriterError("Candidate count unavailable")
+                    ? "Список слов или кандидатов изменился либо прочитан не полностью. UNIX остановил сравнение."
+                    : WriterError("Selected product changed between observations")
+                    ? "Данные строки прайса не совпали при повторной проверке. UNIX остановил работу. Нужно заново проверить выбранный товар."
+                    : WriterError("Product selection changed") || WriterError("Selected position changed")
+                    ? "Выделение товара в Ginger изменилось. UNIX остановил работу. Нужно заново прочитать текущую строку."
+                    : WriterError("Exactly one selected product required")
+                    ? "Не удалось подтвердить выделение одной исходной строки Ginger."
+                    : WriterError("Expected filter query does not describe source")
+                    ? "Сохранённые слова поиска не подтверждены для этой строки. UNIX не менял фильтры."
                     : error.Contains("Ginger UI is not responding", StringComparison.OrdinalIgnoreCase)
                     ? "Интерфейс Ginger не ответил вовремя. Действия остановлены; автоматического повтора нет."
                     : unwrappedError.Contains("Search query differs from source after one additional observation", StringComparison.OrdinalIgnoreCase)
