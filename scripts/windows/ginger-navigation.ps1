@@ -1775,6 +1775,22 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Candidate count unavailable");
         return count.ToInt64();
     }
+    private enum MatchingList { Other, Words, Products }
+    private static MatchingList ClassifyMatchingList(IntPtr hwnd,uint process) {
+        bool isSearch=false,isProduct=false;
+        foreach(string[] columns in Headers(hwnd,process)) {
+            isSearch |= Column(columns,"слово")>=0 && Column(columns,"поиск")>=0;
+            isProduct |= Column(columns,"товар")>=0 && Column(columns,"цена")>=0;
+        }
+        if(isSearch && isProduct) throw new InvalidOperationException("Ambiguous matching panel");
+        return isSearch ? MatchingList.Words : isProduct ? MatchingList.Products : MatchingList.Other;
+    }
+    // A provider's custom role text or a rounded number is not a standard role.
+    private static int CandidateRole(object value,string failure) {
+        if(value is int) return (int)value;
+        if(value is uint && (uint)value<=Int32.MaxValue) return (int)(uint)value;
+        throw new InvalidOperationException(failure);
+    }
     // Prefix reads are suitable for discovering table headers, never for a
     // complete product or search-word list. Recheck around the enumeration.
     private static IEnumerable<object> CandidateChildren(IAccessible list,int expected) {
@@ -1784,6 +1800,22 @@ public static class GingerMenuAccess {
         object[] children=expected==0 ? new object[0] : ExactChildren(list,expected,changed);
         try {
             if(list.accChildCount!=expected) throw new InvalidOperationException(changed);
+            // Count alone cannot prove that each child was returned once. Check
+            // the entire array before asking any child for its role or title.
+            const string invalid="Invalid candidate child identifier";
+            var ids=new HashSet<int>();
+            for(int i=0;i<expected;i++) {
+                object child=children[i];
+                if(child is int) {
+                    if((int)child<=0 || !ids.Add((int)child)) throw new InvalidOperationException(invalid);
+                } else {
+                    if(!(child is IAccessible) || Object.ReferenceEquals(child,list))
+                        throw new InvalidOperationException(invalid);
+                    // Bounded by 260. Never call provider Equals or GetHashCode.
+                    for(int j=0;j<i;j++)
+                        if(Object.ReferenceEquals(child,children[j])) throw new InvalidOperationException(invalid);
+                }
+            }
             for(int i=0;i<expected;i++) yield return children[i];
         } finally { Array.Clear(children,0,children.Length); }
     }
@@ -1794,10 +1826,7 @@ public static class GingerMenuAccess {
         foreach(IntPtr hwnd in Windows(root,process)) {
             StringBuilder cls=new StringBuilder(256); GetClassNameW(hwnd,cls,cls.Capacity);
             if(!IsWindowVisible(hwnd) || !cls.ToString().Contains("SysListView32")) continue;
-            bool products=false;
-            foreach(string[] columns in Headers(hwnd,process))
-                products |= searchWords ? Column(columns,"слово")>=0 && Column(columns,"поиск")>=0 : Column(columns,"товар")>=0 && Column(columns,"цена")>=0;
-            if(!products) continue;
+            if(ClassifyMatchingList(hwnd,process)!=(searchWords ? MatchingList.Words : MatchingList.Products)) continue;
             if(result!=null) throw new InvalidOperationException("Ambiguous candidate panels");
             long count=ListCount(hwnd,process);
             if(count>256) {
@@ -1805,7 +1834,7 @@ public static class GingerMenuAccess {
                 throw new InvalidOperationException("Search word read limit exceeded: observed "+count+", maximum 256");
             }
             IAccessible list=Client(hwnd);
-            if(list==null || Convert.ToInt32(list.get_accRole(0))!=33)
+            if(list==null || CandidateRole(list.get_accRole(0),"Unsupported candidate list")!=33)
                 throw new InvalidOperationException("Unsupported candidate list");
             int childCount=list.accChildCount;
             List<GingerCatalogueCandidate> candidates=new List<GingerCatalogueCandidate>();
@@ -1813,9 +1842,7 @@ public static class GingerMenuAccess {
                 IAccessible nested=child as IAccessible;
                 IAccessible owner=nested??list;
                 object id=nested!=null?(object)0:child;
-                if(nested==null && (!(id is int) || (int)id<=0))
-                    throw new InvalidOperationException("Invalid candidate child identifier");
-                int role=Convert.ToInt32(owner.get_accRole(id));
+                int role=CandidateRole(owner.get_accRole(id),"Unsupported candidate role");
                 if(role==9 && nested!=null) continue; // Native header window, not a product.
                 if(role!=34 && !(searchWords && role==44)) throw new InvalidOperationException("Unexpected candidate child role: "+role);
                 string title=owner.get_accName(id), description=owner.get_accDescription(id)??"";
@@ -2225,13 +2252,7 @@ public static class GingerMenuAccess {
         foreach(IntPtr hwnd in Windows(root,process)) {
             StringBuilder cls=new StringBuilder(256); GetClassNameW(hwnd,cls,cls.Capacity);
             if(!IsWindowVisible(hwnd) || !cls.ToString().Contains("SysListView32")) continue;
-            bool isSearch=false,isProduct=false;
-            foreach(string[] columns in Headers(hwnd,process)) {
-                isSearch |= Column(columns,"слово")>=0 && Column(columns,"поиск")>=0;
-                isProduct |= Column(columns,"товар")>=0 && Column(columns,"цена")>=0;
-            }
-            if(!isProduct) continue;
-            if(isSearch) throw new InvalidOperationException("Ambiguous matching panel");
+            if(ClassifyMatchingList(hwnd,process)!=MatchingList.Products) continue;
             if(productPanel!=0) throw new InvalidOperationException("Ambiguous candidate panels");
             productPanel=hwnd.ToInt64();
             productRows=ListCount(hwnd,process);
@@ -2283,19 +2304,14 @@ public static class GingerMenuAccess {
         foreach(IntPtr hwnd in Windows(root,process)) {
             StringBuilder cls=new StringBuilder(256); GetClassNameW(hwnd,cls,cls.Capacity);
             if(!IsWindowVisible(hwnd) || !cls.ToString().Contains("SysListView32")) continue;
-            bool isSearch=false,isProduct=false;
-            foreach(string[] columns in Headers(hwnd,process)) {
-                isSearch |= Column(columns,"слово")>=0 && Column(columns,"поиск")>=0;
-                isProduct |= Column(columns,"товар")>=0 && Column(columns,"цена")>=0;
-            }
-            if(!isSearch && !isProduct) continue;
-            if(isSearch && isProduct) throw new InvalidOperationException("Ambiguous matching panel");
+            MatchingList kind=ClassifyMatchingList(hwnd,process);
+            if(kind==MatchingList.Other) continue;
             uint owner; IntPtr count;
             if(GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=process ||
                SendMessageTimeoutW(hwnd,0x1004,IntPtr.Zero,IntPtr.Zero,2,100,out count)==IntPtr.Zero || count.ToInt64()<0)
                 throw new InvalidOperationException("Matching row count unavailable");
-            if(isSearch) { search++; result.SearchRows=count.ToInt64(); }
-            if(isProduct) { products++; result.ProductRows=count.ToInt64(); }
+            if(kind==MatchingList.Words) { search++; result.SearchRows=count.ToInt64(); }
+            if(kind==MatchingList.Products) { products++; result.ProductRows=count.ToInt64(); }
         }
         RequireWindow(root,process);
         if(search>1 || products>1) throw new InvalidOperationException("Duplicate matching panels");

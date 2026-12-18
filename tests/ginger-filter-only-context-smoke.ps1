@@ -34,6 +34,8 @@ $methods=@(
  'private static GingerSearchContext ReadSearchContextOnce(',
  'public static void RequireSameSearchContext(',
  'public static GingerSearchContext ReadSearchContext(IntPtr root,uint process,int settleMilliseconds)',
+ 'private enum MatchingList ',
+ 'private static MatchingList ClassifyMatchingList(',
  'private static GingerFilterOnlyContext ReadFilterOnlyContextOnce(',
  'private static void RequireSameFilterOnlyContext(',
  'public static GingerFilterOnlyContext ReadFilterOnlyContext('
@@ -93,9 +95,20 @@ public static class GingerMenuAccess {
   return new GingerCandidateSnapshot {Source=Source(false),PanelHandle=10,Candidates=new[]{row}};
  }
  private static GingerCandidateSnapshot ReadCandidatesOnce(IntPtr root,uint process,bool searchWords=false,GingerSelectedProduct adjacentSource=null) {
-  if(searchWords){WordReads++;CheckReadLimit(NativeWordCount,true);return Words();}
+  if(searchWords){
+   WordReads++;CheckReadLimit(NativeWordCount,true);
+   var panel=Words();
+   if(Mode=="empty_words" || (Mode=="words_appear" && WordReads==1) || (Mode=="words_disappear" && WordReads==2))
+    panel.Candidates=new GingerCatalogueCandidate[0];
+   return panel;
+  }
   ProductReads++;CheckReadLimit(NativeProductCount,false);
-  return new GingerCandidateSnapshot {Source=adjacentSource??Source(false),PanelHandle=20,Candidates=new GingerCatalogueCandidate[0]};
+  var productSource=Source(false);
+  if(Mode=="different_source")productSource.ObservedRowPosition++;
+  var products=new GingerCandidateSnapshot {Source=productSource,PanelHandle=20,Candidates=new GingerCatalogueCandidate[0]};
+  if((Mode=="products_appear" && ProductReads==2) || (Mode=="products_disappear" && ProductReads==1))
+   products.Candidates=new[]{new GingerCatalogueCandidate{ObservedPosition=1,Title="Synthetic item"}};
+  return products;
  }
  private static GingerSelectedProduct ReadSelectedProductOnce(IntPtr root,uint process) {return Source(true);}
  private static IEnumerable<IntPtr> Windows(IntPtr root,uint process) {
@@ -232,6 +245,26 @@ public static class GingerMenuAccess {
   Reset("");bool wrongProcess=false;
   try{ReadFilterOnlyContext(IntPtr.Zero,8,0);}catch(InvalidOperationException error){wrongProcess=error.Message.Contains("Wrong process");}
   Check(wrongProcess,"Wrong process accepted");
+  // A stable empty list is observable, never proof the provider finished its search.
+  foreach(string mode in new[]{"","empty_words"}) {
+   Reset(mode);NativeProductCount=0;
+   var empty=ReadSearchContext(IntPtr.Zero,7,0);
+   Check(WordReads==2 && ProductReads==2 && empty.Products.Candidates.Length==0 &&
+      empty.QueryWordsMatchSource==(mode=="") && !empty.CanMatch && !empty.SearchCompletionVerified &&
+      !empty.Products.CanMatch && !empty.Products.SearchCompletionVerified,"Empty result acquired authority");
+  }
+  foreach(string mode in new[]{"words_appear","words_disappear","products_appear","products_disappear","different_source"}) {
+   Reset(mode);NativeProductCount=1;
+   bool rejected=false;
+   try{ReadSearchContext(IntPtr.Zero,7,0);}
+   catch(InvalidOperationException error){
+    string reason=mode=="different_source"?"Selected product changed":
+       mode.StartsWith("words_")?"Query/source relation changed":"Candidate panel changed";
+    rejected=error.Message.Contains(reason);
+   }
+   Check(rejected && WordReads==ProductReads && WordReads==(mode=="different_source"?1:2),
+     mode+": published an unstable result or retried");
+  }
   CheckReadLimit(256,false);CheckReadLimit(256,true);
   foreach(bool words in new[]{false,true}) {
    bool rejected=false;
@@ -257,4 +290,4 @@ public static class GingerMenuAccess {
 if($code -match 'DllImport|SendInput|AccessibleObjectFromWindow|Process\.Start') {throw 'Synthetic harness unexpectedly contains a live capability'}
 Add-Type -TypeDefinition $code
 [GingerMenuAccess]::Run()
-'PASS: extracted native filter-only contexts keep stable complete words, source/panel/count/flags guards; legacy limits stay strict; no product list or real UI'
+'PASS: filter-only guards and strict limits, empty list transitions and source checks, synthetic panels only'
