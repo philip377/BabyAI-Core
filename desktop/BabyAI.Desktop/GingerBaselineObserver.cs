@@ -55,7 +55,9 @@ internal interface IGingerBaselinePlatform
 // an independent observer of the selected tab and unique grid may supply facts.
 internal sealed class GingerProbe(GingerProbeBudget budget)
 {
+    private int leaseUsed;
     internal GingerProbeBudget Budget { get; } = budget;
+    internal bool TryClaimLease() => Interlocked.Exchange(ref leaseUsed, 1) == 0;
 }
 
 internal sealed record GingerAccessSample(GingerProbe Probe, GingerObservedTarget Target, Guid LeaseId,

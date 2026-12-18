@@ -216,7 +216,8 @@ internal static class BaselineCaptureTests
     private static async Task HostRoundTrip(bool x86)
     {
         var source = new BaselineObserverTests.Source(x86);
-        using (var a = new Attempt(x86, observer: source.Create()))
+        using (var access = new BaselineLeaseTests.Fixture(x86))
+        using (var a = new Attempt(x86, observer: access.Observe(source)))
         {
             var (before, baseline) = await a.Capture.RunAsync(Limit, default);
             var actual = before.GetProperty("rows");
@@ -226,7 +227,7 @@ internal static class BaselineCaptureTests
                     row.GetProperty("Observation").GetProperty("Title").GetString() != $"Тест 🌸-{i + 1}" ||
                     row.GetProperty("Selected").GetBoolean() != (i == 250)).Any())
                 throw new Exception("Async host changed the snapshot or selection");
-            if (a.Calls != 7 || source.Steps != string.Concat(Enumerable.Repeat("PWAVPWA", 7)))
+            if (a.Calls != 7 || access.Calls != 14 || source.Steps != string.Concat(Enumerable.Repeat("PWVPW", 7)))
                 throw new Exception("Missed an independent inspection or readback");
             await a.Spent();
         }
@@ -246,8 +247,12 @@ internal static class BaselineCaptureTests
 
     private static async Task StopStalledChild(bool stopFile)
     {
-        using var a = new Attempt(x86: stopFile, mode: "stall");
-        using var cancel = new CancellationTokenSource();
+        using var access = new BaselineLeaseTests.Fixture(stopFile);
+        var source = new BaselineObserverTests.Source(stopFile) {
+            View = view => view with { Document = "stall", Total = 1 }
+        };
+        using var a = new Attempt(x86: stopFile, mode: "stall", observer: access.Observe(source));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(access.Revocation.Token);
         var bound = TimeSpan.FromSeconds(15);
         var running = a.Capture.RunAsync(Limit, cancel.Token);
         try
@@ -258,6 +263,7 @@ internal static class BaselineCaptureTests
             await Task.Delay(500, waiting.Token);
             if (running.IsCompleted || !File.Exists(a.Pending))
                 throw new Exception("Missing in-flight synthetic read");
+            BaselineLeaseTests.MustBeExclusive(access.PathName);
             try
             {
                 using var second = File.Open(a.Pending, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
@@ -271,12 +277,16 @@ internal static class BaselineCaptureTests
             }
             else
             {
-                cancel.Cancel();
+                access.Revocation.Cancel();
                 await Reject<OperationCanceledException>(() => running.WaitAsync(bound));
             }
-            if (a.Calls != 2 || File.Exists(a.Bounds)) throw new Exception("Read resumed after stop");
+            if (a.Calls != 2 || access.Calls != 4 || File.Exists(a.Bounds))
+                throw new Exception("Read resumed after stop");
+            BaselineLeaseTests.MustBeExclusive(access.PathName);
             using var released = File.Open(a.Pending, FileMode.Open, FileAccess.Read, FileShare.None);
             await a.Spent();
+            access.Lease.Dispose();
+            using var nextOwner = File.Open(access.PathName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
         }
         finally
         {

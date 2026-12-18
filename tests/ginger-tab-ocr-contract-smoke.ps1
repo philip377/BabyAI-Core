@@ -12,6 +12,8 @@ $launcher='GingerBaselineHost.cs'
 $capture='GingerBaselineCapture.cs'
 $observer='GingerBaselineObserver.cs'
 $platform='GingerBaselineWindows.cs'
+$lease='GingerBaselineLease.cs'
+$fileLock='GingerBaselineFileLock.cs'
 $bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
 $path=Join-Path $scripts $name
 $tokens=$null
@@ -259,14 +261,30 @@ if((Compare-Object $approved $imports) -or $platformSource -match 'EntryPoint|Li
    [regex]::Matches($platformSource,'OpenProcess\(QueryLimitedInformation, false,').Count -ne 2){
     throw 'Unexpected process rights or native functions in read-only observation'
 }
+$leaseSource=[IO.File]::ReadAllText((Join-Path $desktop $lease))
+$lockSource=[IO.File]::ReadAllText((Join-Path $desktop $fileLock))
+if(($leaseSource+$lockSource) -match 'LocalApplicationData|GetFolderPath|GetEnvironmentVariable|GingerDesktopSession|GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDiagnostics\.|ProcessStartInfo|\.ps1\b|user32|WriteFile|ReadFile|DeleteFile|File\.(?:Write|Read|Delete)' -or
+   $leaseSource -match 'DllImport|LibraryImport|NativeLibrary' -or
+   $lockSource -match 'LibraryImport|NativeLibrary' -or
+   [regex]::Matches($lockSource,'DllImport\(').Count -ne 4 -or
+   [regex]::Matches($lockSource,'DllImport\("kernel32.dll", EntryPoint = "GetFileInformationByHandleEx",').Count -ne 3 -or
+   [regex]::Matches($lockSource,'extern SafeFileHandle CreateFileW\(').Count -ne 1 -or
+   [regex]::Matches($lockSource,'Path\.Combine\(directory, "ginger-desktop\.lock"\)').Count -ne 1 -or
+   [regex]::Matches($lockSource,'Open\(path, ReadWrite, 0, OpenAlways, OpenReparsePoint\)').Count -ne 1){
+    throw 'Unexpected authority, profile lookup or file access in the isolated lease'
+}
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
+       ($file.Name -notin @($observer,$lease) -and $code -match '\bIGingerBaselineProofs\b') -or
+       ($file.Name -notin @($lease,$fileLock) -and $code -match '\bGingerBaselineFileLock\b') -or
+       ($file.Name -ne $lease -and
+        $code -match '\b(?:GingerBaselineLease|GingerBaselineProofs|IGingerReadAuthority|GingerReadDecision)\b') -or
        ($file.Name -notin @($observer,$platform) -and
-        $code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows|IGingerBaselineProofs|IGingerBaselinePlatform)\b')){
+        $code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows|IGingerBaselinePlatform)\b')){
         throw "Unexpected live capture in $($file.Name)"
     }
     if($file.Name -eq $capture){
