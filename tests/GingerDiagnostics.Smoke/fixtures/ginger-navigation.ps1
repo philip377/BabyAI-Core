@@ -136,6 +136,15 @@ public static class GingerMenuAccess {
                         state.Write(8,self.Id);
                         state.Write(12,IntPtr.Size*8);
                     }
+                    // Let the test hold a process query across both successful
+                    // reads, delivery of the packet and normal child exit.
+                    if (leaf.StartsWith("unix-op-packet-late-",StringComparison.Ordinal)) {
+                        using (var ready=System.Threading.EventWaitHandle.OpenExisting(traceKey+"-ready"))
+                        using (var start=System.Threading.EventWaitHandle.OpenExisting(traceKey+"-start")) {
+                            ready.Set();
+                            if (!start.WaitOne(30000)) throw new TimeoutException("synthetic start gate");
+                        }
+                    }
                 }
                 Reader=new BaselineReader(id,processId,startedUtcTicks,mainHandle,tableHandle,
                     documentNumber,supplierName,rowCount,deadlineUtcTicks,Inspect);

@@ -128,6 +128,7 @@ if (args.Length == 1 && args[0] == "--live-candidates")
 }
 
 CandidateReaderTests.Run();
+BaselineProcessImageTests.Run();
 BaselineObserverTests.Run();
 BaselineTabProofTests.Run();
 BaselineGridTests.Run();

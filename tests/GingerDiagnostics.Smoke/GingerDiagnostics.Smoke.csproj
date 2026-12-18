@@ -24,6 +24,7 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineFileLock.cs" Link="GingerBaselineFileLock.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineLease.cs" Link="GingerBaselineLease.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineWindows.cs" Link="GingerBaselineWindows.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerProcessImage.cs" Link="GingerProcessImage.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineHost.cs" Link="GingerBaselineHost.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineStore.cs" Link="GingerBaselineStore.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineRequest.cs" Link="GingerBaselineRequest.cs" />

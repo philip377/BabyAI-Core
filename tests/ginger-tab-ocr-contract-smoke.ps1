@@ -428,8 +428,9 @@ if($captureSource -match '\.GetAwaiter\(|\.Result\b|\.Wait\(|\.ps1\b|ProcessStar
 }
 $observerSource=[IO.File]::ReadAllText((Join-Path $desktop $observer))
 $platformSource=[IO.File]::ReadAllText((Join-Path $desktop $platform))
-if($observerSource -match 'DllImport|LibraryImport|GingerBaselineWindows|GingerBaselineRequest|GingerBaselineStore' -or
-   ($observerSource+$platformSource) -match 'SendMessage|PostMessage|SendInput|SetForeground|ReadProcessMemory|GetDC\(|GingerDesktopSession|ProcessStartInfo|\.ps1\b|GingerDiagnostics\.'){
+$imageSource=[IO.File]::ReadAllText((Join-Path $desktop 'GingerProcessImage.cs'))
+if(($observerSource+$imageSource) -match 'DllImport|LibraryImport|GingerBaselineWindows|GingerBaselineRequest|GingerBaselineStore' -or
+   ($observerSource+$platformSource+$imageSource) -match 'SendMessage|PostMessage|SendInput|SetForeground|ReadProcessMemory|GetDC\(|GingerDesktopSession|ProcessStartInfo|\.ps1\b|GingerDiagnostics\.'){
     throw 'The observer may use only independent metadata and evidence'
 }
 $approved=@('OpenProcess','GetProcessId','GetProcessTimes','GetExitCodeProcess','IsWow64Process',
@@ -441,6 +442,27 @@ if((Compare-Object $approved $imports) -or $platformSource -match 'EntryPoint|Li
    $platformSource -notmatch 'QueryLimitedInformation = 0x1000;' -or
    [regex]::Matches($platformSource,'OpenProcess\(QueryLimitedInformation, false,').Count -ne 2){
     throw 'Unexpected process rights or native functions in read-only observation'
+}
+# Native metadata is compiled but never queried by this test. Only storage can
+# be reused. The image and counter still belong to one freshly checked PID.
+$nativeProcess=($platformSource -replace '(?m)^\s*//.*$','') -replace '\s+',''
+$signature='[DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]'+
+    'privatestaticexternboolQueryFullProcessImageNameW(SafeProcessHandlehandle,uintflags,[Out]char[]name,refintlength);'
+if(!$nativeProcess.Contains($signature) -or [regex]::Matches($nativeProcess,'QueryFullProcessImageNameW').Count -ne 2){
+    throw 'Expected a single Unicode image query with an output buffer'
+}
+$offset=0
+foreach($part in @(
+    'LiveProcess(handle,pid,outlongcreation)',
+    'IsWow64Process(handle,outboolwow64)',
+    'GingerProcessImage.Read(handle,QueryFullProcessImageNameW,ArrayPool<char>.Shared);if(nameisnull)returnnull;',
+    'boolis32Bit=!Environment.Is64BitOperatingSystem||wow64;',
+    'if(is32Bit)',
+    'usingvartarget=Process.GetProcessById(pid);budget.Remaining();virtualBytes=target.VirtualMemorySize64;',
+    'if(!LiveProcess(handle,pid,outlongafter)||after!=creation)returnnull;')){
+    $offset=$nativeProcess.IndexOf($part,$offset,[StringComparison]::Ordinal)
+    if($offset -lt 0){throw 'Image and memory checks must use a fresh bracketed sample'}
+    $offset+=$part.Length
 }
 $leaseSource=[IO.File]::ReadAllText((Join-Path $desktop $lease))
 $lockSource=[IO.File]::ReadAllText((Join-Path $desktop $fileLock))

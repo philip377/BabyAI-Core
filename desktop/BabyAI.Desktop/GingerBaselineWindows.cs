@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -21,13 +22,8 @@ internal sealed class GingerBaselineWindows : IGingerBaselinePlatform
             !IsWow64Process(handle, out bool wow64)) return null;
 
         budget.Remaining();
-        var image = new StringBuilder(32768);
-        int length = image.Capacity;
-        if (!QueryFullProcessImageNameW(handle, 0, image, ref length) ||
-            length <= 0 || length >= image.Capacity || image.Length != length) return null;
-        string path = image.ToString();
-        string name = path[(path.LastIndexOf('\\') + 1)..];
-        if (!string.Equals(name, "Ginger4.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        string? name = GingerProcessImage.Read(handle, QueryFullProcessImageNameW, ArrayPool<char>.Shared);
+        if (name is null) return null;
 
         bool is32Bit = !Environment.Is64BitOperatingSystem || wow64;
         long virtualBytes = 0;
@@ -123,7 +119,7 @@ internal sealed class GingerBaselineWindows : IGingerBaselinePlatform
     private static extern bool IsWow64Process(SafeProcessHandle handle, out bool wow64);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
     private static extern bool QueryFullProcessImageNameW(SafeProcessHandle handle, uint flags,
-        StringBuilder name, ref int length);
+        [Out] char[] name, ref int length);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);

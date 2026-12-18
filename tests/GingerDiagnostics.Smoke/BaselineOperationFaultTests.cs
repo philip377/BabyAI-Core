@@ -6,7 +6,7 @@ using BabyAI.Desktop;
 [SupportedOSPlatform("windows")]
 internal static class BaselineOperationFaultTests
 {
-    private enum Fault { Revoke, Rpc, AtLimit, AboveLimit, NoMetrics, NewPid, NewStart, Missing, Error, Stop, Cancel }
+    private enum Fault { None, Revoke, Rpc, AtLimit, AboveLimit, NoMetrics, NewPid, NewStart, Missing, Error, Stop, Cancel }
 
     private static async Task Interrupt(bool x86, Fault fault)
     {
@@ -158,6 +158,116 @@ internal static class BaselineOperationFaultTests
         if (reservation.Length != 0) throw new Exception("Rejected second read filled its reservation");
     }
 
+    // The child exits successfully *before* the original process sample returns.
+    // The handoff must remain pending without another view or a released lease.
+    private static async Task LateSample(bool x86, Fault fault)
+    {
+        using var s = new BaselineOperationTests.Scenario(x86, "unix-op-packet-late-");
+        using var map = s.CreatePacketTrace();
+        using var trace = map.CreateViewAccessor(0, 40);
+        trace.Write(0, 0);
+        string key = @"Local\" + s.Root.Name + "-trace";
+        using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, key + "-ready", out bool ownReady);
+        using var start = new EventWaitHandle(false, EventResetMode.ManualReset, key + "-start", out bool ownStart);
+        if (!ownReady || !ownStart) throw new Exception("Test gate already in use");
+        using var finish = new ManualResetEventSlim();
+        using var caller = new CancellationTokenSource();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string pending = Path.Combine(s.Root.FullName, "bounds.pending");
+        var limit = TimeSpan.FromSeconds(60);
+        var read = s.Operation.RunAsync(limit, caller.Token);
+        try
+        {
+            if (WaitHandle.WaitAny([ready, ((IAsyncResult)read).AsyncWaitHandle], limit) != 0 ||
+                read.IsCompleted || trace.ReadInt32(4) != 1 || trace.ReadInt32(12) != (x86 ? 32 : 64))
+                throw new Exception("Missing packet handshake");
+            using var child = Process.GetProcessById(trace.ReadInt32(8));
+            if (child.Id == Environment.ProcessId || child.SafeHandle.IsInvalid || child.HasExited)
+                throw new Exception("Wrong packet worker");
+
+            var original = s.Platform.Process;
+            Volatile.Write(ref s.DuringRead, _ =>
+            {
+                entered.TrySetResult();
+                if (!finish.Wait(TimeSpan.FromSeconds(20))) throw new Exception("Late sample was not released");
+                return fault switch
+                {
+                    Fault.AtLimit => original with { VirtualBytes = 1792L * 1024 * 1024 },
+                    Fault.NoMetrics => original with { VirtualBytes = 0 },
+                    Fault.NewStart => original with { Started = original.Started + 1 },
+                    _ => original
+                };
+            });
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            start.Set();
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+            if (child.ExitCode != 0) throw new Exception("Expected a complete, successful packet");
+            s.VerifyPacketTrace(trace, x86, 0);
+            void CheckPending()
+            {
+                var file = s.Root.EnumerateFiles().Single();
+                if (s.Bindings != 1 || s.Calls != 4 || s.Platform.Processes != 34 || s.Platform.Windows != 34 ||
+                    file.FullName != pending || file.Length != 0 ||
+                    s.Root.EnumerateDirectories().Single().EnumerateFileSystemInfos().Any())
+                    throw new Exception("Packet advanced without a valid sample");
+            }
+            CheckPending();
+            BaselineLeaseTests.MustBeExclusive(s.LockPath);
+            BaselineLeaseTests.MustBeExclusive(pending);
+            if (read.IsCompleted || Volatile.Read(ref s.Sampling) != 1)
+                throw new Exception("Packet did not await the active sample");
+
+            if (fault == Fault.Cancel) caller.Cancel();
+            finish.Set();
+            if (fault == Fault.None)
+            {
+                var (table, baseline) = await read;
+                if (s.Calls != 14 || s.Bindings != 1 || table.GetProperty("rows").GetArrayLength() != 500 ||
+                    baseline.GetProperty("row_count").GetInt32() != 500 ||
+                    !File.Exists(Path.Combine(s.Root.FullName, "bounds.local.json")) || File.Exists(pending))
+                    throw new Exception("Valid delayed sample did not allow the remaining observations");
+            }
+            else
+            {
+                try { await read; throw new Exception("Accepted a packet after late refusal"); }
+                catch (OperationCanceledException ex) when (fault == Fault.Cancel && ex.CancellationToken == caller.Token) { }
+                catch (InvalidDataException ex) when (fault != Fault.Cancel)
+                {
+                    BaselineOperationTests.VerifyReason(ex, fault switch
+                    {
+                        Fault.AtLimit => GingerReadFailure.AddressSpace,
+                        Fault.NoMetrics => GingerReadFailure.MetricsUnavailable,
+                        Fault.NewStart => GingerReadFailure.ProcessChanged,
+                        _ => throw new Exception("Unexpected late refusal")
+                    });
+                }
+                CheckPending();
+                using var reservation = File.Open(pending, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+                if (reservation.Length != 0) throw new Exception("Late refusal wrote a reservation");
+            }
+            await s.RefuseReplay();
+            s.VerifyPacketTrace(trace, x86, 0);
+            s.Unlocked();
+        }
+        finally
+        {
+            finish.Set();
+            start.Set();
+            caller.Cancel();
+            try { await read; } catch { /* Preserve the original assertion. */ }
+        }
+    }
+
+    internal static async Task LateSamples()
+    {
+        foreach (var (x86, fault) in new[] { (true, Fault.None), (true, Fault.AtLimit),
+                     (true, Fault.NoMetrics), (false, Fault.NewStart), (false, Fault.Cancel) })
+        {
+            await LateSample(x86, fault);
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit completed packet held until process sample, {fault}");
+        }
+    }
+
     internal static async Task Run()
     {
         foreach (bool x86 in new[] { false, true })
@@ -173,6 +283,7 @@ internal static class BaselineOperationFaultTests
             await RejectSecondRead(x86, 3); // Complete second read with a different selection.
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit production packet algorithm");
         }
+        await LateSamples();
         foreach (var fault in new[] { Fault.AtLimit, Fault.AboveLimit, Fault.NoMetrics, Fault.NewPid,
                      Fault.Missing, Fault.Error, Fault.Stop, Fault.Cancel })
             await Interrupt(true, fault);
