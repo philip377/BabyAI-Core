@@ -1,5 +1,5 @@
 # Called by ginger-baseline-packet-smoke.ps1. Only the in-memory Fixture is available.
-param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTab)
+param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTab,[long]$DeadlineUtcTicks)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../scripts/windows/ginger-tab-imaging.ps1')
@@ -89,6 +89,7 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) 
             return 'Other'
         }
         $deadline=[DateTime]::UtcNow.AddSeconds(60).Ticks
+        if(!$temporary -and $DeadlineUtcTicks){$deadline=[Math]::Min($deadline,$DeadlineUtcTicks)}
         if($UseImages){
             # Only the geometric shape of the synthetic ink identifies a label.
             # Only the Windows in-memory PNG decoder runs. OCR is a C# fake.

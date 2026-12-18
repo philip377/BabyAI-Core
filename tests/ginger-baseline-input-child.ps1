@@ -1,0 +1,46 @@
+# Windows PowerShell test child. No production navigation or desktop entry points.
+param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','EarlyExit','Parser')]
+      [string]$Scenario,[Parameter(Mandatory)][ValidateSet(32,64)][int]$ExpectedBits)
+Set-StrictMode -Version Latest
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+try {
+    if([IntPtr]::Size*8 -ne $ExpectedBits){throw 'Wrong test host'}
+    if($Scenario -eq 'Parser'){
+        & (Join-Path $PSScriptRoot 'ginger-baseline-input-smoke.ps1')
+        return
+    }
+    if($Scenario -eq 'Stall'){Start-Sleep -Seconds 30;exit 3}
+    if($Scenario -eq 'EarlyExit'){exit 4}
+    . (Join-Path $PSScriptRoot '../scripts/windows/ginger-baseline-input.ps1')
+    $stream=[Console]::OpenStandardInput()
+    try {$request=[GingerBaselineInput]::Read($stream)}finally{$stream.Dispose()}
+    $rejected=$false
+    try {$null=[GingerBaselineInput]::Read([IO.Stream]::Null)}catch{$rejected=$true}
+    if(!$rejected){throw 'Reused process'}
+    if($Scenario -eq 'Partial'){[Console]::Out.Write('partial');Start-Sleep -Seconds 30;exit 5}
+    if($Scenario -eq 'Error'){
+        [Console]::Error.Write($request.DocumentNumber)
+        [Console]::Out.Write($request.SupplierName)
+        exit 0
+    }
+    if($Scenario -eq 'Unicode'){
+        $wide=([char]0x4E00).ToString()
+        $prefix='synthetic-hidden-'+[char]0x42F+[char]::ConvertFromUtf32(0x1F338)
+        if($request.SessionRoot -cne ('X:\'+(($wide*204+'\')*4)+$wide*201) -or
+           $request.DocumentNumber -cne ($prefix+$wide*(512-$prefix.Length)) -or
+           $request.SupplierName -cne ($wide*512) -or $request.RowCount -ne 1 -or
+           $request.ProcessId -ne 5 -or $request.StartedUtcTicks -ne 123 -or
+           $request.MainHandle -ne 42 -or $request.TableHandle -ne 43 -or
+           $request.SessionId.ToString('N') -cne '112233445566778899aabbccddeeff00'){throw 'Changed frame'}
+        [Console]::Out.Write('received')
+        return
+    }
+    if($request.ProcessId -ne 5 -or $request.StartedUtcTicks -ne [DateTime]::FromFileTimeUtc(123).Ticks -or
+       $request.MainHandle -ne 1 -or $request.TableHandle -ne 2 -or $request.DocumentNumber -cne '1' -or
+       $request.SupplierName -cne 'S' -or $request.RowCount -ne 500){throw 'Wrong test fixture'}
+    & (Join-Path $PSScriptRoot 'ginger-baseline-packet-smoke.ps1') -SessionId $request.SessionId -TestRoot $request.SessionRoot -ExpectedBits $ExpectedBits -DeadlineUtcTicks $request.DeadlineUtcTicks -RevokeTab:($Scenario -eq 'Switch')
+}catch{
+    [Console]::Error.Write('Synthetic baseline failed')
+    exit 1
+}

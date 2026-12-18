@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -69,7 +68,6 @@ internal static class BaselineStoreTests
 
     private static void DriverPackets()
     {
-        var fixture = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "../../../../ginger-baseline-packet-smoke.ps1"));
         foreach (var system in new[] { "System32", "SysWOW64" })
         {
             using var a = new Attempt();
@@ -78,19 +76,9 @@ internal static class BaselineStoreTests
             byte[] RunDriver(Attempt attempt, Guid id, bool revokeTab)
             {
                 attempt.Session = id;
-                var start = new ProcessStartInfo
-                {
-                    FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                        system, "WindowsPowerShell", "v1.0", "powershell.exe"),
-                    UseShellExecute = false, CreateNoWindow = true,
-                    RedirectStandardOutput = true, RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-                };
-                foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                         "-File", fixture, "-SessionId", id.ToString("N"), "-TestRoot", attempt.Root, "-ExpectedBits",
-                         system == "SysWOW64" ? "32" : "64" }) start.ArgumentList.Add(arg);
-                if (revokeTab) start.ArgumentList.Add("-RevokeTab");
-                return GingerDiagnostics.RunBaselineAsync(start, TimeSpan.FromSeconds(90), CancellationToken.None)
+                var start = BaselineInputTests.Child(system, revokeTab ? "Switch" : "Read");
+                var request = new GingerBaselineRequest(id, attempt.Root, owner, DateTime.UtcNow.AddSeconds(90).Ticks);
+                return GingerDiagnostics.RunBaselineAsync(start, TimeSpan.FromSeconds(90), CancellationToken.None, request)
                     .GetAwaiter().GetResult();
             }
             store.Publish(id => RunDriver(a, id, false));

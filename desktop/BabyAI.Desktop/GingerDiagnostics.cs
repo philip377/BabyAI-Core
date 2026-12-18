@@ -83,16 +83,32 @@ internal static class GingerDiagnostics
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     // The trusted caller supplies the fixed child. Packet contents must never enter failure reports.
-    internal static async Task<byte[]> RunBaselineAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token)
+    internal static async Task<byte[]> RunBaselineAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
+        GingerBaselineRequest? request = null)
     {
-        var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true);
-        var packet = StrictUtf8.GetBytes(text);
-        token.ThrowIfCancellationRequested();
-        return packet;
+        if (request is not null) timeout = request.Claim(timeout);
+        try
+        {
+            if (request is not null)
+            {
+                token.ThrowIfCancellationRequested();
+                if (info.UseShellExecute || !info.CreateNoWindow || !info.RedirectStandardOutput || !info.RedirectStandardError)
+                    throw new InvalidDataException("Для чтения Ginger нужен изолированный процесс.");
+                info.RedirectStandardInput = true;
+                // Process constructs an auto-flushing StreamWriter even for BaseStream.
+                info.StandardInputEncoding = StrictUtf8;
+            }
+            var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true, request);
+            var packet = StrictUtf8.GetBytes(text);
+            token.ThrowIfCancellationRequested();
+            request?.Remaining();
+            return packet;
+        }
+        finally { request?.DiscardClaim(); }
     }
 
     private static async Task<string> RunCoreAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
-        string? failureDirectory, bool baseline)
+        string? failureDirectory, bool baseline, GingerBaselineRequest? request = null)
     {
         token.ThrowIfCancellationRequested();
         using var timeoutCancellation = new CancellationTokenSource(timeout);
@@ -105,7 +121,29 @@ internal static class GingerDiagnostics
         var stderr = ReadBoundedAsync(process.StandardError, deadline);
         try
         {
-            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(deadline.Token));
+            var exit = process.WaitForExitAsync(deadline.Token);
+            if (request is null)
+                await Task.WhenAll(stdout, stderr, exit);
+            else
+            {
+                // A child that never drains stdin can block the writer even when
+                // the stream token is cancelled. Leave the join on deadline so
+                // the outer finally can terminate our child and release the pipe.
+                var send = request.SendAsync(process.StandardInput, deadline.Token);
+                var transfer = Task.WhenAll(stdout, stderr, exit, send);
+                try { await transfer.WaitAsync(deadline.Token).ConfigureAwait(false); }
+                catch (Exception) when (token.IsCancellationRequested || timeoutCancellation.IsCancellationRequested)
+                {
+                    token.ThrowIfCancellationRequested();
+                    throw new OperationCanceledException(deadline.Token);
+                }
+                catch
+                {
+                    // This includes child decoding errors and output overflows.
+                    // Never propagate data-bearing stream exceptions.
+                    throw new InvalidDataException("Не удалось передать задание для чтения Ginger.");
+                }
+            }
             if (baseline)
             {
                 deadline.Token.ThrowIfCancellationRequested();

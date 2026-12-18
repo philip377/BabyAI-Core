@@ -5,6 +5,7 @@ $scripts=Join-Path $PSScriptRoot '../scripts/windows'
 $desktop=Join-Path $PSScriptRoot '../desktop/BabyAI.Desktop'
 $name='ginger-tab-ocr.ps1'
 $library='ginger-baseline-window.ps1'
+$inputLibrary='ginger-baseline-input.ps1'
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -80,7 +81,7 @@ if($native -match 'CopyFromScreen|PrintWindow|GetDC\(|GetWindowDC|SendInput|Crea
     throw 'Tab source must use only the verified child window at local origin'
 }
 [xml]$project=[IO.File]::ReadAllText((Join-Path $desktop 'BabyAI.Desktop.csproj'))
-foreach($helper in $name,$library,'ginger-tab-imaging.ps1'){
+foreach($helper in $name,$library,$inputLibrary,'ginger-tab-imaging.ps1'){
     $entries=@(foreach($node in $project.SelectNodes('/Project/ItemGroup/Content')){
         foreach($part in $node.GetAttribute('Include').Split(';')){
             if($part.Trim().Replace('/','\') -ieq ('..\..\scripts\windows\'+$helper)){$node}
@@ -90,6 +91,21 @@ foreach($helper in $name,$library,'ginger-tab-imaging.ps1'){
        $entries[0].CopyToOutputDirectory -cne 'PreserveNewest' -or
        $entries[0].CopyToPublishDirectory -cne 'PreserveNewest'){
         throw "Expected one Ginger build and publish binding: $helper"
+    }
+}
+# Stdin is still a library only. Keep the receiver separate from the window
+# factory, running jobs and all diagnostics until a verified caller exists.
+$receiver=[IO.File]::ReadAllText((Join-Path $scripts $inputLibrary))
+if($receiver -match 'Get-Process|Start-Process|DllImport|System\.Net|GingerMenuAccess|GingerTabOcr|New-GingerBaselineTabSession|Read-GingerBaselinePacket|OpenStandardInput|Write-Host|Out-File|Set-Content|FileStream|\$env:'){
+    throw 'Baseline frame decoder must be isolated'
+}
+$sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
+    @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
+foreach($file in $sources){
+    if($file.Name -eq $inputLibrary){continue}
+    $code=[IO.File]::ReadAllText($file.FullName)
+    if($code -match 'ginger-baseline-input\.ps1|\bGingerBaselineInput\b|new\s+GingerBaselineRequest\b'){
+        throw "Unexpected active baseline input in $($file.Name)"
     }
 }
 # Neither library may be connected to an existing live entry point.
