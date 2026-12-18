@@ -11,6 +11,7 @@ public static class GingerMenuAccess {
         private readonly Guid id;
         private readonly string root, supplier;
         private readonly long deadline;
+        private readonly bool tableMode;
         private bool verified, issued, consumed, disposed;
         public readonly string DocumentNumber;
 
@@ -23,7 +24,8 @@ public static class GingerMenuAccess {
                 throw new InvalidOperationException();
             switch (documentNumber) {
                 case "ok": case "noise": case "warning": case "failed":
-                case "dispose": case "unicode": case "stall": case "500": break;
+                case "dispose": case "unicode": case "stall": break;
+                case "500": case "changed": case "switched": tableMode = true; break;
                 default: throw new InvalidOperationException();
             }
             id = sessionId; root = sessionRoot; supplier = supplierName;
@@ -37,7 +39,7 @@ public static class GingerMenuAccess {
             long deadlineUtcTicks) {
             if (disposed || sessionId != id || sessionRoot != root || processId != 5 || startedUtcTicks != 123 ||
                 mainHandle != 42 || tableHandle != 43 || documentNumber != DocumentNumber ||
-                supplierName != supplier || rowCount != (DocumentNumber == "500" ? 500 : 1) || deadlineUtcTicks != deadline ||
+                supplierName != supplier || rowCount != (tableMode ? 500 : 1) || deadlineUtcTicks != deadline ||
                 deadline <= DateTime.UtcNow.Ticks) throw new InvalidOperationException();
         }
 
@@ -52,23 +54,39 @@ public static class GingerMenuAccess {
 
         private string packet;
 
+        private object[] ReadRows(bool second, out object source) {
+            var rows = new object[500];
+            int selected = second && DocumentNumber == "switched" ? 252 : 251;
+            source = null;
+            for (int position = 1; position <= rows.Length; position++) {
+                var row = new {
+                    TableHandle = 43, ObservedRowPosition = position, DocumentNumber = DocumentNumber,
+                    Supplier = supplier, Title = Label + "-" + position,
+                    PriceText = second && DocumentNumber == "changed" && position == 500 ? "2" : "1",
+                    LinkedProductText = "fixture",
+                    IdentityVerified = false, CanMatch = false
+                };
+                if (position == selected) source = row;
+                rows[position - 1] = new { Observation = row, Selected = position == selected };
+            }
+            return rows;
+        }
+
         public string Read(Func<object,string> encode) {
             if (!verified || issued || disposed) throw new InvalidOperationException();
             issued = true;
             if (DocumentNumber == "stall") System.Threading.Thread.Sleep(60000);
-            if (DocumentNumber != "500")
+            if (!tableMode)
                 return packet = "{\"ok\":\"" + (DocumentNumber == "unicode" ? "\uD800" : Label) + "\"}";
-            var rows = new object[500];
-            object source = null;
-            for (int position = 1; position <= rows.Length; position++) {
-                var row = new {
-                    TableHandle = 43, ObservedRowPosition = position, DocumentNumber = DocumentNumber,
-                    Supplier = supplier, Title = Label + "-" + position, PriceText = "1", LinkedProductText = "fixture",
-                    IdentityVerified = false, CanMatch = false
-                };
-                if (position == 251) source = row;
-                rows[position - 1] = new { Observation = row, Selected = position == 251 };
-            }
+            object firstSource, source;
+            var first = ReadRows(false, out firstSource);
+            var rows = ReadRows(true, out source);
+            if (first.Length != rows.Length) throw new InvalidOperationException();
+            // Anonymous types compare all properties by value, including the
+            // nested observation and selection flag. Publish only the second read.
+            for (int i = 0; i < rows.Length; i++)
+                if (!Object.Equals(first[i], rows[i])) throw new InvalidOperationException();
+            if (source == null || !Object.Equals(firstSource, source)) throw new InvalidOperationException();
             return packet = encode(new {
                 sessionId = id.ToString("N"), processId = 5, started = 123, mainHandle = 42,
                 snapshot = new { Rows = rows, Source = source, CanMatch = false, CanWrite = false }

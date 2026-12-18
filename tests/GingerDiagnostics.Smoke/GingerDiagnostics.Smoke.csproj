@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineCapture.cs" Link="GingerBaselineCapture.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineHost.cs" Link="GingerBaselineHost.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineStore.cs" Link="GingerBaselineStore.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineRequest.cs" Link="GingerBaselineRequest.cs" />

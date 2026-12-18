@@ -9,6 +9,7 @@ $inputLibrary='ginger-baseline-input.ps1'
 $readerLibrary='ginger-baseline-reader.ps1'
 $hostScript='ginger-baseline-host.ps1'
 $launcher='GingerBaselineHost.cs'
+$capture='GingerBaselineCapture.cs'
 $bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
 $path=Join-Path $scripts $name
 $tokens=$null
@@ -228,12 +229,28 @@ if($fileReads.Count -ne 1 -or ($fileReads[0].Extent.Text -replace '\s+','') -ine
    @($hostMethods | Where-Object { $_.Member.Extent.Text -eq 'OpenStandardInput' }).Count -ne 1){
     throw 'The host must read only the packaged navigation source and a single stdin stream'
 }
-# The launcher may verify package names and start the host, but no live
-# command, agent or desktop route may use the launcher or run this child.
+# The single-use capture may call the fixed host. No live command, agent or
+# desktop route may instantiate the capture, use the launcher or run the child.
+$captureSource=[IO.File]::ReadAllText((Join-Path $desktop $capture))
+foreach($required in @('GingerBaselineHost\.RunAsync\(', 'new\s+GingerBaselineRequest\(',
+        'new\s+GingerBaselineStore\(', '\.PublishAsync\(', '\.ReadVerified\(')){
+    if([regex]::Matches($captureSource,$required).Count -ne 1){
+        throw "Unexpected number of capture operations: $required"
+    }
+}
+if($captureSource -match '\.GetAwaiter\(|\.Result\b|\.Wait\(|\.ps1\b|ProcessStartInfo|DllImport|GingerDiagnostics\.|GingerBaselineHost\.(?!RunAsync\()'){
+    throw 'The async capture must use only the fixed host without synchronous waits or native calls'
+}
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
+    if($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b|\bGingerBaselineObservation\b'){
+        throw "Unexpected live capture in $($file.Name)"
+    }
+    if($file.Name -eq $capture){
+        $code=$code.Replace('GingerBaselineHost.RunAsync(','').Replace('new GingerBaselineRequest(','')
+    }
     if($file.Name -eq $launcher){
         foreach($helper in $bundle){$code=$code.Replace($helper,'')}
     }elseif($code -match 'ginger-baseline-host\.ps1|\bGingerBaselineHost\b'){

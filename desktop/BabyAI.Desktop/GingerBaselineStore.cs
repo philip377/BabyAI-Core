@@ -65,6 +65,14 @@ internal sealed class GingerBaselineStore
                 throw Invalid();
     }
 
+    // The parent can still see a stop while the child is blocked inside a native call.
+    // This guard only checks local files. It never polls the UI for a second snapshot.
+    internal void CheckReadingAllowed()
+    {
+        CheckDirectory(directory);
+        RequireMissing(Path.Combine(root, "STOP"));
+    }
+
     private void CheckSession(bool hasDirectory)
     {
         CheckDirectory(hasDirectory ? directory : root);
@@ -107,27 +115,34 @@ internal sealed class GingerBaselineStore
         return snapshot;
     }
 
-    internal void Publish(Func<Guid, byte[]> readSnapshot)
+    internal async Task PublishAsync(Func<Guid, Task<byte[]>> readSnapshot, Action checkBudget)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0) throw Invalid();
         // Do not expose a receipt until all writer handles have closed successfully.
-        var receipt = PublishOnce(readSnapshot);
+        var receipt = await PublishOnceAsync(readSnapshot, checkBudget).ConfigureAwait(false);
+        checkBudget();
         lock (readLock) published = receipt;
     }
 
-    private Receipt PublishOnce(Func<Guid, byte[]> readSnapshot)
+    private async Task<Receipt> PublishOnceAsync(Func<Guid, Task<byte[]>> readSnapshot, Action checkBudget)
     {
+        checkBudget();
         CheckSession(false);
         if (Directory.EnumerateFileSystemEntries(root).Any()) throw Invalid();
         var pending = Path.Combine(root, "bounds.pending");
         var target = Path.Combine(root, Bounds);
+        checkBudget();
         // Reserve before asking for any data. On failure keep the attempt, never retry it.
         using var reservation = new FileStream(pending, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         RequireMissing(target);
         RequireMissing(directory);
         Directory.CreateDirectory(directory);
         CheckSession(true);
-        var snapshot = Validate(readSnapshot(session));
+        // The reservation remains exclusive across the entire child lifetime.
+        // Do not detach a cancelled child or make an interrupted attempt reusable.
+        var packet = await readSnapshot(session).ConfigureAwait(false);
+        checkBudget();
+        var snapshot = Validate(packet);
         CheckSession(true);
         var before = Encode(new { process_id = owner.ProcessId, rows = snapshot.Rows }, TableLimit);
         var baseline = Encode(new { process_id = owner.ProcessId, directory, source = snapshot.Source,
@@ -144,8 +159,11 @@ internal sealed class GingerBaselineStore
         var receipt = new Receipt(SHA256.HashData(bounds), beforeHash, baselineHash);
 
         // Hold both data files against writes and deletion through publication on Windows.
+        checkBudget();
         using var table = CreateData("before.json", before);
+        checkBudget();
         using var source = CreateData("baseline.json", baseline);
+        checkBudget();
         Write(reservation, bounds);
         Verify(table, TableLimit, receipt.BeforeHash);
         Verify(source, SmallLimit, receipt.BaselineHash);
@@ -153,6 +171,7 @@ internal sealed class GingerBaselineStore
         CheckSession(true);
         reservation.Dispose();
         RequireMissing(Path.Combine(root, "STOP"));
+        checkBudget();
         File.Move(pending, target, overwrite: false);
         // A stop racing the rename leaves evidence on disk but no trusted receipt.
         using var marker = OpenData(target);

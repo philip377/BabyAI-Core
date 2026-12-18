@@ -5,6 +5,11 @@ using BabyAI.Desktop;
 
 internal static class BaselineStoreTests
 {
+    // Keep the existing synchronous fault-injection cases on the same publication
+    // path. Only these test callbacks return already-completed tasks.
+    private static void Publish(this GingerBaselineStore store, Func<Guid, byte[]> read) =>
+        store.PublishAsync(id => Task.FromResult(read(id)), static () => { }).GetAwaiter().GetResult();
+
     private sealed class Attempt : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("unix-baseline-test-");
@@ -70,22 +75,6 @@ internal static class BaselineStoreTests
     {
         foreach (var system in new[] { "System32", "SysWOW64" })
         {
-            using (var host = new Attempt())
-            {
-                var expected = new GingerBaselineOwner(5, 123, 42, 43, "500", "Тест 🌸", 500);
-                var sink = new GingerBaselineStore(host.Root, expected, () => expected);
-                sink.Publish(id => GingerBaselineHost.RunAsync(
-                    new GingerBaselineRequest(id, host.Root, expected, DateTime.UtcNow.AddSeconds(60).Ticks),
-                    system == "SysWOW64", TimeSpan.FromSeconds(60), default).GetAwaiter().GetResult());
-                var (before, baseline) = sink.ReadVerified();
-                var actual = before.GetProperty("rows");
-                if (actual.GetArrayLength() != 500 ||
-                    !JsonElement.DeepEquals(actual[250].GetProperty("Observation"), baseline.GetProperty("source")) ||
-                    actual.EnumerateArray().Where((row, i) =>
-                        row.GetProperty("Observation").GetProperty("Title").GetString() != $"Тест 🌸-{i + 1}").Any())
-                    throw new Exception("Isolated host changed the snapshot");
-                Console.WriteLine($"PASS: {system} verified host to store, 500 fixture rows and selected row 251");
-            }
             using var a = new Attempt();
             var owner = new GingerBaselineOwner(5, DateTime.FromFileTimeUtc(123).Ticks, 1, 2, "1", "S", 500);
             var store = new GingerBaselineStore(a.Root, owner, () => owner);

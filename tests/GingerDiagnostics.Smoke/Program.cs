@@ -131,6 +131,7 @@ CandidateReaderTests.Run();
 if (OperatingSystem.IsWindows())
 {
     await BaselineHostTests.Run();
+    await BaselineCaptureTests.Run();
     await BaselineInputTests.Run();
 }
 BaselineStoreTests.Run();
