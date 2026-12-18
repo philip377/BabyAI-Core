@@ -1,15 +1,38 @@
-# Windows PowerShell 5.1. Only the fixed observation provider is compiled here.
-# The parent locks the six files against replacement and checks the embedded bytes.
-try {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference='Stop'
-    $WarningPreference='Stop'
-    $ProgressPreference='SilentlyContinue'
-    if ($args.Count -ne 0 -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
-        ![Console]::IsInputRedirected -or ![Console]::IsOutputRedirected -or ![Console]::IsErrorRedirected) {
-        throw 'Invalid invocation'
+global using System;
+global using System.Text;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
+// One short-lived process per tab probe. The enclosing application owns the
+// lease, checks the entire package and keeps it locked until the worker exits.
+internal static class GingerTabsWorker
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length != 0 || !Console.IsInputRedirected || !Console.IsOutputRedirected ||
+                !Console.IsErrorRedirected) throw new InvalidDataException();
+            GingerTabsReply.Run();
+            return 0;
+        }
+        catch
+        {
+            try
+            {
+                byte[] message = Encoding.ASCII.GetBytes("Ginger tab read failed");
+                using (var error = Console.OpenStandardError()) error.Write(message, 0, message.Length);
+            }
+            catch { }
+            return 1;
+        }
     }
-    $wire=@'
+}
+
 // The response stays in the private channel buffer until both independent
 // triples, all labels and the last process sample have been verified.
 public sealed class GingerTabsReply
@@ -24,13 +47,13 @@ public sealed class GingerTabsReply
     private bool recognized, complete;
     private long serial;
 
-    private GingerTabsReply(GingerObservationQuery q, BinaryWriter writer, object[] readers)
+    private GingerTabsReply(GingerObservationQuery q, BinaryWriter writer)
     {
         query = q;
         output = writer;
-        Require(readers != null && readers.Length == 2);
-        convert = (Func<System.Drawing.Bitmap,byte[]>)readers[0];
-        identify = (Func<byte[],int,int,bool,object[]>)readers[1];
+        var images = new GingerTabImageSource(GingerTabOcr.ReadPng, 4096, q.DeadlineUtcTicks, 15000);
+        convert = images.ReadBoundPixels;
+        identify = images.ReadLabel;
     }
 
     private static void Require(bool ok) { if (!ok) throw new InvalidDataException(); }
@@ -134,41 +157,14 @@ public sealed class GingerTabsReply
         complete = true;
     }
 
-    public static void Run(Func<long, object[]> factory)
+    public static void Run()
     {
         GingerObservationQuery.Run("UNIXGT01", "UNIXGT02", 30, 4000000,
             delegate(GingerObservationQuery q, BinaryWriter writer) {
-                var reply = new GingerTabsReply(q, writer, factory(q.DeadlineUtcTicks));
+                var reply = new GingerTabsReply(q, writer);
                 q.Check();
                 using (var source = new GingerTabsSource(q)) source.Read(reply);
                 Require(reply.complete);
             });
     }
-}
-'@
-    $utf8=[Text.UTF8Encoding]::new($false,$true)
-    $channel=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-evidence-channel.cs'),$utf8)
-    $platform=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-evidence-windows.cs'),$utf8)
-    $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-tabs-source.cs'),$utf8)
-    . (Join-Path $PSScriptRoot 'ginger-tab-imaging.ps1')
-    . (Join-Path $PSScriptRoot 'ginger-tab-ocr.ps1')
-    Add-Type -AssemblyName Accessibility
-    $framework=[Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-    Add-Type -ReferencedAssemblies @((Join-Path $framework 'System.dll'),(Join-Path $framework 'System.Core.dll'),
-        [Drawing.Bitmap].Assembly.Location,[Accessibility.IAccessible].Assembly.Location) -TypeDefinition (@($channel,$wire,$platform,$source) -join [Environment]::NewLine)
-    $factory=[Func[long,object[]]]{
-        param([long]$deadline)
-        $images=[GingerTabImageSource]::new([GingerTabOcr]::ReadPng,4096,$deadline,15000)
-        return ,([object[]]@($images.ReadBoundPixels,$images.ReadLabel))
-    }
-    [GingerTabsReply]::Run($factory)
-    exit 0
-} catch {
-    try {
-        $message=[Text.Encoding]::ASCII.GetBytes('Ginger tab read failed')
-        $failure=[Console]::OpenStandardError()
-        $failure.Write($message,0,$message.Length)
-        $failure.Flush()
-    } catch {}
-    exit 1
 }

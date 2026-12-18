@@ -25,7 +25,7 @@ $gridPacket='GingerGridPacket.cs'
 $observation='GingerObservationRequest.cs'
 $gridHost='ginger-grid-host.cs'
 $gridSource='ginger-grid-source.cs'
-$tabsHost='ginger-tabs-host.ps1'
+$tabsHost='ginger-tabs-host.cs'
 $tabsNative='ginger-tabs-source.cs'
 $tabsReader='GingerBaselineTabSource.cs'
 $tabsPacket='GingerTabsPacket.cs'
@@ -53,6 +53,33 @@ foreach($forbidden in @(
     'FileStream|StreamWriter|File\]?\s*(?:::|\.)\s*(?:Write|Append|Open|Create)|StorageFile|\.Save\s*\(',
     '\$env:|\$PSScriptRoot|[a-z]:[\\/]|ginger-(?:windows-ocr|new-matching-tab|navigation|baseline-window)\.ps1')){
     if($source -match $forbidden){throw "Unexpected OCR dependency or output: $forbidden"}
+}
+# The compiled witness must use the same inert C# literals as the other
+# readers. Inspect their syntax without evaluating any PowerShell.
+function Get-TabLiteral([string]$file){
+    $tokens=$null
+    $errors=$null
+    $tree=[Management.Automation.Language.Parser]::ParseFile($file,[ref]$tokens,[ref]$errors)
+    $blocks=@($tree.FindAll({param($n)
+        $n -is [Management.Automation.Language.StringConstantExpressionAst] -and
+        $n.StringConstantType -eq 'SingleQuotedHereString'
+    },$true))
+    if($errors.Count -or $blocks.Count -ne 1 -or
+       $blocks[0].Value -match 'DllImport|LibraryImport|GetWindowDC|CopyFromScreen|BitBlt|FileStream|\bFile\.|System\.Net|Console\.|Process\.Start'){
+        throw 'Expected one in-memory C# tab adapter'
+    }
+    return ($blocks[0].Value -replace '\s+','')
+}
+$imaging=Get-TabLiteral (Join-Path $scripts 'ginger-tab-imaging.ps1')
+$realOcr=Get-TabLiteral $path
+$fakeOcr=Get-TabLiteral (Join-Path $PSScriptRoot 'GingerDiagnostics.Smoke/fixtures/ginger-tab-ocr.ps1')
+if(!$imaging.Contains('ReadBoundPixels=ConvertBound;ReadLabel=Recognize;') -or
+   !$imaging.Contains('if(++labels>3)') -or !$imaging.Contains('cancellation.CancelAfter(Remaining(true))') -or
+   !$imaging.Contains('using(varstream=newSystem.IO.MemoryStream()){label.Save(stream,ImageFormat.Png);') -or
+   [regex]::Matches($imaging,'\.Save\(').Count -ne 1 -or
+   !$realOcr.Contains('OcrEngine.TryCreateFromUserProfileLanguages()') -or
+   !$fakeOcr.Contains('ReadPng=Decode;') -or $fakeOcr -match 'Windows\.|OcrEngine|WinRT|Accessibility'){
+    throw 'Tab preparation, recognition budget or OCR isolation changed'
 }
 # The full reader can reach the adapter only through its inert factory.
 $lib=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $library),[ref]$tokens,[ref]$errors)
@@ -127,28 +154,47 @@ foreach($testBuild in $false,$true){
     $prefix=if($testBuild){'fixtures/'}else{'../../scripts/windows/'}
     $bindings=@(foreach($node in $build.SelectNodes('/Project/ItemGroup/_BaselinePackage')){
         foreach($item in $node.GetAttribute('Include').Replace('\','/').Split(';')){
-            if($item -match '(?:^|/)ginger-(?:document-source|grid-source|evidence-windows)\.cs$'){$item}
+            if($item -match '(?:^|/)ginger-(?:(?:document-source|grid-source|tabs-source|evidence-windows)\.cs|tab-ocr\.ps1)$'){$item}
         }
     })
-    if((Compare-Object @("$prefix$documentSource","$prefix$gridSource","$prefix$evidenceWindows") $bindings -CaseSensitive)){
+    if((Compare-Object @("$prefix$documentSource","$prefix$gridSource","$prefix$tabsNative",
+            "$prefix$evidenceWindows","$prefix$name") $bindings -CaseSensitive)){
         throw 'Observation packages must use only the providers for their own build'
     }
 }
 [xml]$props=[IO.File]::ReadAllText((Join-Path $desktop 'GingerBaselineHost.props'))
 $readerBuild=$props.SelectSingleNode('/Project/Target[@Name="BuildGingerObservationReaders"]')
 $image='$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe'
-$readerSources='@(_ReaderCommon);$(_ReaderRoot)ginger-%(_ReaderTarget.Stem)-host.cs;$(_ReaderProvider)ginger-%(_ReaderTarget.Stem)-source.cs'
+$readerSources='@(_ReaderCommon);$(_ReaderRoot)ginger-%(_ReaderTarget.Stem)-host.cs;$(_ReaderProvider)ginger-%(_ReaderTarget.Stem)-source.cs;%(_ReaderTarget.TabCode)'
 if(!$readerBuild -or $readerBuild.SelectNodes('Csc').Count -ne 1 -or
-   $readerBuild.Csc.Sources -cne $readerSources -or $readerBuild.Csc.References -cne '@(_ReaderReference)' -or
+   $readerBuild.Csc.Sources -cne $readerSources -or $readerBuild.Csc.References -cne '@(_ReaderReference);%(_ReaderTarget.TabReferences)' -or
    $readerBuild.Csc.MainEntryPoint -cne 'Ginger%(_ReaderTarget.Kind)Worker' -or $readerBuild.Csc.TargetType -cne 'exe' -or
    $readerBuild.Csc.Platform -cne '%(_ReaderTarget.Identity)' -or
    $readerBuild.Csc.NoConfig -ne 'true' -or $readerBuild.Csc.NoStandardLib -ne 'true' -or
    $readerBuild.Csc.Deterministic -ne 'true' -or $readerBuild.Csc.OutputAssembly -cne $image){
     throw 'Each precompiled reader must have a fixed source, entry point and output'
 }
+# The build may extract two literals, never import an adapter or run OCR.
+$extractor=$props.SelectSingleNode('/Project/UsingTask[@TaskName="ExtractGingerTabCode"]')
+$extract=@($readerBuild.SelectNodes('ExtractGingerTabCode'))
+if(!$extractor -or $extractor.TaskFactory -cne 'RoslynCodeTaskFactory' -or
+   $extractor.AssemblyFile -cne '$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll' -or
+   $extract.Count -ne 2 -or $readerBuild.SelectNodes('Exec').Count -ne 0 -or
+   $extract[0].Script -cne '$(_ReaderRoot)ginger-tab-imaging.ps1' -or $extract[0].Destination -cne '$(_ReaderOut)Imaging.cs' -or
+   $extract[1].Script -cne '$(_ReaderProvider)ginger-tab-ocr.ps1' -or $extract[1].Destination -cne '$(_ReaderOut)Ocr.cs'){
+    throw 'Only the fixed tab processor and project-specific recognizer may supply compiled tab code'
+}
+$extractCode=$extractor.SelectSingleNode('Task/Code').InnerText -replace '\s+',''
+if(!$extractCode.Contains('File.ReadAllText(Script,utf8)') -or
+   !$extractCode.Contains('text.LastIndexOf("@''\n",StringComparison.Ordinal)!=start') -or
+   !$extractCode.Contains('text.LastIndexOf("\n''@",StringComparison.Ordinal)!=end') -or
+   !$extractCode.Contains('File.WriteAllText(Destination,text.Substring(start+3,end-start-3),utf8);') -or
+   $extractCode -match 'PowerShell|Process\.|Assembly\.|ScriptBlock|WebClient|HttpClient|Invoke\('){
+    throw 'Tab source extraction must copy exactly one literal block without execution'
+}
 # Pin every CPU to its own provider and entry point. Production and test
 # projects share the channel but must never compile the same platform.
-$inputs=@(foreach($node in $props.SelectNodes('//_ReaderProvider|//_ReaderTarget|//_ReaderReference|//_ReaderCommon')){
+$inputs=@(foreach($node in $props.SelectNodes('//_ReaderProvider|//_ReaderTarget|//_ReaderReference|//_ReaderCommon|//_TabCode|//_TabReference')){
     $condition=$node.GetAttribute('Condition').Replace("'","") -replace '\s+',''
     if($node.LocalName -eq '_ReaderProvider'){
         '_ReaderProvider|'+$condition+'|'+$node.InnerText.Replace('\','/')
@@ -156,7 +202,16 @@ $inputs=@(foreach($node in $props.SelectNodes('//_ReaderProvider|//_ReaderTarget
     }
     foreach($item in $node.GetAttribute('Include').Replace('\','/').Split(';')){
         $binding=$node.LocalName+'|'+$condition+'|'+$item
-        if($node.LocalName -eq '_ReaderTarget'){$binding+='|'+$node.Kind+'|'+$node.Stem}
+        if($node.LocalName -eq '_ReaderTarget'){
+            $binding+='|'+$node.Kind+'|'+$node.Stem
+            if($node.Kind -eq 'Tabs'){
+                if($node.TabCode -cne '@(_TabCode)' -or $node.TabReferences -cne '@(_TabReference)'){
+                    throw 'Missing fixed tab encoding and OCR inputs'
+                }
+            }elseif($node.HasAttribute('TabCode') -or $node.HasAttribute('TabReferences')){
+                throw 'Document and grid readers must not compile OCR code'
+            }
+        }
         $binding
     }
 })
@@ -165,11 +220,20 @@ $expected=@(
     '_ReaderProvider|$(MSBuildProjectName)==GingerDiagnostics.Smoke|fixtures/',
     '_ReaderTarget||x86|Document|document','_ReaderTarget||x64|Document|document',
     '_ReaderTarget||x86|Grid|grid','_ReaderTarget||x64|Grid|grid',
+    '_ReaderTarget||x86|Tabs|tabs','_ReaderTarget||x64|Tabs|tabs',
+    '_TabCode||$(_ReaderOut)Imaging.cs','_TabCode||$(_ReaderOut)Ocr.cs',
+    '_TabReference||$(_ReaderFramework)System.Drawing.dll',
     '_ReaderCommon||$(_ReaderRoot)ginger-evidence-channel.cs','_ReaderCommon||$(_ReaderProvider)ginger-evidence-windows.cs',
     '_ReaderReference||$(_ReaderFramework)mscorlib.dll','_ReaderReference||$(_ReaderFramework)System.dll',
     '_ReaderReference||$(_ReaderFramework)System.Core.dll',
     '_ReaderReference|$(MSBuildProjectName)==BabyAI.Desktop|$(_ReaderFramework)Accessibility.dll'
 )
+foreach($assembly in 'Collections','IO','Runtime','Threading','Threading.Tasks','Runtime.WindowsRuntime','Runtime.InteropServices.WindowsRuntime'){
+    $expected+='_TabReference|$(MSBuildProjectName)==BabyAI.Desktop|$(_ReaderFramework)System.'+$assembly+'.dll'
+}
+foreach($contract in 'Foundation','Storage','Graphics','Media','Globalization'){
+    $expected+='_TabReference|$(MSBuildProjectName)==BabyAI.Desktop|$(_WinMetadata)Windows.'+$contract+'.winmd'
+}
 if(Compare-Object $expected $inputs -CaseSensitive){throw 'Unexpected reader source, CPU or dependency'}
 $resource=$readerBuild.SelectSingleNode('ItemGroup/EmbeddedResource[@Include="@(_ReaderArtifact)"]')
 $content=$readerBuild.SelectSingleNode('ItemGroup/Content[@Include="@(_ReaderArtifact)"]')
@@ -370,78 +434,42 @@ $channelCode=[IO.File]::ReadAllText((Join-Path $scripts $channel))
 $nativePlatform=[IO.File]::ReadAllText((Join-Path $scripts $evidenceWindows))
 $parentChannel=[IO.File]::ReadAllText((Join-Path $desktop $observation))
 if([regex]::Matches($channelCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
-   ($channelCode+$nativePlatform) -match 'get_acc|AccessibleChildren|GingerGridSource|GingerDocumentSource'){
+   ($channelCode+$nativePlatform) -match 'get_acc|AccessibleChildren|GingerGridSource|GingerDocumentSource|GingerTabsSource|GingerTabOcr'){
     throw 'The shared code may not read control contents or activate a provider'
 }
-# Only the tab witness still compiles its provider inside PowerShell.
-function Read-GingerScriptWorker([string]$part,[string]$provider){
-    $tokens=$null
-    $errors=$null
-    $worker="ginger-$part-host.ps1"
-    $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $worker),[ref]$tokens,[ref]$errors)
-    if($errors.Count -or !$tree -or $tree.ParamBlock -or $tree.DynamicParamBlock -or $tree.UsingStatements.Count){
-        throw 'Expected a standalone observation host without parameters'
-    }
-    $workerCode=$tree.Extent.Text
-    $calls=@($tree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
-    $fixedImports=@(foreach($call in $calls){
-        if($call.InvocationOperator -eq 'Dot'){
-            if($part -ne 'tabs' -or $call.CommandElements.Count -ne 1){throw 'Unexpected worker import'}
-            $call.CommandElements[0].Extent.Text -replace '\s+',''
-        }elseif($call.InvocationOperator -ne 'Unknown' -or $call.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')){
-            throw 'Unexpected command in observation worker'
-        }
-    })
-    if($part -eq 'tabs' -and ($fixedImports.Count -ne 2 -or
-        $fixedImports[0] -cne '(Join-Path$PSScriptRoot''ginger-tab-imaging.ps1'')' -or
-        $fixedImports[1] -cne '(Join-Path$PSScriptRoot''ginger-tab-ocr.ps1'')')){
-        throw 'Only the two fixed imaging libraries can supply tab pixels and OCR'
-    }
-    if(
-       $workerCode -notmatch '\$args\.Count -ne 0' -or
-       [regex]::Matches($workerCode,'ReadAllText\(').Count -ne 3 -or
-       [regex]::Matches($workerCode,'-TypeDefinition \(@\(\$channel,\$wire,\$platform,\$source\) -join \[Environment\]::NewLine\)').Count -ne 1){
-        throw 'Unexpected observation worker compilation'
-    }
-    foreach($fixed in $channel,$evidenceWindows,$provider){
-        $read='ReadAllText((Join-Path $PSScriptRoot '''+$fixed+'''),$utf8)'
-        if(!$workerCode.Contains($read)){throw "Missing fixed source: $fixed"}
-    }
-    return $workerCode
+$parts=@{
+    document=@{ Kind='Document'; Wire='"UNIXGD01","UNIXGD02",15,12288' }
+    grid=@{ Kind='Grid'; Wire='"UNIXGG01","UNIXGG02",60,699148' }
+    tabs=@{ Kind='Tabs'; Wire='"UNIXGT01","UNIXGT02",30,4000000' }
 }
 foreach($part in 'document','grid','tabs'){
     $provider="ginger-$part-source.cs"
-    $workerCode=if($part -eq 'tabs'){
-        Read-GingerScriptWorker $part $provider
-    }else{
-        [IO.File]::ReadAllText((Join-Path $scripts "ginger-$part-host.cs"))
-    }
+    $workerCode=[IO.File]::ReadAllText((Join-Path $scripts "ginger-$part-host.cs"))
     $native=[IO.File]::ReadAllText((Join-Path $scripts $provider))
     $readerFile=if($part -eq 'grid'){$grid}elseif($part -eq 'tabs'){$tabsReader}else{$document}
     $parent=[IO.File]::ReadAllText((Join-Path $desktop $readerFile))
     if(($channelCode+$nativePlatform+$parentChannel+$workerCode+$native+$parent) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
         throw 'An observation worker must remain separate from navigation, row data and writes'
     }
-    if($part -ne 'tabs'){
-        $kind=if($part -eq 'grid'){'Grid'}else{'Document'}
-        $wire=if($part -eq 'grid'){'"UNIXGG01","UNIXGG02",60,699148'}else{'"UNIXGD01","UNIXGD02",15,12288'}
-        $entryCode=($workerCode -replace '(?m)//.*$', '') -replace '\s+',''
-        $entryGuard='if(args.Length!=0||!Console.IsInputRedirected||!Console.IsOutputRedirected||!Console.IsErrorRedirected)'+
-            'thrownewInvalidDataException();Ginger'+$kind+'Reply.Run();return0;'
-        if((Test-Path -LiteralPath (Join-Path $scripts "ginger-$part-host.ps1")) -or
-           !$entryCode.Contains('[assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]') -or
-           !$entryCode.Contains('staticclassGinger'+$kind+'Worker{') -or
-           $entryCode -notmatch '\[STAThread\]publicstaticintMain\(string\[\]args\)' -or
-           [regex]::Matches($entryCode,'Main\(').Count -ne 1 -or
-           !$entryCode.Contains($entryGuard) -or
-           [regex]::Matches($entryCode,'Console\.OpenStandardError\(').Count -ne 1 -or
-           [regex]::Matches($entryCode,'Ginger\w+Reply\.Run\(\);').Count -ne 1 -or
-           [regex]::Matches($entryCode,'GingerObservationQuery\.Run\(').Count -ne 1 -or
-           !$entryCode.Contains('GingerObservationQuery.Run('+$wire+',') -or
-           $workerCode -match 'DllImport\(|LibraryImport\(' -or
-           ($native+$workerCode) -match 'OpenStandardInput|OpenStandardOutput|Console\.(?:In|Out|Write|Read)|(?:Assembly|NativeLibrary)\.Load|LibraryImport\(|ProcessStartInfo|File\.Read|\.ps1\b|GingerTabsSource'){
-            throw "Unexpected compiled $part witness entry point or wire protocol"
-        }
+    $kind=$parts[$part].Kind
+    $wire=$parts[$part].Wire
+    $entryCode=($workerCode -replace '(?m)//.*$', '') -replace '\s+',''
+    $entryGuard='if(args.Length!=0||!Console.IsInputRedirected||!Console.IsOutputRedirected||!Console.IsErrorRedirected)'+
+        'thrownewInvalidDataException();Ginger'+$kind+'Reply.Run();return0;'
+    if((Test-Path -LiteralPath (Join-Path $scripts "ginger-$part-host.ps1")) -or
+       !$entryCode.Contains('[assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]') -or
+       !$entryCode.Contains('staticclassGinger'+$kind+'Worker{') -or
+       $entryCode -notmatch '\[STAThread\]publicstaticintMain\(string\[\]args\)' -or
+       [regex]::Matches($entryCode,'Main\(').Count -ne 1 -or
+       !$entryCode.Contains($entryGuard) -or
+       [regex]::Matches($entryCode,'Console\.OpenStandardError\(').Count -ne 1 -or
+       [regex]::Matches($entryCode,'Ginger\w+Reply\.Run\(\);').Count -ne 1 -or
+       [regex]::Matches($entryCode,'GingerObservationQuery\.Run\(').Count -ne 1 -or
+       !$entryCode.Contains('GingerObservationQuery.Run('+$wire+',') -or
+       $workerCode -match 'DllImport\(|LibraryImport\(' -or
+       ($native+$workerCode) -match 'OpenStandardInput|OpenStandardOutput|Console\.(?:In|Out|Write|Read)|(?:Assembly|NativeLibrary)\.Load|LibraryImport\(|ProcessStartInfo|File\.Read|\.ps1\b' -or
+       ($part -ne 'tabs' -and ($native+$workerCode) -match 'GingerTabsSource|GingerTabOcr|GingerTabImageSource')){
+        throw "Unexpected compiled $part witness entry point or wire protocol"
     }
     if($part -eq 'document'){
         if($native -match 'DllImport\(' -or
@@ -460,8 +488,13 @@ foreach($part in 'document','grid','tabs'){
            [regex]::Matches($native,'\bBitBlt\(').Count -ne 2 -or [regex]::Matches($native,'\bGetDCEx\(').Count -ne 2 -or
            $native -notmatch 'GetDCEx\(t.Handle, IntPtr.Zero, 0x1B\)' -or
            $native -notmatch '(?s)VerifySource\(t, dc\);\s*if \(!BitBlt\(dest, 0, 0, t.Width, t.Height, dc, 0, 0, 0x00CC0020\)\) throw Invalid\(\);\s*VerifySource\(t, dc\);' -or
-           $workerCode -notmatch 'GingerTabImageSource\]::new\(\[GingerTabOcr\]::ReadPng,4096,\$deadline,15000\)' -or
-           $workerCode -notmatch 'GingerObservationQuery.Run\("UNIXGT01", "UNIXGT02", 30, 4000000,'){
+           [regex]::Matches($entryCode,'newGingerTabsSource\(q\)').Count -ne 1 -or
+           [regex]::Matches($entryCode,'source\.Read\(reply\);').Count -ne 1 -or
+           [regex]::Matches($entryCode,'newGingerTabImageSource\(GingerTabOcr\.ReadPng,4096,q\.DeadlineUtcTicks,15000\)').Count -ne 1 -or
+           !$entryCode.Contains('convert=images.ReadBoundPixels;identify=images.ReadLabel;') -or
+           !$entryCode.Contains('sets==2&&frames==6&&sample.Index==2') -or
+           !$entryCode.Contains('first[index][i]==rgb[i]') -or
+           !$entryCode.Contains('Math.Min(15L*TimeSpan.TicksPerSecond,query.DeadlineUtcTicks-DateTime.UtcNow.Ticks)')){
             throw 'The separate tab witness must be restricted to the three verified window surfaces'
         }
     }else{
@@ -506,7 +539,8 @@ foreach($file in $sources){
        ($file.Name -ne $tabsReader -and $code -match '\bGingerTabsRequest\b') -or
        ($file.Name -notin @($tabsReader,$tabsPacket) -and $code -match '\bGingerTabsPacket\b') -or
        ($file.Name -notin @($tabsHost,$tabsNative) -and $code -match '\b(?:GingerTabsSource|GingerTabsReply)\b') -or
-       ($file.Name -notin @($launcher,$tabsHost) -and $code -match 'ginger-tabs-(?:host\.ps1|source\.cs)') -or
+       ($file.Name -ne $tabsHost -and $code -match '\bGingerTabsWorker\b') -or
+       ($file.Name -ne $launcher -and $code -match 'ginger-tabs-(?:host|source)\.cs|GingerTabs\.x(?:86|64)\.exe') -or
        ($file.Name -notin @($gridHost,$gridSource) -and $code -match '\b(?:GingerGridSource|GingerGridReply)\b') -or
        ($file.Name -ne $gridHost -and $code -match '\bGingerGridWorker\b') -or
        ($file.Name -ne $launcher -and $code -match 'ginger-grid-(?:host|source)\.cs|GingerGrid\.x(?:86|64)\.exe') -or
@@ -516,7 +550,7 @@ foreach($file in $sources){
        ($file.Name -notin @($documentHost,$documentSource) -and $code -match '\b(?:GingerDocumentQuery|GingerDocumentSource|GingerDocumentReply)\b') -or
        ($file.Name -ne $documentHost -and $code -match '\bGingerDocumentWorker\b') -or
        ($file.Name -ne $launcher -and $code -match 'ginger-document-(?:host|source)\.cs|GingerDocument\.x(?:86|64)\.exe') -or
-       $code -match 'ginger-(?:document|grid)-host\.ps1' -or
+       $code -match 'ginger-(?:document|grid|tabs)-host\.ps1' -or
        ($file.Name -notin @($view,$tabs,$tabsReader,$tabsPacket,$composed) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
        ($file.Name -notin @($observer,$lease) -and $code -match '\b(?:IGingerBaselineProofs|GingerReadLifetime)\b') -or

@@ -15,6 +15,9 @@ internal sealed class BaselineReaderPackageTests
         GingerBaselineHost.OpenDocumentPackage, GingerBaselineHost.DocumentStartInfo);
     internal static readonly BaselineReaderPackageTests Grid = new("Grid",
         GingerBaselineHost.OpenGridPackage, GingerBaselineHost.GridStartInfo);
+    internal static readonly BaselineReaderPackageTests Tabs = new("Tabs",
+        GingerBaselineHost.OpenTabsPackage, GingerBaselineHost.TabsStartInfo);
+    private static readonly BaselineReaderPackageTests[] Readers = [Document, Grid, Tabs];
 
     private static readonly string Folder = Path.Combine(AppContext.BaseDirectory, "Ginger");
     private readonly string name;
@@ -59,7 +62,18 @@ internal sealed class BaselineReaderPackageTests
             bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes($"synthetic-{name.ToLowerInvariant()}-secret")) < 0)
             throw new Exception($"Wrong architecture or missing synthetic {name} worker");
         var metadata = pe.GetMetadataReader();
-        bool syntheticPlatform = false, fixedEntry = false;
+        if (metadata.GetString(metadata.GetAssemblyDefinition().Name) != Path.GetFileNameWithoutExtension(Image(x86)))
+            throw new Exception($"Wrong assembly identity for {name}");
+        var types = metadata.TypeDefinitions.Select(handle =>
+            metadata.GetString(metadata.GetTypeDefinition(handle).Name)).ToHashSet(StringComparer.Ordinal);
+        foreach (var reader in Readers)
+            foreach (string suffix in new[] { "Worker", "Source", "Reply" })
+                if (types.Contains($"Ginger{reader.name}{suffix}") != (reader == this))
+                    throw new Exception($"Mixed or incomplete providers in {name}");
+        if (types.Contains("GingerTabOcr") != (this == Tabs) ||
+            types.Contains("GingerTabImageSource") != (this == Tabs))
+            throw new Exception($"Unexpected image processing dependency in {name}");
+        bool syntheticPlatform = false, fixedEntry = false, syntheticDecoder = false;
         foreach (var handle in metadata.MethodDefinitions)
         {
             var method = metadata.GetMethodDefinition(handle);
@@ -72,9 +86,15 @@ internal sealed class BaselineReaderPackageTests
             if (metadata.GetString(method.Name) == "StopCheckpoint" &&
                 metadata.GetString(metadata.GetTypeDefinition(method.GetDeclaringType()).Name) == "GingerEvidenceWindows")
                 syntheticPlatform = true;
+            if (metadata.GetString(method.Name) == "Decode" &&
+                metadata.GetString(metadata.GetTypeDefinition(method.GetDeclaringType()).Name) == "GingerTabOcr")
+                syntheticDecoder = true;
         }
-        if (!fixedEntry || !syntheticPlatform || metadata.AssemblyReferences.Any(reference =>
-            metadata.GetString(metadata.GetAssemblyReference(reference).Name) is not ("mscorlib" or "System" or "System.Core")))
+        var references = metadata.AssemblyReferences.Select(reference =>
+            metadata.GetString(metadata.GetAssemblyReference(reference).Name)).ToHashSet(StringComparer.Ordinal);
+        if (!fixedEntry || !syntheticPlatform || syntheticDecoder != (this == Tabs) ||
+            references.Remove("System.Drawing") != (this == Tabs) ||
+            references.Any(reference => reference is not ("mscorlib" or "System" or "System.Core")))
             throw new Exception($"Unexpected testing platform, entry point or {name} worker dependency");
     }
 
@@ -130,11 +150,12 @@ internal sealed class BaselineReaderPackageTests
         }
     }
 
-    private void Tamper(BaselineReaderPackageTests other)
+    private void Tamper()
     {
         foreach (bool x86 in new[] { true, false })
         {
-            ReplaceCopy(Image(x86), Image(!x86), other.Image(x86));
+            ReplaceCopy(Image(x86), [Image(!x86), .. Readers.Where(reader => reader != this)
+                .Select(reader => reader.Image(x86))]);
             ReplaceCopy(Image(x86) + ".config");
         }
         foreach (string extra in new[] { "System.dll", $"Ginger{name}.x86.exe.local", $"Ginger{name}.x64.exe.manifest" })
@@ -151,11 +172,14 @@ internal sealed class BaselineReaderPackageTests
 
     internal async Task RejectInputs(bool x86, TimeSpan timeout, Func<CancellationToken, GingerReadFrame> create)
     {
-        foreach (string fault in new[] { "stale-parent", "architecture", "empty-nonce", "checksum", "truncated", "trailing", "other-reader" })
+        foreach (string fault in new[] { "stale-parent", "architecture", "empty-nonce", "checksum", "truncated", "trailing" })
             await RejectInput(x86, fault, timeout, create);
+        foreach (var other in Readers)
+            if (other != this) await RejectInput(x86, "other-reader", timeout, create, other);
     }
 
-    private async Task RejectInput(bool x86, string fault, TimeSpan timeout, Func<CancellationToken, GingerReadFrame> create)
+    private async Task RejectInput(bool x86, string fault, TimeSpan timeout,
+        Func<CancellationToken, GingerReadFrame> create, BaselineReaderPackageTests? other = null)
     {
         using var package = open();
         using var lease = new CancellationTokenSource();
@@ -164,12 +188,14 @@ internal sealed class BaselineReaderPackageTests
         request.Claim(timeout);
         await request.SendAsync(new StreamWriter(buffer, new UTF8Encoding(false, true)), default);
         byte[] frame = buffer.ToArray();
+        if (frame.Length != 105 || Encoding.ASCII.GetString(frame, 0, 8) != $"UNIXG{name[0]}01")
+            throw new Exception($"Invalid initial {name} request");
         switch (fault)
         {
             case "stale-parent": frame[65] ^= 1; break;
             case "architecture": frame[52] ^= 1; break;
             case "empty-nonce": Array.Clear(frame, 8, 16); break;
-            case "other-reader": frame[5] = this == Grid ? (byte)'D' : (byte)'G'; break;
+            case "other-reader": frame[5] = (byte)other!.name[0]; break;
             case "checksum": frame[^1] ^= 1; break;
             case "truncated": frame = frame[..^1]; break;
             case "trailing": frame = [.. frame, 0]; break;
@@ -187,7 +213,8 @@ internal sealed class BaselineReaderPackageTests
             await child.StandardInput.BaseStream.WriteAsync(frame, limit.Token);
             child.StandardInput.Close();
             await child.WaitForExitAsync(limit.Token);
-            if (child.ExitCode != 1 || (await output).Length != 0 || await error != $"Ginger {name.ToLowerInvariant()} read failed")
+            string label = this == Tabs ? "tab" : name.ToLowerInvariant();
+            if (child.ExitCode != 1 || (await output).Length != 0 || await error != $"Ginger {label} read failed")
                 throw new Exception("Unexpected child response to " + fault);
         }
         finally
@@ -199,9 +226,7 @@ internal sealed class BaselineReaderPackageTests
 
     internal static void Run()
     {
-        Document.Verify();
-        Grid.Verify();
-        Document.Tamper(Grid);
-        Grid.Tamper(Document);
+        foreach (var reader in Readers) reader.Verify();
+        foreach (var reader in Readers) reader.Tamper();
     }
 }

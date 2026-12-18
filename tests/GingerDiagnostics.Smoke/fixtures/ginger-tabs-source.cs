@@ -10,15 +10,15 @@ public sealed class GingerTabsSource : GingerEvidenceWindows
         // Simulate a hung provider after the first set but before a full result.
         string key = @"Local\unix-test-tabs-" +
             query.Started.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        using (var ready = EventWaitHandle.OpenExisting(key + "-ready"))
+        using (var ready = System.Threading.EventWaitHandle.OpenExisting(key + "-ready"))
         using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(key + "-pid"))
         using (var view = map.CreateViewAccessor(0, 4))
-        using (var self = Process.GetCurrentProcess())
+        using (var self = System.Diagnostics.Process.GetCurrentProcess())
         {
             view.Write(0, self.Id);
             ready.Set();
-            Thread.Sleep(30000);
-            throw new TimeoutException("synthetic-tabs-secret");
+            System.Threading.Thread.Sleep(30000);
+            throw new System.TimeoutException("synthetic-tabs-secret");
         }
     }
 
@@ -55,9 +55,9 @@ public sealed class GingerTabsSource : GingerEvidenceWindows
     {
         query.Check();
         if (query.ProcessId != 5 || query.Started <= 0 || query.Main != 42 ||
-            query.Is32Bit != (IntPtr.Size == 4) ||
+            query.Is32Bit != (System.IntPtr.Size == 4) ||
             !(query.Table == 43 || query.Table == 50 || (query.Table >= 61 && query.Table <= 67)))
-            throw new InvalidOperationException("unexpected test query");
+            throw new System.InvalidOperationException("unexpected test query");
         Frames(reply, 0);
         StopCheckpoint(query, 'T');
         reply.Recognize(CheckRecognition);
@@ -67,6 +67,6 @@ public sealed class GingerTabsSource : GingerEvidenceWindows
         if (query.Table == 65) sample.VirtualBytes = 1792L * 1024 * 1024;
         if (query.Table == 66) sample.Foreground = 1;
         reply.Finish(sample);
-        if (query.Table == 67) throw new InvalidOperationException("synthetic-tabs-secret");
+        if (query.Table == 67) throw new System.InvalidOperationException("synthetic-tabs-secret");
     }
 }

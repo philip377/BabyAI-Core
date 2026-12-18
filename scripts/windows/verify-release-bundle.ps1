@@ -16,7 +16,7 @@ function Test-GingerReaderPackage([string]$PackageRoot, [switch]$VerifyManifest)
     if ($VerifyManifest) {
         $sums = Get-Content -LiteralPath (Join-Path $PackageRoot 'SHA256SUMS.txt') -ErrorAction Stop
     }
-    foreach ($part in 'Document', 'Grid') {
+    foreach ($part in 'Document', 'Grid', 'Tabs') {
         $relative = "app/Ginger/$part"
         $folder = Get-Item -LiteralPath (Join-Path $PackageRoot $relative) -Force -ErrorAction Stop
         if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {

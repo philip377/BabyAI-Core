@@ -240,7 +240,7 @@ internal static class BaselineIsolatedGridTests
             using var child = Process.GetProcessById(view.ReadInt32(0));
             if (child.Id == Environment.ProcessId || child.HasExited || child.SafeHandle.IsInvalid)
                 throw new Exception($"Expected a live isolated {worker} worker");
-            if (!tabs) BaselineReaderPackageTests.Grid.CheckLocked();
+            (tabs ? BaselineReaderPackageTests.Tabs : BaselineReaderPackageTests.Grid).CheckLocked();
             if (mode == "retire") lifetime.Retire();
             else if (mode == "cancel") caller.Cancel();
             else lease.Cancel();
@@ -364,6 +364,7 @@ internal static class BaselineIsolatedGridTests
     private static async Task VerifyAndCapture()
     {
         using var package = GingerBaselineHost.OpenGridPackage();
+        using var tabsPackage = GingerBaselineHost.OpenTabsPackage();
         foreach (var (file, marker) in new[] {
             ("ginger-navigation.ps1", "throw 'fixture trap'"),
             ("ginger-document-source.cs", "synthetic-document-secret"),
@@ -388,6 +389,8 @@ internal static class BaselineIsolatedGridTests
             await BaselineReaderPackageTests.Grid.RejectInputs(x86, Limit,
                 token => GingerGridRequest.Create(Probe(target, token), target));
             ReadTabs(target);
+            await BaselineReaderPackageTests.Tabs.RejectInputs(x86, Limit,
+                token => GingerTabsRequest.Create(Probe(target, token), target));
             Combined(x86);
             await FullCapture(x86);
         }
@@ -397,9 +400,8 @@ internal static class BaselineIsolatedGridTests
     {
         using var hostPackage = GingerBaselineHost.OpenVerifiedPackage();
         using var fieldPackage = GingerBaselineHost.OpenDocumentPackage();
-        using var tabsPackage = GingerBaselineHost.OpenTabsPackage();
         await VerifyAndCapture();
-        // No outer grid handle may mask a blocked reader releasing its own pins.
+        // No outer grid or tab handle may mask a blocked reader releasing its own pins.
         foreach (bool x86 in new[] { false, true })
         {
             var target = new GingerObservedTarget(5, 123, 42, 43, x86);
@@ -409,7 +411,7 @@ internal static class BaselineIsolatedGridTests
                 await Interrupt(target, mode, tabs: true);
             }
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit isolated grid, 503 slots, 500 rows, temporary lease, field/grid/field, synthetic tabs, strict checkpoints, six malformed requests, wrong reader and blocked worker termination");
-            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit isolated tabs, two fresh sets per request, synthetic PNG recognition, field/tab/grid/tab/field and blocked worker termination");
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit isolated tabs, two fresh sets per request, synthetic PNG recognition, field/tab/grid/tab/field, six malformed requests, wrong reader and blocked worker termination");
         }
     }
 }

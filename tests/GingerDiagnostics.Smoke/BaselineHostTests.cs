@@ -101,9 +101,10 @@ internal static class BaselineHostTests
                     .. BaselineReaderPackageTests.Document.Images],
                 "grid" => ["ginger-grid-host.cs", "ginger-grid-source.cs", .. shared,
                     .. BaselineReaderPackageTests.Grid.Images],
-                _ => [$"ginger-{reader}-host.ps1", $"ginger-{reader}-source.cs", .. shared]
+                "tabs" => ["ginger-tabs-host.cs", "ginger-tabs-source.cs", .. shared,
+                    "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. BaselineReaderPackageTests.Tabs.Images],
+                _ => throw new Exception("Unknown synthetic reader")
             };
-            if (reader == "tabs") files = [.. files, "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];
             foreach (var name in files)
             {
                 string path = Path.Combine(Folder, name);

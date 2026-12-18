@@ -49,7 +49,7 @@
     <_BaselinePackage Include="..\..\scripts\windows\ginger-navigation.ps1" />
     <_BaselinePackage Include="..\..\scripts\windows\ginger-document-source.cs" />
     <_BaselinePackage Include="..\..\scripts\windows\ginger-tabs-source.cs;..\..\scripts\windows\ginger-tab-ocr.ps1" />
-    <Content Include="..\..\scripts\windows\ginger-tabs-host.ps1;..\..\scripts\windows\ginger-tabs-source.cs"
+    <Content Include="..\..\scripts\windows\ginger-tabs-host.cs;..\..\scripts\windows\ginger-tabs-source.cs"
              Link="Ginger\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

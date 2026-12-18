@@ -19,7 +19,8 @@ internal static class GingerBaselineHost
         "GingerDocument.x64.exe", "ginger-document-host.cs", "ginger-document-source.cs");
     private static readonly CompiledReader Grid = new("Grid", "GingerGrid.x86.exe",
         "GingerGrid.x64.exe", "ginger-grid-host.cs", "ginger-grid-source.cs");
-    private const string TabsChild = "ginger-tabs-host.ps1";
+    private static readonly CompiledReader Tabs = new("Tabs", "GingerTabs.x86.exe",
+        "GingerTabs.x64.exe", "ginger-tabs-host.cs", "ginger-tabs-source.cs");
     private static readonly string[] Files = [Child, "ginger-navigation.ps1",
         "ginger-baseline-input.ps1", "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1",
         "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];
@@ -38,10 +39,9 @@ internal static class GingerBaselineHost
         return packet;
     }
 
-    internal static ProcessStartInfo StartInfo(bool use32Bit) => StartInfo(use32Bit, Child);
     internal static ProcessStartInfo DocumentStartInfo(bool use32Bit) => CompiledStartInfo(use32Bit, Document);
     internal static ProcessStartInfo GridStartInfo(bool use32Bit) => CompiledStartInfo(use32Bit, Grid);
-    internal static ProcessStartInfo TabsStartInfo(bool use32Bit) => StartInfo(use32Bit, TabsChild);
+    internal static ProcessStartInfo TabsStartInfo(bool use32Bit) => CompiledStartInfo(use32Bit, Tabs);
 
     private static ProcessStartInfo CompiledStartInfo(bool use32Bit, CompiledReader reader)
     {
@@ -64,7 +64,7 @@ internal static class GingerBaselineHost
         return info;
     }
 
-    private static ProcessStartInfo StartInfo(bool use32Bit, string script)
+    internal static ProcessStartInfo StartInfo(bool use32Bit)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException();
@@ -80,7 +80,7 @@ internal static class GingerBaselineHost
         };
         info.Environment["PSModulePath"] = Path.Combine(home, "Modules");
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                     "-File", Path.Combine(Folder, script) })
+                     "-File", Path.Combine(Folder, Child) })
             info.ArgumentList.Add(arg);
         return info;
     }
@@ -98,8 +98,7 @@ internal static class GingerBaselineHost
     private static readonly string[] Shared = ["ginger-evidence-channel.cs", "ginger-evidence-windows.cs"];
     internal static IDisposable OpenDocumentPackage() => OpenCompiledPackage(Document);
     internal static IDisposable OpenGridPackage() => OpenCompiledPackage(Grid);
-    internal static IDisposable OpenTabsPackage() =>
-        OpenVerifiedPackage([TabsChild, "ginger-tabs-source.cs", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. Shared]);
+    internal static IDisposable OpenTabsPackage() => OpenCompiledPackage(Tabs);
 
     private static IDisposable OpenCompiledPackage(CompiledReader reader)
     {
@@ -117,7 +116,10 @@ internal static class GingerBaselineHost
                 path = Path.Combine(path, part);
                 package.Handles.Add(GingerBaselineFileLock.PinPackageComponent(path, directory: true));
             }
-            package.Handles.Add(OpenVerifiedPackage([reader.Host, reader.Source, .. Shared]));
+            string[] sources = reader == Tabs
+                ? [reader.Host, reader.Source, "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. Shared]
+                : [reader.Host, reader.Source, .. Shared];
+            package.Handles.Add(OpenVerifiedPackage(sources));
             foreach (string name in reader.Components)
             {
                 var handle = GingerBaselineFileLock.PinPackageComponent(Path.Combine(directory, name), directory: false);
@@ -136,6 +138,8 @@ internal static class GingerBaselineHost
         catch
         {
             package.Dispose();
+            if (reader == Tabs)
+                throw new InvalidDataException("Комплект считывателя вкладок Ginger не подтверждён.");
             throw new InvalidDataException(reader == Grid
                 ? "Комплект считывателя структуры таблицы Ginger не подтверждён."
                 : "Комплект считывателя полей Ginger не подтверждён.");
