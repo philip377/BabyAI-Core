@@ -56,6 +56,22 @@ foreach($format in 'Format24bppRgb','Format32bppRgb','Format32bppArgb'){
     $frame.SetPixel(150,16,[Drawing.Color]::FromArgb(63,99,53))
     Test-RgbRegion $desktop $area $frame 1 $expected
 }
+# Nonuniform pixels across every row, with all four stride alignments.
+foreach($width in 150,151,152,153){
+    $region=[Drawing.Rectangle]::new(0,0,$width,16)
+    $pattern=[byte[]]::new(3*$width*16)
+    $frame=[Drawing.Bitmap]::new($width,16,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    for($y=0;$y -lt 16;$y++){
+        for($x=0;$x -lt $width;$x++){
+            $offset=3*($y*$width+$x)
+            $pattern[$offset]=($x+7*$y) % 256
+            $pattern[$offset+1]=(17*$x+$y) % 256
+            $pattern[$offset+2]=(255-$x+11*$y) % 256
+            $frame.SetPixel($x,$y,[Drawing.Color]::FromArgb($pattern[$offset],$pattern[$offset+1],$pattern[$offset+2]))
+        }
+    }
+    Test-RgbRegion $desktop $region $frame 1 $pattern
+}
 # The physical first row is the visual last row. Leave guard rows above the
 # high address so a wrong stride sign fails the comparison without overrunning.
 $stride=456

@@ -1298,6 +1298,7 @@ public static class GingerMenuAccess {
         private readonly long started,table;
         private readonly IntPtr root;
         private readonly string document,supplier,folder,stop,reservation,originalRoot;
+        private readonly string[] directoryPaths;
         private readonly Func<System.Drawing.Bitmap,byte[]> sample;
         private readonly Func<byte[],int,int,bool,object[]> recognize;
         private readonly System.IO.FileStream lease;
@@ -1322,6 +1323,10 @@ public static class GingerMenuAccess {
             stop=System.IO.Path.Combine(path,"STOP");
             reservation=System.IO.Path.Combine(path,"bounds.pending");
             Reader=new BaselineReader(id,process,started,mainHandle,table,document,supplier,rowCount,deadlineUtcTicks,Inspect);
+            // Cache names only. Every check must observe fresh attributes all the way to the root.
+            var paths=new List<string>();
+            for(var p=new System.IO.DirectoryInfo(folder);p!=null;p=p.Parent) paths.Add(p.FullName);
+            directoryPaths=paths.ToArray();
             CheckPaths();
             CheckReservation();
             foreach(string entry in System.IO.Directory.EnumerateFileSystemEntries(folder)) throw Invalid();
@@ -1354,14 +1359,20 @@ public static class GingerMenuAccess {
             Reader.Consume(packet);
             VerifyRequest(sessionId,sessionRoot,processId,startedUtcTicks,mainHandle,tableHandle,
                 documentNumber,supplierName,rowCount,deadlineUtcTicks);
+            // Encoding and validating the packet can outlive the displayed view.
+            // Recheck after consuming the issue, so a failed handoff cannot be retried.
+            CheckDocument();
+            CheckFrames(false);
+            CheckOwner();
+            Reader.CheckTime();
         }
         private static GingerProductReadStoppedException Invalid() {
             return new GingerProductReadStoppedException("Ginger baseline tab or session changed");
         }
         private void CheckPaths() {
             Reader.CheckTime();
-            for(var p=new System.IO.DirectoryInfo(folder);p!=null;p=p.Parent)
-                if((p.Attributes & (System.IO.FileAttributes.Directory|System.IO.FileAttributes.ReparsePoint))
+            foreach(string path in directoryPaths)
+                if((System.IO.File.GetAttributes(path) & (System.IO.FileAttributes.Directory|System.IO.FileAttributes.ReparsePoint))
                    !=System.IO.FileAttributes.Directory) throw Invalid();
             CheckStop();
         }
@@ -1510,7 +1521,7 @@ public static class GingerMenuAccess {
         private void CheckFrames(bool first) {
             CheckGeometry();
             int target=-1;
-            double[] ratios=new double[3];
+            double[] ratios=first ? new double[3] : null;
             for(int i=0;i<3;i++) {
                 var t=tabs[i];
                 var bytes=ReadTab(t);

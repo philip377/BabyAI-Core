@@ -27,7 +27,8 @@ $caption=-join ([char[]]@(1057,1086,1087,1086,1089,1090,1072,1074,1083,1077,1085
 $started=[DateTime]::FromFileTimeUtc(123).Ticks
 $invalidGroup=@('table-handle','root-handle','self-parent','overlap','gap','width','height','outside')
 
-function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[switch]$UseBridge,[string]$Handoff) {
+function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[switch]$UseBridge,[string]$Handoff,
+                         [string]$LateStage) {
     $temporary=!$UseBridge -and ($Handoff -or ($Fault -and !$RevokeTab) -or !$TestRoot)
     $id=if($temporary){[guid]::NewGuid()}else{$SessionId}
     $name='unix-tab-test-'+$id.ToString('N')
@@ -42,7 +43,18 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[
         }
         [Fixture]::SetUpWideTable()
         [Fixture]::SetPacketRow()
-        $state=@{images=0;ocr=0;injected=$false}
+        $state=@{images=0;ocr=0;injected=$false;encoded=0;switched=$false;atFault=0}
+        $injectLate={
+            if(!$temporary -or $state.injected -or [Fixture]::valuesRead -ne 3000){throw 'Wrong late fault boundary'}
+            switch($Fault){
+                'other-active' {$state.switched=$true}
+                'focus' {[Fixture]::FocusLost=$true}
+                'stop' {[IO.File]::WriteAllText((Join-Path $root 'STOP'),'test')}
+                default {throw 'Unknown late fault'}
+            }
+            $state.injected=$true
+            $state.atFault=$state.images
+        }
         $sample=[Func[Drawing.Bitmap,byte[]]]{
             param($image)
             $state.images++
@@ -59,7 +71,20 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[
             if($Fault -eq 'two-blue' -and $index -eq 0){$state.injected=$true;return ,$other}
             if($Fault -eq 'inactive' -and $index -eq 1){$state.injected=$true;return ,$inactive}
             if($Fault -eq 'short'){ $state.injected=$true;return ,([byte[]]::new(17)) }
-            if([Fixture]::valuesRead -ge 1500 -and !$state.injected -and $Fault){
+            # First frame after reading the last cell, or the very last frame after encoding.
+            if(!$state.injected -and [Fixture]::valuesRead -eq 3000 -and
+               (($LateStage -eq 'second' -and !$state.encoded -and $index -eq 0) -or
+                ($LateStage -eq 'release' -and $state.encoded -eq 1 -and $index -eq 2))){
+                & $injectLate
+            }
+            if($state.switched){
+                if($Handoff -ne 'changed-last'){return ,(New-TabPixels $index ($index -ne 1))}
+                if($index -eq 2){
+                    $different=$frames[$index].Clone(); $different[-1]=1
+                    return ,$different
+                }
+            }
+            if(!$LateStage -and [Fixture]::valuesRead -ge 1500 -and !$state.injected -and $Fault){
                 $state.injected=$true
                 switch($Fault){
                     'other-active' {return ,$other}
@@ -165,8 +190,47 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[
         }
         $result=[Collections.Generic.List[string]]::new()
         $failed=$false
-        try {Read-GingerBaselinePacket $session | ForEach-Object {$result.Add($_)}}
-        catch {if(!$Fault){throw};$failed=$true}
+        try {
+            if($LateStage){
+                # The real reader invokes this test encoder between baseline_encode and baseline_release.
+                $encode=[Func[object,string]]{
+                    param($payload)
+                    $state.encoded++
+                    if($LateStage -eq 'encode'){& $injectLate}
+                    return '{"synthetic":true}'
+                }
+                $session.Reader.ReadPacket($encode) | ForEach-Object {$result.Add($_)}
+            }else{
+                Read-GingerBaselinePacket $session | ForEach-Object {$result.Add($_)}
+            }
+        }catch {
+            if(!$Fault){throw}
+            if($LateStage -and $_.Exception.GetBaseException().Message -notin
+                @('Ginger baseline tab or session changed','Synthetic foreground lost')){throw}
+            $failed=$true
+        }
+        if($UseImages){
+            $state.ocr=$engine.Calls
+            if($engine.Alive -or $engine.Limits -ne $engine.Calls){throw 'Incomplete synthetic OCR operation'}
+        }
+        if($LateStage){
+            $expectedImages=$state.atFault+[int]($LateStage -eq 'encode' -and $Fault -eq 'other-active')
+            if(!$failed -or !$state.injected -or $result.Count -or $state.encoded -ne [int]($LateStage -ne 'second') -or
+               $state.images -ne $expectedImages -or $state.ocr -ne 3 -or [Fixture]::Fetches -ne 2 -or
+               [Fixture]::valuesRead -ne 3000 -or $reservation.Length){
+                throw "Late fault returned a packet or performed extra work: $LateStage/$Fault"
+            }
+            # An encoded value is not an issued response. Neither handoff nor a fresh read can reuse it.
+            foreach($retry in 'handoff','read'){
+                try {
+                    if($retry -eq 'handoff'){
+                        $session.VerifyResponse('{"synthetic":true}',$id,$root,5,$started,1,2,'1','S',500,$deadline)
+                    }else{$null=$session.Reader.ReadPacket($encode)}
+                    throw "Late fault accepted a second $retry"
+                }catch {if($_.Exception.GetBaseException().Message -cne 'Ginger baseline session stopped'){throw}}
+            }
+            if([Fixture]::valuesRead -ne 3000 -or $state.images -ne $expectedImages){throw 'Repeated late read'}
+        }
         if($Handoff){
             if($result.Count -ne 1 -or [Fixture]::valuesRead -ne 3000){throw 'Missing handoff input'}
             $reply=$result[0]
@@ -174,26 +238,37 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[
             switch($Handoff){
                 'different-reply' {$reply=$reply.Replace('"sessionId"','"otherId"')}
                 'different-owner' {$supplier='T'}
+                'changed-tab' {$state.switched=$true}
+                'changed-last' {$state.switched=$true}
+                'changed-document' {[Fixture]::TabFault='document'}
                 'stopped' {[IO.File]::WriteAllText((Join-Path $root 'STOP'),'test')}
                 'lost-reservation' {$reservation.Dispose()}
                 'lost-focus' {[Fixture]::FocusLost=$true}
                 'ok' {}
                 default {throw 'Unknown handoff test'}
             }
+            $expectedCopies=$state.images
+            if($Handoff -in @('ok','changed-last')){$expectedCopies+=3}
+            if($Handoff -eq 'changed-tab'){$expectedCopies++}
             $success=$false
             try {$session.VerifyResponse($reply,$id,$root,5,$started,1,2,'1',$supplier,500,$deadline);$success=$true}
-            catch {if($Handoff -eq 'ok'){throw}}
+            catch {
+                if($Handoff -eq 'ok' -or ($Handoff -in @('changed-tab','changed-last','changed-document') -and
+                    $_.Exception.GetBaseException().Message -cne 'Ginger baseline tab or session changed')){throw}
+            }
             if($success -ne ($Handoff -eq 'ok')){throw "Unsafe response: $Handoff"}
             [Fixture]::FocusLost=$false
+            [Fixture]::TabFault=''
+            $state.switched=$false
             $again=$false
             try {$session.VerifyResponse($result[0],$id,$root,5,$started,1,2,'1','S',500,$deadline);$again=$true}
             catch {}
-            if($again -or [Fixture]::valuesRead -ne 3000 -or [Fixture]::Selects){throw 'Repeated response or read'}
+            if($again -or $state.images -ne $expectedCopies -or [Fixture]::BitCopies -ne $expectedCopies -or
+               [Fixture]::valuesRead -ne 3000 -or [Fixture]::Selects -or $state.ocr -ne 3 -or
+               [Fixture]::DcReleases -ne [Fixture]::DcGranted -or ($Handoff -ne 'lost-reservation' -and $reservation.Length)){
+                throw 'Repeated response, read or resource leak'
+            }
             return
-        }
-        if($UseImages){
-            $state.ocr=$engine.Calls
-            if($engine.Alive -or $engine.Limits -ne $engine.Calls){throw 'Incomplete synthetic OCR operation'}
         }
         $session.Dispose()
         $again=$null
@@ -222,8 +297,8 @@ function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy,[
             if(!$state.injected -or !$failed -or $result.Count -or (Test-Path -LiteralPath (Join-Path $root 'bounds.local.json'))){
                 throw "Tab guard failed: $Fault"
             }
-            if($Fault -ne 'document' -and [Fixture]::valuesRead -gt 1500){throw "Read after $Fault"}
-            if($Fault -eq 'other-active' -and [Fixture]::valuesRead -ne 1500){throw 'Wrong switch point'}
+            if(!$LateStage -and $Fault -ne 'document' -and [Fixture]::valuesRead -gt 1500){throw "Read after $Fault"}
+            if(!$LateStage -and $Fault -eq 'other-active' -and [Fixture]::valuesRead -ne 1500){throw 'Wrong switch point'}
             if($UseImages -and $Fault -ne 'other-active' -and
                ((!$BeforeCopy -and $state.images -ne 1) -or $state.ocr -ne 0 -or [Fixture]::valuesRead -ne 0)){
                 throw "Used pixels after the context changed: $Fault"
@@ -252,7 +327,11 @@ if($RevokeTab){
     Test-TabSession 'other-active' -UseImages -UseBridge:($null -ne $BridgeSource)
     return
 }
-foreach($handoff in @('ok','different-reply','different-owner','stopped','lost-reservation','lost-focus')){
+foreach($stage in 'second','encode','release'){
+    foreach($fault in 'other-active','focus','stop'){Test-TabSession $fault -LateStage $stage}
+}
+foreach($handoff in @('ok','different-reply','different-owner','stopped','lost-reservation','lost-focus',
+                     'changed-tab','changed-last','changed-document')){
     Test-TabSession '' -Handoff $handoff
 }
 foreach($fault in @('changed-after-ocr','two-blue','inactive','short','duplicate-label','suffix','no-label',

@@ -76,8 +76,19 @@ public static class GingerTabImage {
         try {
             if(data.Scan0==IntPtr.Zero || Math.Abs((long)data.Stride)<width*step)
                 throw new InvalidOperationException("Invalid tab stride");
-            var row=new byte[step*width];
             var rgb=new byte[3*width*height];
+            if(step==3) {
+                // A fresh frame owns the complete destination. Copy only the active
+                // bytes of each signed-stride row, then exchange B and R in place.
+                int bytes=3*width;
+                for(int line=0;line<height;line++)
+                    Marshal.Copy(IntPtr.Add(data.Scan0,checked(line*data.Stride)),rgb,line*bytes,bytes);
+                for(int i=0;i<rgb.Length;i+=3) {
+                    byte blue=rgb[i]; rgb[i]=rgb[i+2]; rgb[i+2]=blue;
+                }
+                return rgb;
+            }
+            var row=new byte[step*width];
             int k=0;
             for(int line=0;line<height;line++) {
                 // Scan0 is the first visual row, including when Stride is negative.
