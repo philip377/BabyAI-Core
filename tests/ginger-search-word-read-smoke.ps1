@@ -220,3 +220,6 @@ if($code -match 'DllImport|System\.Runtime\.InteropServices|AccessibleObjectFrom
 Add-Type -TypeDefinition $code
 $checks=[GingerMenuAccess]::Run()
 "PASS: $checks search-word read checks; production orchestration, synthetic panels/input, no real UI/native calls"
+
+# Also check the real panel enumeration without loading a Windows provider.
+& (Join-Path $PSScriptRoot 'ginger-candidate-enumeration-smoke.ps1')

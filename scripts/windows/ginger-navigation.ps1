@@ -1775,6 +1775,18 @@ public static class GingerMenuAccess {
             throw new InvalidOperationException("Candidate count unavailable");
         return count.ToInt64();
     }
+    // Prefix reads are suitable for discovering table headers, never for a
+    // complete product or search-word list. Recheck around the enumeration.
+    private static IEnumerable<object> CandidateChildren(IAccessible list,int expected) {
+        const string changed="Candidate list changed or incomplete";
+        if(expected<0 || expected>260 || list.accChildCount!=expected)
+            throw new InvalidOperationException(changed);
+        object[] children=expected==0 ? new object[0] : ExactChildren(list,expected,changed);
+        try {
+            if(list.accChildCount!=expected) throw new InvalidOperationException(changed);
+            for(int i=0;i<expected;i++) yield return children[i];
+        } finally { Array.Clear(children,0,children.Length); }
+    }
     private static GingerCandidateSnapshot ReadCandidatesOnce(IntPtr root,uint process,bool searchWords=false,GingerSelectedProduct adjacentSource=null) {
         // Only the immediately preceding panel read may supply its verified end observation.
         GingerSelectedProduct source=adjacentSource??ReadSelectedProductOnce(root,process);
@@ -1793,11 +1805,11 @@ public static class GingerMenuAccess {
                 throw new InvalidOperationException("Search word read limit exceeded: observed "+count+", maximum 256");
             }
             IAccessible list=Client(hwnd);
-            if(list==null || Convert.ToInt32(list.get_accRole(0))!=33 || list.accChildCount>260)
+            if(list==null || Convert.ToInt32(list.get_accRole(0))!=33)
                 throw new InvalidOperationException("Unsupported candidate list");
             int childCount=list.accChildCount;
             List<GingerCatalogueCandidate> candidates=new List<GingerCatalogueCandidate>();
-            foreach(object child in FirstChildren(list,260)) {
+            foreach(object child in CandidateChildren(list,childCount)) {
                 IAccessible nested=child as IAccessible;
                 IAccessible owner=nested??list;
                 object id=nested!=null?(object)0:child;
