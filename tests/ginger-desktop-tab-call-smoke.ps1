@@ -58,13 +58,15 @@ return ($result|ConvertTo-Json -Depth 8)
 $injectionMarker=Join-Path $fixtureRoot 'INJECTION-MUST-NOT-EXIST'
 $literal='$([IO.File]::WriteAllText('''+$injectionMarker.Replace("'","''")+''',''executed''))'
 $document=[pscustomobject]@{Number=('Прайс "42" '+[char]96+' '+$literal+"`r`nстрока");Supplier=('ООО "Поставщик" ''марка'' '+[char]96+' '+$literal)}
+# Keep the truncation check on x64. A 32-bit IntPtr cannot hold a 33-bit fixture.
+$fixtureHandle=if([IntPtr]::Size -eq 8){[long]4294967313}else{[long]2147483633}
 function Invoke-TabCallCase {
     param([string]$Name,[hashtable]$Overrides=@{},[string[]]$Remove=@(),[string]$Mode='normal',
         [bool]$Accept=$false,[Type]$ErrorType=$null,[string]$ErrorMessage='')
     $script:cases++
     $directory=Join-Path $fixtureRoot ("case $script:cases with spaces")
     [void][IO.Directory]::CreateDirectory($directory)
-    $state=@{OwnerId=[uint32]4294967294;WindowHandle=[long]4294967313;Document=$document;
+    $state=@{OwnerId=[uint32]4294967294;WindowHandle=$fixtureHandle;Document=$document;
         OutputDirectory=$directory;Calls=0;Captured=$null;Mode=$Mode;Overrides=$Overrides;Remove=$Remove}
     $failure=$null;$raw=@()
     try {$raw=@(& $runnerPath -State $state)} catch {$failure=$_.Exception.GetBaseException()}
@@ -103,7 +105,7 @@ try {
     foreach($mode in 'malformed','empty','multiple'){Invoke-TabCallCase "invalid JSON $mode" -Mode $mode}
     foreach($status in 'other_status','NEW_MATCHING_TAB_VISUALLY_SELECTED',$null,$true){Invoke-TabCallCase 'invalid status' @{status=$status}}
     foreach($owner in 7,'4294967294',$null,4294967294.5){Invoke-TabCallCase 'invalid process owner' @{process_id=$owner}}
-    foreach($handle in 7,'4294967313',$null,4294967313.5){Invoke-TabCallCase 'invalid window owner' @{window_handle=$handle}}
+    foreach($handle in 7,([string]$fixtureHandle),$null,($fixtureHandle+0.5)){Invoke-TabCallCase 'invalid window owner' @{window_handle=$handle}}
     foreach($value in $true,'false',0,$null){Invoke-TabCallCase 'invalid can_match' @{can_match=$value}}
     foreach($value in $false,'true',1,$null){Invoke-TabCallCase 'invalid stability flag' @{document_number_and_supplier_stable=$value}}
     foreach($field in 'Number','Supplier') {

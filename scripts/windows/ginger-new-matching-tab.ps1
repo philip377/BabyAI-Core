@@ -162,7 +162,7 @@ for($i=0;$i -lt $candidates.Count;$i++) {
     }
     $lines=Invoke-TabOcr $frame.ocr_path
     $texts=@(foreach($line in $lines){if($null -ne $line){$line.text}})
-    $label=([GingerMenuAccess]::Normalize(($texts -join ' ')) -replace '\s+',' ').Replace('—','-').Replace('–','-')
+    $label=[GingerMenuAccess]::NormalizeTabLabel(($texts -join ' '))
     $readings+= [pscustomobject]@{tab=$candidates[$i];frame=$frame;label=$label;index=$i}
 }
 $readings | Select-Object index,label,@{n='blue_ratio';e={$_.frame.blue_ratio}} | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $directory 'labels.json') -Encoding UTF8
@@ -172,7 +172,7 @@ Require-PriceDocument
 Require-TabGeometry $candidates
 foreach($reading in $readings) {
     $fresh=Read-TabFrame $reading.tab ('recheck-'+$reading.index)
-    if($fresh.hash -ne $reading.frame.hash){throw 'Tab pixels changed after OCR; no click'}
+    if($fresh.hash -cne $reading.frame.hash){throw 'Tab pixels changed after OCR; no click'}
 }
 $target=$selected[0]
 $alreadySelected=$target.frame.blue_ratio -ge 0.5
@@ -184,8 +184,8 @@ if(-not $alreadySelected){[GingerMenuAccess]::ClickVerifiedTab($window,$processI
 Start-Sleep -Milliseconds 500
 Require-TabGeometry $candidates
 $after=Read-TabFrame $target.tab 'after'
-$othersBlue=@($readings | Where-Object { $_.index -ne $target.index } | ForEach-Object { (Read-TabFrame $_.tab ('after-'+$_.index)).blue_ratio } | Where-Object {$_ -ge 0.5})
-if($after.blue_ratio -lt 0.5 -or $othersBlue.Count -ne 0){throw 'Selected-tab appearance not verified; no retry'}
+$otherRatios=@($readings | Where-Object { $_.index -ne $target.index } | ForEach-Object { (Read-TabFrame $_.tab ('after-'+$_.index)).blue_ratio })
+[GingerMenuAccess]::RequireSelectedTab([double]$after.blue_ratio,[double[]]$otherRatios)
 [GingerMenuAccess]::RequireWindow($window,$processId)
 Require-PriceDocument
 Require-TabGeometry $candidates

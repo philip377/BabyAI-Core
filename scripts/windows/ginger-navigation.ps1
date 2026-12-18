@@ -799,6 +799,15 @@ public static class GingerMenuAccess {
         InvokeResolved(root,process,"дополнительно/сопоставление снизу");
         return true;
     }
+    public static string NormalizeTabLabel(string text) {
+        return System.Text.RegularExpressions.Regex.Replace(Normalize(text),@"\s+"," ")
+            .Replace('\u2014','-').Replace('\u2013','-');
+    }
+    public static void RequireSelectedTab(double target,double[] others) {
+        if(!(target>=0.5 && target<=1) || others==null || others.Length!=2 ||
+           !(others[0]>=0 && others[0]<0.5) || !(others[1]>=0 && others[1]<0.5))
+            throw new InvalidOperationException("Selected-tab appearance not verified; no retry");
+    }
     public static GingerTabCandidate[] TabCandidates(IntPtr root,uint process) {
         List<GingerTabCandidate> candidates=new List<GingerTabCandidate>(), result=new List<GingerTabCandidate>();
         foreach(IntPtr hwnd in Windows(root,process)) {
@@ -825,6 +834,9 @@ public static class GingerMenuAccess {
         GingerTabCandidate[] matches=Array.FindAll(TabCandidates(root,process),c=>c.Handle==expected.Handle && c.Parent==expected.Parent &&
             c.X==expected.X && c.Y==expected.Y && c.Width==expected.Width && c.Height==expected.Height);
         if(matches.Length!=1 || GetForegroundWindow()!=root) throw new InvalidOperationException("Tab target changed");
+        RequireTabSurface(expected);
+    }
+    private static void RequireTabSurface(GingerTabCandidate expected) {
         Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         if(WindowFromPoint(point)!=new IntPtr(expected.Handle)) throw new InvalidOperationException("Tab is covered");
         int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
@@ -1166,7 +1178,7 @@ public static class GingerMenuAccess {
         private static GingerProductReadStoppedException Stopped() {
             return new GingerProductReadStoppedException("Ginger baseline session stopped");
         }
-        private void CheckTime() {
+        internal void CheckTime() {
             if(clock.Elapsed.Ticks>=budget || DateTime.UtcNow.Ticks>=deadline) throw Stopped();
         }
         private object[] Check(string stage) {
@@ -1200,6 +1212,187 @@ public static class GingerMenuAccess {
                new UTF8Encoding(false,true).GetByteCount(json)>15999998) throw Stopped();
             Check("baseline_release");
             return json;
+        }
+    }
+    // Read-only. The controller supplies a live RGB24 source and local OCR, never
+    // a status string, a saved image or a path to a navigation command.
+    public sealed class BaselineTabSession : IDisposable {
+        private readonly Guid id;
+        private readonly uint process;
+        private readonly long started,table;
+        private readonly IntPtr root;
+        private readonly string document,supplier,folder,stop,reservation;
+        private readonly Func<GingerTabCandidate,byte[]> sample;
+        private readonly Func<byte[],int,int,object[]> recognize;
+        private readonly System.IO.FileStream lease;
+        private GingerTabCandidate[] tabs;
+        private byte[][] reference;
+        public readonly BaselineReader Reader;
+
+        public BaselineTabSession(Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
+            long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks,
+            Func<GingerTabCandidate,byte[]> readPixels,Func<byte[],int,int,object[]> readLabel) {
+            if(readPixels==null || readLabel==null || String.IsNullOrWhiteSpace(sessionRoot) ||
+               !System.Text.RegularExpressions.Regex.IsMatch(sessionRoot,@"^[A-Za-z]:[\\/]")) throw Invalid();
+            string path=System.IO.Path.GetFullPath(sessionRoot);
+            var drive=new System.IO.DriveInfo(System.IO.Path.GetPathRoot(path));
+            if(drive.DriveType!=System.IO.DriveType.Fixed && drive.DriveType!=System.IO.DriveType.Removable &&
+               drive.DriveType!=System.IO.DriveType.Ram) throw Invalid();
+            id=sessionId; process=processId; started=startedUtcTicks; table=tableHandle;
+            root=new IntPtr(mainHandle); document=documentNumber; supplier=supplierName;
+            sample=readPixels; recognize=readLabel;
+            folder=System.IO.Path.Combine(path,id.ToString("N"));
+            stop=System.IO.Path.Combine(path,"STOP");
+            reservation=System.IO.Path.Combine(path,"bounds.pending");
+            Reader=new BaselineReader(id,process,started,mainHandle,table,document,supplier,rowCount,deadlineUtcTicks,Inspect);
+            CheckPaths();
+            CheckReservation();
+            foreach(string entry in System.IO.Directory.EnumerateFileSystemEntries(folder)) throw Invalid();
+            // CreateNew is a durable non-retry marker even when the process exits.
+            lease=new System.IO.FileStream(System.IO.Path.Combine(folder,"reader.lock"),
+                System.IO.FileMode.CreateNew,System.IO.FileAccess.ReadWrite,System.IO.FileShare.None);
+            try {
+                var bytes=id.ToByteArray();
+                lease.Write(bytes,0,bytes.Length);
+                lease.Flush(true);
+                CheckLease();
+            } catch { lease.Dispose(); throw; }
+        }
+        public void Dispose() { lease.Dispose(); }
+        private static GingerProductReadStoppedException Invalid() {
+            return new GingerProductReadStoppedException("Ginger baseline tab or session changed");
+        }
+        private void CheckPaths() {
+            Reader.CheckTime();
+            for(var p=new System.IO.DirectoryInfo(folder);p!=null;p=p.Parent)
+                if((p.Attributes & (System.IO.FileAttributes.Directory|System.IO.FileAttributes.ReparsePoint))
+                   !=System.IO.FileAttributes.Directory) throw Invalid();
+            CheckStop();
+        }
+        private void CheckStop() {
+            try { System.IO.File.GetAttributes(stop); }
+            catch(System.IO.FileNotFoundException) { return; }
+            throw Invalid();
+        }
+        private void CheckReservation() {
+            // The parent store holds bounds.pending with FileShare.None. A stale
+            // file, missing path or access error is not proof of an active writer.
+            if((System.IO.File.GetAttributes(reservation) &
+                (System.IO.FileAttributes.Directory|System.IO.FileAttributes.ReparsePoint))!=0) throw Invalid();
+            try {
+                using(var probe=System.IO.File.Open(reservation,System.IO.FileMode.Open,System.IO.FileAccess.Read,
+                    System.IO.FileShare.ReadWrite|System.IO.FileShare.Delete)) { }
+            } catch(System.IO.IOException e) {
+                if(e.HResult==unchecked((int)0x80070020)) return; // ERROR_SHARING_VIOLATION
+                throw;
+            }
+            throw Invalid();
+        }
+        private void CheckLease() {
+            CheckPaths();
+            if(!lease.CanWrite || lease.SafeFileHandle.IsClosed || lease.Length!=16) throw Invalid();
+            CheckReservation();
+        }
+        private void CheckOwner() {
+            CheckLease();
+            RequireForeground(root,process);
+            RequireProductReadCapacity(root,process);
+            productSession.RequireStarted(process,started);
+            RequireReadOwner(root,process,new IntPtr(table));
+            RequireInputScale(root);
+        }
+        private void CheckDocument() {
+            var current=ReadDocumentIdentityOnce(root,process);
+            if(current.Number!=document || current.Supplier!=supplier) throw Invalid();
+        }
+        private static GingerTabCandidate Copy(GingerTabCandidate t) {
+            return new GingerTabCandidate {Handle=t.Handle,Parent=t.Parent,X=t.X,Y=t.Y,Width=t.Width,Height=t.Height};
+        }
+        private void CheckGeometry() {
+            var live=TabCandidates(root,process);
+            if(live.Length!=3) throw Invalid();
+            Array.Sort(live,(a,b)=>a.X.CompareTo(b.X));
+            if(tabs==null) tabs=Array.ConvertAll(live,Copy);
+            for(int i=0;i<3;i++) {
+                var a=tabs[i]; var b=live[i];
+                if(a.Handle<=0 || a.Parent<=0 || a.Parent!=tabs[0].Parent ||
+                   a.Width<150 || a.Width>4096 || a.Height<16 || a.Height>40 ||
+                   a.Handle!=b.Handle || a.Parent!=b.Parent || a.X!=b.X || a.Y!=b.Y ||
+                   a.Width!=b.Width || a.Height!=b.Height) throw Invalid();
+                for(int j=0;j<i;j++) if(tabs[j].Handle==a.Handle) throw Invalid();
+            }
+        }
+        private void CheckSurface(GingerTabCandidate t) {
+            Reader.CheckTime();
+            CheckStop();
+            if(!lease.CanWrite || GetForegroundWindow()!=root) throw Invalid();
+            var handle=new IntPtr(t.Handle);
+            RequireReadOwner(root,process,handle);
+            Rectangle rect;
+            if(GetParent(handle).ToInt64()!=t.Parent || !GetWindowRect(handle,out rect) ||
+               rect.Left!=t.X || rect.Top!=t.Y || rect.Right-rect.Left!=t.Width || rect.Bottom-rect.Top!=t.Height)
+                throw Invalid();
+            RequireTabSurface(t);
+        }
+        private static double BlueRatio(byte[] rgb,int width,int height) {
+            int blue=0,total=0;
+            for(int y=2;y<height-2;y+=2) for(int x=4;x<width-4;x+=5) {
+                int k=3*(y*width+x);
+                if(rgb[k+2]>rgb[k]+30 && rgb[k+2]>rgb[k+1]+15) blue++;
+                total++;
+            }
+            return blue/(double)total;
+        }
+        private void CheckFrames(bool first) {
+            CheckGeometry();
+            int target=-1;
+            double[] ratios=new double[3];
+            for(int i=0;i<3;i++) {
+                var t=tabs[i];
+                CheckSurface(t);
+                var bytes=sample(Copy(t));
+                CheckSurface(t);
+                if(bytes==null || bytes.Length!=3*t.Width*t.Height) throw Invalid();
+                if(first) {
+                    reference[i]=(byte[])bytes.Clone();
+                    ratios[i]=BlueRatio(reference[i],t.Width,t.Height);
+                    CheckOwner();
+                    var result=recognize((byte[])bytes.Clone(),t.Width,t.Height);
+                    CheckOwner();
+                    if(result==null || result.Length!=1 || String.IsNullOrWhiteSpace(result[0] as string)) throw Invalid();
+                    if(NormalizeTabLabel((string)result[0])=="сопоставление - новые") {
+                        if(target!=-1) throw Invalid();
+                        target=i;
+                    }
+                } else {
+                    for(int j=0;j<bytes.Length;j++) if(bytes[j]!=reference[i][j]) throw Invalid();
+                }
+            }
+            CheckGeometry();
+            if(first) {
+                if(target<0) throw Invalid();
+                RequireSelectedTab(ratios[target],new[]{ratios[(target+1)%3],ratios[(target+2)%3]});
+            }
+        }
+        private object[] Inspect(string stage) {
+            CheckOwner();
+            if(reference==null) {
+                if(stage!="product_1_document") throw Invalid();
+                CheckDocument();
+                reference=new byte[3][];
+                CheckFrames(true);
+            }
+            // Re-sample all three frames after OCR and at every checkpoint, even
+            // when the same window and table handles survived a tab switch.
+            if(stage=="baseline_release") CheckDocument();
+            CheckFrames(false);
+            CheckLease();
+            return new object[]{new Dictionary<string,object>{
+                {"SessionId",id},{"ProcessId",process},{"StartedUtcTicks",started},
+                {"MainHandle",root.ToInt64()},{"TableHandle",table},
+                {"TabStatus","new_matching_tab_visually_selected"},{"LockHeld",true},
+                {"StopRequested",false},{"CanMatch",false},{"CanWrite",false}
+            }};
         }
     }
     private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true,bool allowAmbiguous=false,Action<string> progress=null,ProductReadBinding expected=null) {
@@ -1926,9 +2119,9 @@ public static class GingerMenuAccess {
 }
 '@
 
-function Read-GingerBaselinePacket([GingerMenuAccess+BaselineReader]$Reader) {
+function Read-GingerBaselinePacket([GingerMenuAccess+BaselineTabSession]$Session) {
     # Emit one complete payload only after the final session check. No file or command parameters.
-    $Reader.ReadPacket([Func[object,string]]{
+    $Session.Reader.ReadPacket([Func[object,string]]{
         param($payload)
         ConvertTo-Json -InputObject $payload -Depth 10 -Compress
     })

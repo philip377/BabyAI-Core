@@ -14,7 +14,7 @@ function Definition([string]$signature) {
     if($depth){throw 'Incomplete production definition'}
     $source.Substring($start,$end-$start)
 }
-$types=@('GingerSelectionEvidence','GingerProductRow','GingerProductBaseline','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode') |
+$types=@('GingerSelectionEvidence','GingerProductRow','GingerProductBaseline','GingerSelectedProduct','GingerPriceDocument','GingerMenuNode','GingerTabCandidate') |
     ForEach-Object {Definition "public sealed class $_ "}
 # Count only references stored on product rows. Do not retain the objects in the
 # counter or change the reader, its enumeration, or the pre-dispatch comparisons.
@@ -27,6 +27,7 @@ $methods=@('private sealed class ProductReadSession ','private static object[] E
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductValuesWithProgress(',
     'private static GingerProductRow[] ReadProductValuesWithProgress(','public static GingerProductBaseline ReadProductBaseline(',
     'private sealed class ProductReadBinding ','public sealed class BaselineReader ',
+    'public sealed class BaselineTabSession ','public static string NormalizeTabLabel(','public static void RequireSelectedTab(',
     'public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
     'private static void DispatchProductSelection(',
@@ -93,6 +94,7 @@ public static class Fixture {
     static IntPtr[] Windows(IntPtr root,uint p){return new[]{new IntPtr(OtherTable ? 3 : 2)};}
     static bool IsWindowVisible(IntPtr hwnd){return true;}
     static bool IsChild(IntPtr root,IntPtr hwnd){
+        if(root.ToInt32()==1 && hwnd.ToInt32()>=100 && hwnd.ToInt32()<=102)return TabFault!="foreign";
         return root==new IntPtr(1) && (hwnd==new IntPtr(2) || (OtherTable && hwnd==new IntPtr(3))) && windowFault!="detached" &&
             !(windowFault=="during rows" && valuesRead>=15*3) &&
             !(windowFault=="after rows" && documentReads>=2);
@@ -102,6 +104,30 @@ public static class Fixture {
         return windowFault=="destroyed" ? 0u : 1u;
     }
     static IAccessible Client(IntPtr hwnd){clientReads++;return table;}
+    public static string TabFault="";
+    private struct Rectangle { public int Left,Top,Right,Bottom; }
+    static IntPtr GetForegroundWindow(){return new IntPtr(FocusLost?0:1);}
+    static IntPtr GetParent(IntPtr tab){return new IntPtr(TabFault=="parent"?98:99);}
+    static bool GetWindowRect(IntPtr tab,out Rectangle rect){
+        int x=10+(tab.ToInt32()-100)*152;
+        rect=new Rectangle{Left=x,Top=20,Right=x+150,Bottom=TabFault=="resize"?37:36};
+        return TabFault!="unreadable";
+    }
+    static void RequireInputScale(IntPtr root){if(TabFault=="scale")throw new Exception("Test scale");}
+    static void RequireTabSurface(GingerTabCandidate tab){if(TabFault=="covered")throw new Exception("Test coverage");}
+    static GingerPriceDocument ReadDocumentIdentityOnce(IntPtr root,uint p){
+        return new GingerPriceDocument{Number="1",Supplier=TabFault=="document"?"different":"S"};
+    }
+    static GingerTabCandidate[] TabCandidates(IntPtr root,uint p){
+        var tabs=new GingerTabCandidate[3];
+        for(int i=0;i<3;i++)tabs[i]=new GingerTabCandidate{Handle=100+i,Parent=99,X=10+152*i,Y=20,Width=150,Height=16};
+        if(TabFault=="moved")tabs[1].Y++;
+        if(TabFault=="parent")tabs[2].Parent++;
+        if(TabFault=="duplicate")tabs[0].Handle=101;
+        if(TabFault=="missing")Array.Resize(ref tabs,2);
+        if(TabFault=="extra")Array.Resize(ref tabs,4);
+        return tabs;
+    }
     static void RequireWindow(IntPtr root,uint p){}
     static void RequireForeground(IntPtr root,uint p){
         if(++foregroundChecks==loseFocusAt || FocusLost)throw new InvalidOperationException("Synthetic foreground lost");
@@ -164,7 +190,7 @@ public static class Fixture {
     static void Reset(){
         GingerProductRow.Attached=0;preSelectChange=null;
         foregroundChecks=loseFocusAt=changedDocumentAt=0;
-        productSession=new ProductReadSession();BudgetExhausted=OtherTable=FocusLost=false;
+        productSession=new ProductReadSession();BudgetExhausted=OtherTable=FocusLost=false;TabFault="";
         capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));

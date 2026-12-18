@@ -28,9 +28,14 @@ function Read-ProductionMethod([string]$Signature) {
 }
 $nativeGuards=@(
     Read-ProductionMethod 'public static void RequireForeground('
+    Read-ProductionMethod 'private static void RequireTabSurface('
     Read-ProductionMethod 'public static void RequireTabTarget('
 )
-if(($nativeGuards -join '') -match 'DllImport|SendInput|CopyFromScreen|ActivateForRead'){throw 'Unexpected input/native import in extracted guards'}
+$tabChecks=@(
+    Read-ProductionMethod 'public static string NormalizeTabLabel('
+    Read-ProductionMethod 'public static void RequireSelectedTab('
+)
+if((($nativeGuards + $tabChecks) -join '') -match 'DllImport|SendInput|CopyFromScreen|ActivateForRead'){throw 'Unexpected input/native import in extracted guards'}
 $fixtureTypes=@'
 using System;
 using System.Collections.Generic;
@@ -53,6 +58,8 @@ public static class GingerMenuAccess {
         if(root.ToInt64()!=42 || process!=7) throw new Exception("Unexpected synthetic process/window");
     }
     public static string Normalize(string value) {return (value ?? "").Replace("&","").Trim().ToLowerInvariant();}
+'@ + [Environment]::NewLine + ($tabChecks -join [Environment]::NewLine) + @'
+
     public static void RequireWindow(IntPtr root,uint process) {Owner(root,process);WindowChecks++;Events.Add("window");}
     public static void RequireForeground(IntPtr root,uint process) {Owner(root,process);if(TargetFailure!="")throw new Exception(TargetFailure);}
     public static GingerPriceDocument ReadDocumentIdentity(IntPtr root,uint process) {
@@ -186,6 +193,7 @@ function Read-TabFrame($Tab,[string]$Name) {
     } elseif($scenario.AlreadySelected -and $index -eq $scenario.TargetIndex) {$blue=0.8}
     $hash='pixels-'+$index
     if($scenario.ChangedPixelFrame -ceq $Name){$hash='changed-'+$index}
+    if($scenario.CaseOnlyPixelFrame -ceq $Name){$hash=$hash.ToUpperInvariant()}
     Change-SyntheticState ('after:'+$Name)
     [GingerMenuAccess]::RequireTabTarget($window,$processId,$Tab)
     Change-SyntheticState ('return:'+$Name)
@@ -220,7 +228,7 @@ function Invoke-SelectionCase {
     $script:cases++
     $script:frameNames=[Collections.Generic.List[string]]::new()
     $script:ocrCalls=0;$script:waits=0
-    $scenario=@{BusyReads=0;AlreadySelected=$false;TargetIndex=1;Changes=@{};ChangedPixelFrame='';Labels='exact';OcrFailure=$false;WrongAfterBlue=$false;OtherAfterBlue=$false}
+    $scenario=@{BusyReads=0;AlreadySelected=$false;TargetIndex=1;Changes=@{};ChangedPixelFrame='';CaseOnlyPixelFrame='';Labels='exact';OcrFailure=$false;WrongAfterBlue=$false;OtherAfterBlue=$false}
     foreach($key in $Options.Keys){$scenario[$key]=$Options[$key]}
     if($Options.ContainsKey('InitialNumber')){[GingerMenuAccess]::Number=$Options.InitialNumber}
     if($Options.ContainsKey('InitialSupplier')){[GingerMenuAccess]::Supplier=$Options.InitialSupplier}
@@ -318,6 +326,7 @@ try {
         foreach($frame in 'recheck-0','recheck-1','recheck-2') {
             [void](Invoke-SelectionCase "changed $frame selected=$selected" @{ChangedPixelFrame=$frame;AlreadySelected=$selected} -Failure 'Tab pixels changed')
         }
+        [void](Invoke-SelectionCase "case-only hash change selected=$selected" @{CaseOnlyPixelFrame='recheck-1';AlreadySelected=$selected} -Failure 'Tab pixels changed')
         foreach($option in 'WrongAfterBlue','OtherAfterBlue') {
             $options=@{AlreadySelected=$selected};$options[$option]=$true
             [void](Invoke-SelectionCase "$option selected=$selected" $options -Failure 'Selected-tab appearance not verified' -ExpectedClicks ([int](-not $selected)) -PostFailure)

@@ -75,8 +75,9 @@ internal static class BaselineStoreTests
             using var a = new Attempt();
             var owner = new GingerBaselineOwner(5, DateTime.FromFileTimeUtc(123).Ticks, 1, 2, "1", "S", 500);
             var store = new GingerBaselineStore(a.Root, owner, () => owner);
-            store.Publish(id =>
+            byte[] RunDriver(Attempt attempt, Guid id, bool revokeTab)
             {
+                attempt.Session = id;
                 var start = new ProcessStartInfo
                 {
                     FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
@@ -86,11 +87,13 @@ internal static class BaselineStoreTests
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 };
                 foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                         "-File", fixture, "-SessionId", id.ToString("N"), "-ExpectedBits",
+                         "-File", fixture, "-SessionId", id.ToString("N"), "-TestRoot", attempt.Root, "-ExpectedBits",
                          system == "SysWOW64" ? "32" : "64" }) start.ArgumentList.Add(arg);
+                if (revokeTab) start.ArgumentList.Add("-RevokeTab");
                 return GingerDiagnostics.RunBaselineAsync(start, TimeSpan.FromSeconds(90), CancellationToken.None)
                     .GetAwaiter().GetResult();
-            });
+            }
+            store.Publish(id => RunDriver(a, id, false));
             var verified = store.ReadVerified();
             var rows = verified.Before.GetProperty("rows");
             if (rows.GetArrayLength() != 500 ||
@@ -99,6 +102,21 @@ internal static class BaselineStoreTests
                 rows[499].GetProperty("Observation").GetProperty("Title").GetString() != "item-500")
                 throw new Exception("Synthetic driver snapshot format changed");
             Console.WriteLine($"PASS: {system} synthetic driver to disk and back, 500 rows");
+
+            using var interrupted = new Attempt();
+            var blocked = new GingerBaselineStore(interrupted.Root, owner, () => owner);
+            try
+            {
+                blocked.Publish(id => RunDriver(interrupted, id, true));
+                throw new Exception("Published after a tab switch");
+            }
+            catch (InvalidDataException) { }
+            if (!File.Exists(Path.Combine(interrupted.Root, "bounds.pending")) ||
+                !File.Exists(Path.Combine(interrupted.Folder, "reader.lock")) ||
+                File.Exists(interrupted.Bounds) || File.Exists(interrupted.Before) || File.Exists(interrupted.Baseline))
+                throw new Exception("Unexpected files after a tab switch");
+            Refuse("switched tab", () => blocked.ReadVerified());
+            Console.WriteLine($"PASS: {system} switched tab interrupts driver without publishing files");
         }
     }
 

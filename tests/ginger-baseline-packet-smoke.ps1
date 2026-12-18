@@ -1,5 +1,6 @@
 # Test-only transport between the in-memory MSAA fixture and the .NET baseline store.
-param([Parameter(Mandatory)][guid]$SessionId,[ValidateSet(32,64)][int]$ExpectedBits=([IntPtr]::Size*8))
+param([Parameter(Mandatory)][guid]$SessionId,[ValidateSet(32,64)][int]$ExpectedBits=([IntPtr]::Size*8),
+      [string]$TestRoot,[switch]$RevokeTab)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
@@ -9,11 +10,15 @@ $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows/ging
 $start=$source.IndexOf('function Read-GingerBaselinePacket(', [StringComparison]::Ordinal)
 $end=$source.IndexOf('function Open-GingerPriceList(', [StringComparison]::Ordinal)
 if($start -lt 0 -or $end -le $start){throw 'Missing packet encoder'}
-$encoder=$source.Substring($start,$end-$start).Replace('[GingerMenuAccess+BaselineReader]','[Fixture+BaselineReader]')
+$encoder=$source.Substring($start,$end-$start).Replace('[GingerMenuAccess+BaselineTabSession]','[Fixture+BaselineTabSession]')
 if($encoder -match 'Get-Process|GingerMenuAccess|DllImport|SendInput|Add-Type|Start-Process'){throw 'Unexpected desktop dependency'}
 . ([scriptblock]::Create($encoder))
 
 $created=[DateTime]::FromFileTimeUtc(123).Ticks
+if($RevokeTab){
+    & (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot -RevokeTab
+    return
+}
 function Invoke-SyntheticPacket([string]$Fault,[string]$At) {
     [Fixture]::SetUpWideTable()
     [Fixture]::SetPacketRow()
@@ -62,7 +67,9 @@ function Invoke-SyntheticPacket([string]$Fault,[string]$At) {
     $reader=[Fixture+BaselineReader]::new($SessionId,5,$expectedStart,1,2,'1','S',500,$deadline,$inspect)
     $result=[Collections.Generic.List[string]]::new()
     $failed=$false
-    try { Read-GingerBaselinePacket $reader | ForEach-Object {$result.Add($_)} }
+    # Isolate low-level callback failures. Only a verified tab session can use the production encoder.
+    $encode=[Func[object,string]]{param($payload) return 'synthetic'}
+    try { $reader.ReadPacket($encode) | ForEach-Object {$result.Add($_)} }
     catch {
         if(!$Fault){throw}
         $failed=$true
@@ -70,7 +77,7 @@ function Invoke-SyntheticPacket([string]$Fault,[string]$At) {
     $reads=[Fixture]::valuesRead
     $samples=$stages.Count
     $repeated=$false
-    try { $null=Read-GingerBaselinePacket $reader; $repeated=$true }catch{}
+    try { $null=$reader.ReadPacket($encode); $repeated=$true }catch{}
     if($repeated -or $samples -ne $stages.Count -or $reads -ne [Fixture]::valuesRead -or
        [Fixture]::Fetches -gt 2 -or [Fixture]::Selects -ne 0){throw 'Repeated read or unexpected input'}
     if($Fault){
@@ -97,4 +104,5 @@ foreach($stage in @('product_1_document','product_1_table','product_1_rows','pro
         'baseline_check','baseline_encode','baseline_release')){
     Invoke-SyntheticPacket 'stop' $stage
 }
-Invoke-SyntheticPacket '' ''
+$null=Invoke-SyntheticPacket '' ''
+& (Join-Path $PSScriptRoot 'ginger-baseline-tab-smoke.ps1') -SessionId $SessionId -TestRoot $TestRoot
