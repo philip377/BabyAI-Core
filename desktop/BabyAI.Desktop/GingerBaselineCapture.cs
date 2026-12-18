@@ -11,7 +11,8 @@ internal sealed record GingerBaselineObservation(GingerBaselineOwner Owner, bool
 // A single read-only operation. No recovery, navigation, input or write path.
 // The observer must be bounded and safe to call from a worker thread.
 internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner expected, bool use32Bit,
-    Func<GingerProbeBudget, GingerBaselineObservation?> inspect)
+    Func<GingerProbeBudget, GingerBaselineObservation?> inspect,
+    Func<GingerProbeBudget, bool>? processCurrent = null)
 {
     private int attempted;
 
@@ -47,10 +48,32 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
                 HasReadCapacity: true, CanMatch: false, CanWrite: false } ? state.Owner : null;
         }
 
+        // A child stalled inside a table call cannot reach its own next group
+        // checkpoint. Sample only process metadata, separately from the STOP timer.
+        async Task WatchProcessAsync(PeriodicTimer timer, Func<GingerProbeBudget, bool> current)
+        {
+            try
+            {
+                while (await timer.WaitForNextTickAsync().ConfigureAwait(false))
+                {
+                    Remaining();
+                    if (!current(budget)) throw new InvalidDataException();
+                }
+            }
+            catch
+            {
+                // A failed check also invalidates a racing host result.
+                stop.Cancel();
+                throw;
+            }
+        }
+
         async Task<byte[]> ReadAsync(Guid session)
         {
             Remaining();
             var request = new GingerBaselineRequest(session, root, expected, budget.DeadlineUtcTicks);
+            using var timer = processCurrent is null ? null : new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+            var watch = timer is null ? Task.CompletedTask : WatchProcessAsync(timer, processCurrent!);
             try
             {
                 return await GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token).ConfigureAwait(false);
@@ -59,6 +82,13 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
             {
                 budget.Report(GingerReadFailure.AccessibilityRpc);
                 throw;
+            }
+            finally
+            {
+                // Join even a sample already in progress before validation,
+                // the next view or lease disposal can use the platform again.
+                timer?.Dispose();
+                await watch.ConfigureAwait(false);
             }
         }
 
@@ -73,6 +103,10 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
                     Remaining();
                     store.CheckReadingAllowed();
                 }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // A different guard already cancelled the host. Preserve its failure.
             }
             catch
             {

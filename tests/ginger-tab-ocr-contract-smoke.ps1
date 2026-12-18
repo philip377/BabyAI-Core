@@ -453,7 +453,11 @@ foreach($contract in @(
         'varstate=inspect(budget);',
         'budget.Revoked.UnsafeRegister(_=>{budget.Report(GingerReadFailure.PermissionRevoked);stop.Cancel();},null)',
         'newGingerBaselineRequest(session,root,expected,budget.DeadlineUtcTicks)',
-        'GingerBaselineHost.RunAsync(request,use32Bit,Remaining(),stop.Token)',
+        'usingvartimer=processCurrentisnull?null:newPeriodicTimer(TimeSpan.FromMilliseconds(500));',
+        'varwatch=timerisnull?Task.CompletedTask:WatchProcessAsync(timer,processCurrent!);try{returnawaitGingerBaselineHost.RunAsync(request,use32Bit,Remaining(),stop.Token)',
+        'while(awaittimer.WaitForNextTickAsync().ConfigureAwait(false)){Remaining();if(!current(budget))thrownewInvalidDataException();}}catch{stop.Cancel();throw;}',
+        'finally{timer?.Dispose();awaitwatch.ConfigureAwait(false);}',
+        'usingvartimer=newPeriodicTimer(TimeSpan.FromMilliseconds(100));varwatch=WatchAsync(store,timer);',
         'store.CheckReadingAllowed();Remaining();returnresult;',
         'finally{revocation.Dispose();}')},
     @{Source=$leaseSource; Required=@(
@@ -599,9 +603,21 @@ foreach($file in $sources){
         # Limit the coordinator to the verified composition. Count calls
         # independently of local variable names or the layout of its source.
         $code=$code -replace '(?m)^\s*//.*$',''
+        # Exempt exactly one fail-closed sample. No catch or other provider call
+        # is allowed anywhere else in the coordinator.
+        $compact=$code -replace '\s+',''
+        $guard='boolProcessCurrent(GingerProbeBudgetbudget){GingerProcessSample?sample;try{sample=platform.ProcessSample(target.ProcessId,budget);}catch{sample=null;}budget.Remaining();returnsampleisnotnull&&sample.Matches(target,budget);}'
+        if([regex]::Matches($compact,[regex]::Escape($guard)).Count -ne 1 -or
+           [regex]::Matches($compact,'ProcessCurrent').Count -ne 2 -or
+           [regex]::Matches($compact,'catch').Count -ne 1 -or
+           !$compact.Contains('newGingerBaselineCapture(root,expected,use32Bit,Inspect,ProcessCurrent);')){
+            throw 'The isolated host must use only the bounded process sample for the original target'
+        }
+        $code=$code -creplace 'catch\s*{\s*sample\s*=\s*null;\s*}', ''
         $allowed=@('GingerBaselineOperation','RunAsync','RunAsync','Exchange','InvalidDataException',
             'Inspect','GingerObservedTarget','Acquire','GingerBaselineView','GingerBaselineViewSource',
             'GingerBaselineObserver','GingerBaselineProofs','Inspect','Remaining','BindCapture',
+            'ProcessCurrent','ProcessSample','Remaining','Matches',
             'GingerBaselineCapture','ConfigureAwait','Dispose')
         $calls=@([regex]::Matches($code,'\b(\w+)\s*\(') | ForEach-Object {$_.Groups[1].Value} |
             Where-Object {$_ -cnotin @('if','return')})

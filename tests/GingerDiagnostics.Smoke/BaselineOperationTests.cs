@@ -9,7 +9,7 @@ internal static class BaselineOperationTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromMinutes(3);
 
-    internal sealed class Scenario : IGingerReadAuthority, IDisposable
+    internal sealed class Scenario : IGingerReadAuthority, IGingerBaselinePlatform, IDisposable
     {
         private readonly DirectoryInfo locks = Directory.CreateTempSubdirectory("unix-op-lock-");
         private readonly Guid id = Guid.NewGuid();
@@ -27,6 +27,9 @@ internal static class BaselineOperationTests
         internal DateTimeOffset Expires = DateTimeOffset.UtcNow.Add(Limit);
         internal Func<GingerReadDecision, GingerReadDecision?> Decide = decision => decision;
         internal Action? OnBind;
+        internal Func<GingerProbeBudget, GingerProcessSample?>? DuringRead;
+        internal int WatchSamples, Sampling;
+        private GingerProbeBudget? watchBudget;
 
         internal Scenario(bool x86, string prefix = "unix-op-")
         {
@@ -34,7 +37,34 @@ internal static class BaselineOperationTests
             target = new(5, 123, 42, 43, x86);
             Platform = new(target);
             Operation = new(Root.FullName, locks.FullName, id,
-                new(5, 123, 42, 43, "500", "Тест 🌸", 500), x86, Platform, Bind);
+                new(5, 123, 42, 43, "500", "Тест 🌸", 500), x86, this, Bind);
+        }
+
+        public GingerProcessSample? ProcessSample(int pid, GingerProbeBudget budget)
+        {
+            // The main read uses the already-bound capture budget. Observation
+            // three starts with a new, unbound budget before its fifth decision.
+            if (Volatile.Read(ref Calls) != 4 || budget.Revoked != Revocation.Token)
+                return Platform.ProcessSample(pid, budget);
+
+            if (Interlocked.Increment(ref Sampling) != 1 || pid != target.ProcessId ||
+                (watchBudget ??= budget) != budget || budget == previous || Platform.Windows != 34)
+                throw new Exception("Overlapping, rebound or misplaced process probe");
+            try
+            {
+                budget.Remaining();
+                Interlocked.Increment(ref WatchSamples);
+                var sample = Volatile.Read(ref DuringRead);
+                return sample is null ? Platform.Process : sample(budget);
+            }
+            finally { Interlocked.Decrement(ref Sampling); }
+        }
+
+        public GingerWindowSample? WindowSample(GingerProcessSample process, long table, GingerProbeBudget budget)
+        {
+            if (Volatile.Read(ref Sampling) != 0 || budget == watchBudget)
+                throw new Exception("Window access from or during the process watch");
+            return Platform.WindowSample(process, table, budget);
         }
 
         private IGingerReadAuthority Bind(Guid key)
@@ -65,10 +95,11 @@ internal static class BaselineOperationTests
 
         internal async Task RefuseReplay()
         {
-            var counts = (Bindings, Calls, Platform.Processes, Platform.Windows);
+            var counts = (Bindings, Calls, Platform.Processes, Platform.Windows, WatchSamples);
             try { await Operation.RunAsync(Limit, default); throw new Exception("Reused operation"); }
             catch (InvalidDataException) { }
-            if ((Bindings, Calls, Platform.Processes, Platform.Windows) != counts)
+            if (Volatile.Read(ref Sampling) != 0 ||
+                (Bindings, Calls, Platform.Processes, Platform.Windows, WatchSamples) != counts)
                 throw new Exception("Replay reached the authority or platform");
         }
 

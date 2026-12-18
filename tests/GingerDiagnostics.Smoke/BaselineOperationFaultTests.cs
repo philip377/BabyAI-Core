@@ -6,7 +6,9 @@ using BabyAI.Desktop;
 [SupportedOSPlatform("windows")]
 internal static class BaselineOperationFaultTests
 {
-    private static async Task Interrupt(bool x86, bool revoke)
+    private enum Fault { Revoke, Rpc, AtLimit, AboveLimit, NoMetrics, NewPid, NewStart, Missing, Error, Stop, Cancel }
+
+    private static async Task Interrupt(bool x86, Fault fault)
     {
         using var scenario = new BaselineOperationTests.Scenario(x86, "unix-op-fault-" + Guid.NewGuid().ToString("N") + "-");
         string key = @"Local\" + scenario.Root.Name;
@@ -16,7 +18,9 @@ internal static class BaselineOperationFaultTests
         using var map = MemoryMappedFile.CreateNew(key + "-state", 24);
         using var state = map.CreateViewAccessor(0, 24);
         // Mode, first-read checkpoint count, PID, position, bitness, HRESULT.
-        state.Write(0, revoke ? 0 : 1);
+        bool rpc = fault == Fault.Rpc;
+        state.Write(0, rpc ? 1 : 0);
+        using var finishSample = new ManualResetEventSlim();
         string pending = Path.Combine(scenario.Root.FullName, "bounds.pending");
         using var caller = new CancellationTokenSource();
         var limit = TimeSpan.FromSeconds(60);
@@ -33,28 +37,77 @@ internal static class BaselineOperationFaultTests
             BaselineLeaseTests.MustBeExclusive(scenario.LockPath);
             BaselineLeaseTests.MustBeExclusive(pending);
             var samples = (scenario.Platform.Processes, scenario.Platform.Windows);
-            if (revoke) scenario.Revocation.Cancel();
-            else release.Set();
+            if (samples != (34, 34)) throw new Exception("Incomplete independent observations");
+            // Do not release the blocked child to report the new state. First prove
+            // that a sample just under the limit (or above it on x64) was accepted.
+            const long limitBytes = 1792L * 1024 * 1024;
+            var valid = scenario.Platform.Process with { VirtualBytes = x86 ? limitBytes - 1 : limitBytes + 1 };
+            int probes = 0;
+            var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            GingerProcessSample? Sample(GingerProbeBudget budget)
+            {
+                if (Interlocked.Increment(ref probes) == 1) return valid;
+                changed.TrySetResult();
+                if (fault == Fault.Stop && !finishSample.Wait(TimeSpan.FromSeconds(10)))
+                    throw new Exception("Sample gate timed out");
+                return fault switch
+                {
+                    Fault.AtLimit => valid with { VirtualBytes = limitBytes },
+                    Fault.AboveLimit => valid with { VirtualBytes = limitBytes + 1 },
+                    Fault.NoMetrics => valid with { VirtualBytes = 0 },
+                    Fault.NewPid => valid with { ProcessId = 6, VirtualBytes = limitBytes },
+                    Fault.NewStart => valid with { Started = 124, VirtualBytes = limitBytes },
+                    Fault.Missing => null,
+                    Fault.Error => throw new TimeoutException("synthetic-secret 0x80010100"),
+                    _ => valid
+                };
+            }
+            Volatile.Write(ref scenario.DuringRead, Sample);
+            await changed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (fault == Fault.Revoke) scenario.Revocation.Cancel();
+            if (fault == Fault.Cancel) caller.Cancel();
+            if (rpc) release.Set();
+            if (fault == Fault.Stop)
+            {
+                // STOP must kill the child independently of a slow process sample.
+                File.WriteAllText(Path.Combine(scenario.Root.FullName, "STOP"), "test");
+                await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                if (read.IsCompleted || scenario.Sampling != 1) throw new Exception("Detached process watch");
+                BaselineLeaseTests.MustBeExclusive(scenario.LockPath);
+                BaselineLeaseTests.MustBeExclusive(pending);
+                finishSample.Set();
+            }
             try
             {
                 await read.WaitAsync(TimeSpan.FromSeconds(5));
                 throw new Exception("A partial first read yielded a result");
             }
-            catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+            catch (OperationCanceledException ex) when (fault == Fault.Cancel && ex.CancellationToken == caller.Token) { }
+            catch (Exception ex) when (fault != Fault.Cancel && ex is (InvalidDataException or InvalidOperationException))
             {
-                BaselineOperationTests.VerifyReason(ex, revoke
-                    ? GingerReadFailure.PermissionRevoked : GingerReadFailure.AccessibilityRpc);
+                BaselineOperationTests.VerifyReason(ex, fault switch
+                {
+                    Fault.Revoke => GingerReadFailure.PermissionRevoked,
+                    Fault.Rpc => GingerReadFailure.AccessibilityRpc,
+                    Fault.AtLimit or Fault.AboveLimit => GingerReadFailure.AddressSpace,
+                    Fault.NoMetrics => GingerReadFailure.MetricsUnavailable,
+                    Fault.NewPid or Fault.NewStart => GingerReadFailure.ProcessChanged,
+                    _ => GingerReadFailure.Unknown
+                });
                 if (ex.InnerException != null || ex.ToString().Contains("synthetic-secret") ||
                     ex.ToString().Contains(scenario.Root.FullName))
                     throw new Exception("Main worker failure exposed private data");
             }
-            if (!child.HasExited || caller.IsCancellationRequested || scenario.Revocation.IsCancellationRequested != revoke ||
-                state.ReadInt32(20) != (revoke ? 0 : unchecked((int)0x80010100)))
+            if (!child.HasExited || caller.IsCancellationRequested != (fault == Fault.Cancel) ||
+                scenario.Revocation.IsCancellationRequested != (fault == Fault.Revoke) ||
+                state.ReadInt32(20) != (rpc ? unchecked((int)0x80010100) : 0) ||
+                (!rpc && release.WaitOne(0)) || scenario.Sampling != 0 || scenario.WatchSamples < 2)
                 throw new Exception("Unexpected host failure, cancellation or lifetime");
             await scenario.RefuseReplay();
             if (state.ReadInt32(4) != 1 || scenario.Calls != 4 ||
                 (scenario.Platform.Processes, scenario.Platform.Windows) != samples ||
-                scenario.Root.EnumerateFiles().Single().FullName != pending ||
+                scenario.Root.EnumerateFiles().Where(f => fault != Fault.Stop || f.Name != "STOP").Single().FullName != pending ||
+                (fault == Fault.Stop && !File.Exists(Path.Combine(scenario.Root.FullName, "STOP"))) ||
                 scenario.Root.EnumerateDirectories().Single().EnumerateFileSystemInfos().Any())
                 throw new Exception("Failed first read was repeated or published data");
             using var unlocked = File.Open(scenario.LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -63,6 +116,7 @@ internal static class BaselineOperationFaultTests
         }
         finally
         {
+            finishSample.Set();
             caller.Cancel();
             release.Set();
             try { await read; } catch { /* The original fault or failed assertion is reported above. */ }
@@ -108,8 +162,10 @@ internal static class BaselineOperationFaultTests
     {
         foreach (bool x86 in new[] { false, true })
         {
-            await Interrupt(x86, revoke: true);
-            await Interrupt(x86, revoke: false);
+            await Interrupt(x86, Fault.Revoke);
+            await Interrupt(x86, Fault.Rpc);
+            await Interrupt(x86, Fault.NewStart);
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit blocked main reader, fresh process checks and reused PID");
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit distinct revocation and numeric RPC causes in the complete operation");
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit main reader at synthetic row 325, grant revoked while blocked and 0x80010100, no retry or publication");
             await RejectSecondRead(x86, 1); // Numeric RPC failure at row 325.
@@ -117,5 +173,10 @@ internal static class BaselineOperationFaultTests
             await RejectSecondRead(x86, 3); // Complete second read with a different selection.
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit production packet algorithm");
         }
+        foreach (var fault in new[] { Fault.AtLimit, Fault.AboveLimit, Fault.NoMetrics, Fault.NewPid,
+                     Fault.Missing, Fault.Error, Fault.Stop, Fault.Cancel })
+            await Interrupt(true, fault);
+        Console.WriteLine("PASS: blocked x86 reader at threshold and adjacent bytes, unavailable metrics, " +
+            "new PID, absent and throwing process source, independent STOP and caller cancellation");
     }
 }
