@@ -26,7 +26,7 @@ $methods=@('private sealed class ProductReadSession ','private static object[] E
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductValuesWithProgress(',
     'private static GingerProductRow[] ReadProductValuesWithProgress(','public static GingerProductBaseline ReadProductBaseline(',
-    'private sealed class ProductReadBinding ',
+    'private sealed class ProductReadBinding ','public sealed class BaselineReader ',
     'public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
     'private static void DispatchProductSelection(',
@@ -71,10 +71,14 @@ public static class Fixture {
     static int capacityReads,blockAt,documentReads;
     static int foregroundChecks,loseFocusAt,changedDocumentAt;
     public static int valuesRead;
-    static ProductReadSession session;
+    static ProductReadSession productSession;
+    public static bool BudgetExhausted,OtherTable,FocusLost;
+    public static int Selects { get {return selects;} }
+    public static int Fetches { get {return rowFetches;} }
+    public static int CapacitySamples { get {return capacityReads;} }
     static void RequireProductReadCapacity(IntPtr root,uint p){
         capacityReads++;
-        session.Check(p,123,true,(capacityReads==blockAt ? 1900L : 900L)*1048576);
+        productSession.Check(p,123,true,(capacityReads==blockAt || BudgetExhausted ? 1900L : 900L)*1048576);
     }
     static int? forcedHresult,forcedObtained;
     static bool throwRpc;
@@ -86,10 +90,10 @@ public static class Fixture {
     static readonly System.Diagnostics.Stopwatch sinceFirstRead=new System.Diagnostics.Stopwatch();
     static IAccessible Node(int role,params object[] children){return new IAccessible{Role=role,Children=children};}
     static void Check(bool ok,string message){checks++;if(!ok)throw new Exception(message);}
-    static IntPtr[] Windows(IntPtr root,uint p){return new[]{new IntPtr(2)};}
+    static IntPtr[] Windows(IntPtr root,uint p){return new[]{new IntPtr(OtherTable ? 3 : 2)};}
     static bool IsWindowVisible(IntPtr hwnd){return true;}
     static bool IsChild(IntPtr root,IntPtr hwnd){
-        return root==new IntPtr(1) && hwnd==new IntPtr(2) && windowFault!="detached" &&
+        return root==new IntPtr(1) && (hwnd==new IntPtr(2) || (OtherTable && hwnd==new IntPtr(3))) && windowFault!="detached" &&
             !(windowFault=="during rows" && valuesRead>=15*3) &&
             !(windowFault=="after rows" && documentReads>=2);
     }
@@ -100,7 +104,7 @@ public static class Fixture {
     static IAccessible Client(IntPtr hwnd){clientReads++;return table;}
     static void RequireWindow(IntPtr root,uint p){}
     static void RequireForeground(IntPtr root,uint p){
-        if(++foregroundChecks==loseFocusAt)throw new InvalidOperationException("Synthetic foreground lost");
+        if(++foregroundChecks==loseFocusAt || FocusLost)throw new InvalidOperationException("Synthetic foreground lost");
     }
     static void GetClassNameW(IntPtr hwnd,StringBuilder cls,int capacity){cls.Append("Table");}
     static GingerPriceDocument ReadPriceDocument(IntPtr root,uint p){
@@ -160,7 +164,8 @@ public static class Fixture {
     static void Reset(){
         GingerProductRow.Attached=0;preSelectChange=null;
         foregroundChecks=loseFocusAt=changedDocumentAt=0;
-        session=new ProductReadSession();capacityReads=blockAt=documentReads=valuesRead=0;
+        productSession=new ProductReadSession();BudgetExhausted=OtherTable=FocusLost=false;
+        capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));
         for(int i=0;i<3;i++)((IAccessible)header.Children[i]).Text=((char)('A'+i)).ToString();
@@ -196,6 +201,10 @@ public static class Fixture {
             ((IAccessible)cells[1]).Text="price-"+i;
             ((IAccessible)cells[2]).Text="link-"+i;
         }
+    }
+    public static void SetPacketRow(){
+        var cells=((IAccessible)table.Children[2]).Children;
+        ((IAccessible)cells[0]).Text="\u0422\u0435\u0441\u0442 \u2116 2 \u2014 \u0451 \ud83c\udf38";
     }
     static void CheckBaseline(){
         var root=new IntPtr(1);

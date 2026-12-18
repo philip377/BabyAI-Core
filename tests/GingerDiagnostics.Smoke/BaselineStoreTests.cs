@@ -73,7 +73,7 @@ internal static class BaselineStoreTests
         foreach (var system in new[] { "System32", "SysWOW64" })
         {
             using var a = new Attempt();
-            var owner = new GingerBaselineOwner(5, 9_000_000_001, 1, 2, "1", "S", 500);
+            var owner = new GingerBaselineOwner(5, DateTime.FromFileTimeUtc(123).Ticks, 1, 2, "1", "S", 500);
             var store = new GingerBaselineStore(a.Root, owner, () => owner);
             store.Publish(id =>
             {
@@ -86,15 +86,16 @@ internal static class BaselineStoreTests
                     StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
                 };
                 foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                         "-File", fixture, "-SessionId", id.ToString("N") }) start.ArgumentList.Add(arg);
-                var packet = GingerDiagnostics.RunAsync(start, TimeSpan.FromSeconds(90), CancellationToken.None)
+                         "-File", fixture, "-SessionId", id.ToString("N"), "-ExpectedBits",
+                         system == "SysWOW64" ? "32" : "64" }) start.ArgumentList.Add(arg);
+                return GingerDiagnostics.RunBaselineAsync(start, TimeSpan.FromSeconds(90), CancellationToken.None)
                     .GetAwaiter().GetResult();
-                return Encoding.UTF8.GetBytes(packet);
             });
             var verified = store.ReadVerified();
             var rows = verified.Before.GetProperty("rows");
             if (rows.GetArrayLength() != 500 ||
                 !JsonElement.DeepEquals(rows[0].GetProperty("Observation"), verified.Baseline.GetProperty("source")) ||
+                rows[1].GetProperty("Observation").GetProperty("Title").GetString() != "Тест № 2 — ё 🌸" ||
                 rows[499].GetProperty("Observation").GetProperty("Title").GetString() != "item-500")
                 throw new Exception("Synthetic driver snapshot format changed");
             Console.WriteLine($"PASS: {system} synthetic driver to disk and back, 500 rows");

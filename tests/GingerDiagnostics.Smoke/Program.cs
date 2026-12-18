@@ -151,6 +151,55 @@ var output = await GingerDiagnostics.RunAsync(Command("[Console]::Out.Write('ok'
     TimeSpan.FromSeconds(10), CancellationToken.None);
 if (output != "ok") throw new Exception("Output was not captured");
 
+static async Task TestBaselineTransport()
+{
+    static string Emit(byte[] bytes) =>
+        $"$b=[Convert]::FromBase64String('{Convert.ToBase64String(bytes)}'); " +
+        "$s=[Console]::OpenStandardOutput(); $s.Write($b,0,$b.Length); $s.Flush(); ";
+
+    static async Task Reject<T>(string command, TimeSpan? timeout = null, CancellationToken token = default) where T : Exception
+    {
+        try { await GingerDiagnostics.RunBaselineAsync(Command(command), timeout ?? TimeSpan.FromSeconds(10), token); }
+        catch (Exception ex) when (ex is T)
+        {
+            if (ex.ToString().Contains("synthetic-packet") || ex.GetBaseException() is DecoderFallbackException)
+                throw new Exception("Baseline error exposed child output");
+            return;
+        }
+        throw new Exception("Accepted failed baseline transport");
+    }
+
+    var valid = Encoding.UTF8.GetBytes("{\"sample\":\"synthetic-packet Я 🚀\"}\r\n");
+    var packet = await GingerDiagnostics.RunBaselineAsync(Command(Emit(valid)), TimeSpan.FromSeconds(10), CancellationToken.None);
+    if (!packet.SequenceEqual(valid)) throw new Exception("Baseline bytes changed");
+    await Reject<InvalidDataException>(Emit([.. valid, 0xC0, 0x80]));
+    await Reject<InvalidDataException>(Emit([.. valid, 0xE2, 0x82]));
+    await Reject<InvalidDataException>(Emit([0xEF, 0xBB, 0xBF, .. valid]));
+    foreach (var encoding in new[] { Encoding.Unicode, Encoding.BigEndianUnicode })
+    {
+        var utf16 = encoding.GetBytes("{}");
+        await Reject<InvalidDataException>(Emit([.. encoding.GetPreamble(), .. utf16]));
+        await Reject<InvalidDataException>(Emit(utf16));
+    }
+    await Reject<InvalidOperationException>(Emit(valid) + "[Console]::Error.Write('synthetic-packet'); exit 7");
+    await Reject<InvalidOperationException>(Emit(valid) + "[Console]::Error.Write('synthetic-packet'); exit 0");
+    await Reject<InvalidDataException>("exit 0");
+    var partial = Emit(valid) + "Start-Sleep -Seconds 60";
+    await Reject<TimeoutException>(partial, TimeSpan.FromSeconds(2));
+    using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+    await Reject<OperationCanceledException>(partial, token: cancel.Token);
+
+    const string boundary = "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " +
+        "[Console]::Out.Write(([string][char]0x42F * 3999998) + [Environment]::NewLine); ";
+    var exact = await GingerDiagnostics.RunBaselineAsync(Command(boundary), TimeSpan.FromSeconds(10), CancellationToken.None);
+    if (exact.Length != 7_999_998 || exact[^2] != 13 || exact[^1] != 10)
+        throw new Exception("Baseline character limit or CRLF changed");
+    await Reject<InvalidDataException>(boundary + "[Console]::Out.Write('x')");
+    Console.WriteLine("PASS: strict UTF-8 baseline output, character bound, nonzero exit, timeout and cancellation");
+}
+
+await TestBaselineTransport();
+
 async Task MustFail(string command, TimeSpan timeout, CancellationToken token)
 {
     var failed = false;

@@ -32,9 +32,17 @@ public static class CapacityFixture {
     }
     public static void Run() {
         uint self;
-        using(var host=System.Diagnostics.Process.GetCurrentProcess()) self=(uint)host.Id;
+        long started;
+        using(var host=System.Diagnostics.Process.GetCurrentProcess()) {
+            self=(uint)host.Id; started=host.StartTime.ToUniversalTime().Ticks;
+        }
         RequireProductReadCapacity(new IntPtr(1),self);
         RequireProductReadCapacity(new IntPtr(1),self);
+        productSession.RequireStarted(self,started);
+        bool rejected=false;
+        try {productSession.RequireStarted(self,started+1);}
+        catch(GingerProductReadStoppedException) {rejected=true;}
+        if(!rejected) throw new Exception("Stale UTC process timestamp accepted");
         if(probes!=4) throw new Exception("Owner not checked around each process sample");
         foreach(int boundary in new[]{5,7}) {
             changeAt=boundary;

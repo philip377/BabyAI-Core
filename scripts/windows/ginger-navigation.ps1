@@ -848,6 +848,12 @@ public static class GingerMenuAccess {
     private sealed class ProductReadSession {
         private uint owner;
         private long creation;
+        public void RequireStarted(uint process,long utcTicks) {
+            lock(this) {
+                if(owner!=process || creation<=0 || DateTime.FromFileTimeUtc(creation).Ticks!=utcTicks)
+                    throw new GingerProductReadStoppedException("Ginger process changed during product read");
+            }
+        }
         public void Check(uint process,long started,bool is32Bit,long virtualBytes) {
             if(process==0 || started<=0 || (is32Bit && virtualBytes<=0))
                 throw new GingerProductReadStoppedException("Ginger process metrics unavailable");
@@ -931,6 +937,8 @@ public static class GingerMenuAccess {
             int price=Column(headers,"цена","цена в прайсе"), linked=Column(headers,"товар");
             if(title<0 || price<0 || linked<0) continue;
             if(++tables!=1) throw new InvalidOperationException("Ambiguous product tables");
+            if(expected!=null && expected.TableHandle!=0 && hwnd.ToInt64()!=expected.TableHandle)
+                throw new GingerProductReadStoppedException("Ginger baseline table changed");
             productTable=hwnd;
             if(progress!=null) progress("rows");
             int count=table.accChildCount, position=0;
@@ -1084,8 +1092,9 @@ public static class GingerMenuAccess {
     private sealed class ProductReadBinding {
         public readonly string Number,Supplier;
         public readonly int RowCount;
-        public ProductReadBinding(string number,string supplier,int rowCount) {
-            Number=number; Supplier=supplier; RowCount=rowCount;
+        public readonly long TableHandle;
+        public ProductReadBinding(string number,string supplier,int rowCount,long tableHandle=0) {
+            Number=number; Supplier=supplier; RowCount=rowCount; TableHandle=tableHandle;
         }
     }
     private static GingerProductRow[] ReadProductValuesWithProgress(IntPtr root,uint process,Action<string> progress,ProductReadBinding expected) {
@@ -1093,11 +1102,11 @@ public static class GingerMenuAccess {
     }
     // Read only. The caller owns the session lock, verified tab, process start
     // and stop signal. No progress event is a receipt or permission to act.
-    public static GingerProductBaseline ReadProductBaseline(IntPtr root,uint process,string documentNumber,string supplier,int expectedRows,Func<string,object[]> sessionCurrent) {
+    public static GingerProductBaseline ReadProductBaseline(IntPtr root,uint process,string documentNumber,string supplier,int expectedRows,Func<string,object[]> sessionCurrent,long expectedTable=0) {
         if(root==IntPtr.Zero || process==0 || String.IsNullOrWhiteSpace(documentNumber) ||
            String.IsNullOrWhiteSpace(supplier) || expectedRows<1 || expectedRows>500 || sessionCurrent==null)
             throw new GingerProductReadStoppedException("Missing Ginger baseline context");
-        var expected=new ProductReadBinding(documentNumber,supplier,expectedRows);
+        var expected=new ProductReadBinding(documentNumber,supplier,expectedRows,expectedTable);
         Action<string> progress=delegate(string stage) {
             // PowerShell casts both the string "false" and multiple outputs
             // (including a log line followed by $false) to true in a bool delegate.
@@ -1124,6 +1133,74 @@ public static class GingerMenuAccess {
         RequireProductReadCapacity(root,process);
         RequireReadOwner(root,process,new IntPtr(table));
         return new GingerProductBaseline(rows,selected);
+    }
+    // This is a library entry for a trusted read-only controller. It is not a
+    // navigation mode. An inspection must sample the current session independently
+    // of the returned rows. PowerShell truthiness is never a session credential.
+    public sealed class BaselineReader {
+        private readonly Guid id;
+        private readonly uint process;
+        private readonly long started,deadline;
+        private readonly IntPtr root,table;
+        private readonly string document,supplier;
+        private readonly int count;
+        private readonly Func<string,object[]> inspect;
+        private readonly System.Diagnostics.Stopwatch clock;
+        private readonly long budget;
+        private int attempted;
+
+        public BaselineReader(Guid sessionId,uint processId,long startedUtcTicks,long mainHandle,long tableHandle,
+            string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks,Func<string,object[]> current) {
+            clock=System.Diagnostics.Stopwatch.StartNew();
+            long now=DateTime.UtcNow.Ticks;
+            if(sessionId==Guid.Empty || processId==0 || processId>Int32.MaxValue ||
+               startedUtcTicks<=0 || startedUtcTicks>now || mainHandle<=0 || tableHandle<=0 || mainHandle==tableHandle ||
+               rowCount<1 || rowCount>500 || String.IsNullOrWhiteSpace(documentNumber) ||
+               String.IsNullOrWhiteSpace(supplierName) || current==null ||
+               deadlineUtcTicks<=now || deadlineUtcTicks>DateTime.MaxValue.Ticks) throw Stopped();
+            id=sessionId; process=processId; started=startedUtcTicks;
+            root=new IntPtr(mainHandle); table=new IntPtr(tableHandle);
+            document=documentNumber; supplier=supplierName; count=rowCount;
+            inspect=current; deadline=deadlineUtcTicks; budget=deadline-now;
+        }
+        private static GingerProductReadStoppedException Stopped() {
+            return new GingerProductReadStoppedException("Ginger baseline session stopped");
+        }
+        private void CheckTime() {
+            if(clock.Elapsed.Ticks>=budget || DateTime.UtcNow.Ticks>=deadline) throw Stopped();
+        }
+        private object[] Check(string stage) {
+            CheckTime();
+            object[] answer=inspect(stage);
+            var state=answer!=null && answer.Length==1 ? answer[0] as System.Collections.IDictionary : null;
+            if(state==null || state.Count!=10 || !id.Equals(state["SessionId"]) || !process.Equals(state["ProcessId"]) ||
+               !started.Equals(state["StartedUtcTicks"]) || !root.ToInt64().Equals(state["MainHandle"]) ||
+               !table.ToInt64().Equals(state["TableHandle"]) ||
+               !String.Equals(state["TabStatus"] as string,"new_matching_tab_visually_selected",StringComparison.Ordinal) ||
+               !true.Equals(state["LockHeld"]) || !false.Equals(state["StopRequested"]) ||
+               !false.Equals(state["CanMatch"]) || !false.Equals(state["CanWrite"])) throw Stopped();
+            CheckTime();
+            RequireForeground(root,process);
+            RequireReadOwner(root,process,table);
+            RequireProductReadCapacity(root,process);
+            productSession.RequireStarted(process,started);
+            CheckTime();
+            return new object[]{true};
+        }
+        public string ReadPacket(Func<object,string> encode) {
+            if(System.Threading.Interlocked.Exchange(ref attempted,1)!=0 || encode==null) throw Stopped();
+            var snapshot=ReadProductBaseline(root,process,document,supplier,count,Check,table.ToInt64());
+            Check("baseline_encode");
+            string json=encode(new Dictionary<string,object> {
+                {"sessionId",id.ToString("N")},{"processId",process},{"started",started},
+                {"mainHandle",root.ToInt64()},{"snapshot",snapshot}
+            });
+            // Leave room for Windows PowerShell's final CRLF. Check strict UTF-8 before release.
+            if(String.IsNullOrWhiteSpace(json) || json.Length>3999998 ||
+               new UTF8Encoding(false,true).GetByteCount(json)>15999998) throw Stopped();
+            Check("baseline_release");
+            return json;
+        }
     }
     private static GingerProductRow[] ReadStableProductRows(IntPtr root,uint process,bool settleAfterInput,bool retainTargets=true,bool allowAmbiguous=false,Action<string> progress=null,ProductReadBinding expected=null) {
         // Equality needs values and selection flags only. Do not retain hundreds
@@ -1848,6 +1925,14 @@ public static class GingerMenuAccess {
     }
 }
 '@
+
+function Read-GingerBaselinePacket([GingerMenuAccess+BaselineReader]$Reader) {
+    # Emit one complete payload only after the final session check. No file or command parameters.
+    $Reader.ReadPacket([Func[object,string]]{
+        param($payload)
+        ConvertTo-Json -InputObject $payload -Depth 10 -Compress
+    })
+}
 
 function Open-GingerPriceList($window,$processId,$actions) {
     if ([GingerMenuAccess]::PricesVisible($window,$processId)) { return }

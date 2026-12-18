@@ -77,7 +77,22 @@ internal static class GingerDiagnostics
         return readiness;
     }
 
-    internal static async Task<string> RunAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token, string? failureDirectory = null)
+    internal static Task<string> RunAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token, string? failureDirectory = null) =>
+        RunCoreAsync(info, timeout, token, failureDirectory, baseline: false);
+
+    private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    // The trusted caller supplies the fixed child. Packet contents must never enter failure reports.
+    internal static async Task<byte[]> RunBaselineAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token)
+    {
+        var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true);
+        var packet = StrictUtf8.GetBytes(text);
+        token.ThrowIfCancellationRequested();
+        return packet;
+    }
+
+    private static async Task<string> RunCoreAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
+        string? failureDirectory, bool baseline)
     {
         token.ThrowIfCancellationRequested();
         using var timeoutCancellation = new CancellationTokenSource(timeout);
@@ -85,11 +100,22 @@ internal static class GingerDiagnostics
         using var process = new Process { StartInfo = info };
         if (!process.Start())
             throw new InvalidOperationException("Probe did not start");
-        var stdout = ReadBoundedAsync(process.StandardOutput, deadline);
+        var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline)
+            : ReadBoundedAsync(process.StandardOutput, deadline);
         var stderr = ReadBoundedAsync(process.StandardError, deadline);
         try
         {
             await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(deadline.Token));
+            if (baseline)
+            {
+                deadline.Token.ThrowIfCancellationRequested();
+                // A PowerShell error can be non-terminating and still leave a zero exit code.
+                if (process.ExitCode != 0 || !string.IsNullOrWhiteSpace(await stderr))
+                    throw new InvalidOperationException("Считыватель Ginger сообщил об ошибке. Снимок отклонён.");
+                if (string.IsNullOrWhiteSpace(await stdout))
+                    throw new InvalidDataException("Считыватель Ginger не вернул снимок.");
+                return await stdout;
+            }
             if (process.ExitCode != 0)
             {
                 var error = await stderr;
@@ -191,6 +217,26 @@ internal static class GingerDiagnostics
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
             await process.WaitForExitAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task<string> ReadBaselineAsync(Stream stream, CancellationTokenSource deadline)
+    {
+        // Process.StandardOutput can auto-detect UTF-16 or silently replace malformed UTF-8.
+        using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        try
+        {
+            var text = await ReadBoundedAsync(reader, deadline);
+            // JSON packets are BOM-free and cannot contain literal NULs (including UTF-16 framing).
+            if (text.StartsWith('\uFEFF') || text.Contains('\0'))
+                throw new InvalidDataException("Invalid baseline encoding");
+            return text;
+        }
+        catch (DecoderFallbackException)
+        {
+            deadline.Cancel();
+            // DecoderFallbackException includes bytes from the packet.
+            throw new InvalidDataException("Invalid baseline UTF-8");
         }
     }
 
