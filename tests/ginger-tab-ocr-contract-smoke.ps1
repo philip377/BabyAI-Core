@@ -16,7 +16,10 @@ $lease='GingerBaselineLease.cs'
 $fileLock='GingerBaselineFileLock.cs'
 $view='GingerBaselineView.cs'
 $tabs='GingerBaselineTabs.cs'
-$bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
+$document='GingerBaselineDocument.cs'
+$documentHost='ginger-document-host.ps1'
+$documentSource='ginger-document-source.cs'
+$bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name,$documentHost,$documentSource)
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -280,12 +283,36 @@ $tabSource=[IO.File]::ReadAllText((Join-Path $desktop $tabs))
 if(($viewSource+$tabSource) -match 'DllImport|LibraryImport|NativeLibrary|GetEnvironmentVariable|GingerDesktopSession|GingerDiagnostics\.|GingerBaselineRequest|GingerBaselineStore|GingerBaselineWindows|GingerBaselineCapture|GingerBaselineHost|ProcessStartInfo|\.ps1\b|\b(?:File|Directory|HttpClient|WebClient|Process|Thread|Task|Bitmap|IAccessible|AutomationElement)\s*\.|get_accValue|WriteFile|ReadFile|SendInput|GetDC\('){
     throw 'Only in-memory evidence may be checked in the isolated view and tab validators'
 }
-$sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
+# The separate probe has no navigation declarations, data paths, row reader,
+# OCR, user input, permission decisions or full-snapshot request.
+$docTree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $documentHost),[ref]$tokens,[ref]$errors)
+if($errors.Count -or !$docTree -or $docTree.ParamBlock -or $docTree.DynamicParamBlock -or $docTree.UsingStatements.Count){
+    throw 'Expected a standalone document host without parameters'
+}
+$docCode=$docTree.Extent.Text
+$nativeDoc=[IO.File]::ReadAllText((Join-Path $scripts $documentSource))
+$parentDoc=[IO.File]::ReadAllText((Join-Path $desktop $document))
+$docCommands=@($docTree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
+if(@($docCommands | Where-Object {$_.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')} ).Count -ne 0 -or
+   $docCode -notmatch '\$args\.Count -ne 0' -or
+   [regex]::Matches($docCode,'ReadAllText\(\(Join-Path \$PSScriptRoot ''ginger-document-source.cs''\),\$utf8\)').Count -ne 1 -or
+   [regex]::Matches($docCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
+   [regex]::Matches($docCode,'GingerDocumentSource\.Read\(query, reply\);').Count -ne 1 -or
+   [regex]::Matches($nativeDoc,'\.get_accValue\(').Count -ne 1 -or
+   $nativeDoc -notmatch 'IsChild\(table, hwnd\)' -or
+   ($docCode+$nativeDoc+$parentDoc) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|AccessibleChildren|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
+    throw 'The independent field reader must remain separate from navigation, row data and writes'
+}
+$sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py','.cs'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
-       ($file.Name -ne $view -and $code -match '\b(?:GingerBaselineView|IGingerBaselineViewSource|GingerGridEvidence|GingerDocumentEvidence)\b') -or
+       ($file.Name -ne $view -and $code -match '\b(?:IGingerBaselineViewSource|GingerGridEvidence)\b') -or
+       ($file.Name -notin @($view,$document) -and $code -match '\b(?:GingerBaselineView|IGingerDocumentSource|GingerDocumentEvidence)\b') -or
+       ($file.Name -ne $document -and $code -match '\b(?:GingerBaselineDocument|GingerDocumentRequest)\b') -or
+       ($file.Name -notin @($documentHost,$documentSource) -and $code -match '\b(?:GingerDocumentQuery|GingerDocumentSource|GingerDocumentReply)\b') -or
+       ($file.Name -notin @($launcher,$documentHost) -and $code -match 'ginger-document-(?:host\.ps1|source\.cs)') -or
        ($file.Name -notin @($view,$tabs) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
        ($file.Name -notin @($observer,$lease) -and $code -match '\b(?:IGingerBaselineProofs|GingerReadLifetime)\b') -or
@@ -293,11 +320,17 @@ foreach($file in $sources){
        ($file.Name -ne $lease -and
         $code -match '\b(?:GingerBaselineLease|GingerBaselineProofs|IGingerReadAuthority|GingerReadDecision)\b') -or
        ($file.Name -notin @($observer,$platform) -and
-        $code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows|IGingerBaselinePlatform)\b')){
+        ($code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows)\b' -or
+        ($file.Name -ne $document -and $code -match '\bIGingerBaselinePlatform\b')))){
         throw "Unexpected live capture in $($file.Name)"
     }
     if($file.Name -eq $capture){
         $code=$code.Replace('GingerBaselineHost.RunAsync(','').Replace('new GingerBaselineRequest(','')
+    }
+    if($file.Name -eq $document){
+        $code=$code.Replace('GingerBaselineHost.DocumentStartInfo(','').Replace('GingerBaselineHost.OpenDocumentPackage(','')
+        $code=$code.Replace('GingerBaselineView.ValidateDocument(','')
+        if($code -match '\bGingerBaselineView\b'){throw 'Field evidence cannot construct the complete view'}
     }
     if($file.Name -eq $launcher){
         foreach($helper in $bundle){$code=$code.Replace($helper,'')}

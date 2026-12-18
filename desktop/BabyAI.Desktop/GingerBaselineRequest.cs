@@ -7,19 +7,14 @@ namespace BabyAI.Desktop;
 
 // One private stdin frame for a reserved read. Its digest detects damage, not
 // authority: the child still needs the controller's exclusive reservation.
-internal sealed class GingerBaselineRequest
+internal sealed class GingerBaselineRequest : GingerReadFrame
 {
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private const int MaxFrame = 64 + 6 + 4096 + 2048 + 2048 + 32;
-    private readonly long created = Stopwatch.GetTimestamp(), deadline;
-    private readonly TimeSpan lifetime;
-    private readonly byte[] frame;
-    private const int Fresh = 0, Claimed = 1, Sending = 2, Discarded = 3;
-    private int state;
-
-    private static InvalidDataException Invalid() => new("Задание для чтения Ginger отклонено.");
-
     internal GingerBaselineRequest(Guid session, string root, GingerBaselineOwner owner, long deadlineUtcTicks)
+        : base(Encode(session, root, owner, deadlineUtcTicks), deadlineUtcTicks) { }
+
+    private static byte[] Encode(Guid session, string root, GingerBaselineOwner owner, long deadlineUtcTicks)
     {
         long now = DateTime.UtcNow.Ticks;
         if (session == Guid.Empty || owner is null || owner.ProcessId <= 0 ||
@@ -27,8 +22,6 @@ internal sealed class GingerBaselineRequest
             owner.MainHandle == owner.TableHandle || owner.Total is < 1 or > 500 ||
             (IntPtr.Size == 4 && (owner.MainHandle > int.MaxValue || owner.TableHandle > int.MaxValue)) ||
             deadlineUtcTicks <= now || deadlineUtcTicks > DateTime.MaxValue.Ticks) throw Invalid();
-        deadline = deadlineUtcTicks;
-        lifetime = TimeSpan.FromTicks(deadline - now);
         ValidateText(root, 1024);
         ValidateText(owner.Document, 512);
         ValidateText(owner.Supplier, 512);
@@ -50,7 +43,7 @@ internal sealed class GingerBaselineRequest
             writer.Write(owner.MainHandle);
             writer.Write(owner.TableHandle);
             writer.Write(owner.Total);
-            writer.Write(deadline);
+            writer.Write(deadlineUtcTicks);
             foreach (var value in new[] { root, owner.Document, owner.Supplier })
             {
                 int size = Utf8.GetByteCount(value);
@@ -61,7 +54,7 @@ internal sealed class GingerBaselineRequest
             int length = checked((int)buffer.Length);
             if (length > MaxFrame - 32) throw Invalid();
             writer.Write(SHA256.HashData(buffer.GetBuffer().AsSpan(0, length)));
-            frame = buffer.ToArray();
+            return buffer.ToArray();
         }
         catch (EncoderFallbackException) { throw Invalid(); }
         finally { CryptographicOperations.ZeroMemory(buffer.GetBuffer()); }
@@ -73,6 +66,20 @@ internal sealed class GingerBaselineRequest
             value.Trim().Equals("(null)", StringComparison.OrdinalIgnoreCase) ||
             value.Any(c => char.IsControl(c) || c is '\uFEFF' or '\u2028' or '\u2029')) throw Invalid();
     }
+}
+
+// Both fixed child processes use the same single-use, deadline-bound pipe.
+// The frame types and acceptance checks are deliberately separate.
+internal abstract class GingerReadFrame(byte[] frame, long deadline)
+{
+    private readonly long created = Stopwatch.GetTimestamp();
+    private readonly TimeSpan lifetime = TimeSpan.FromTicks(deadline - DateTime.UtcNow.Ticks);
+    private const int Fresh = 0, Claimed = 1, Sending = 2, Discarded = 3;
+    private int state;
+    private int delivered;
+    protected bool Delivered => Volatile.Read(ref delivered) == 1;
+    internal virtual int OutputLimit => 4_000_000;
+    protected static InvalidDataException Invalid() => new("Задание для чтения Ginger отклонено.");
 
     internal TimeSpan Claim(TimeSpan timeout)
     {
@@ -115,6 +122,7 @@ internal sealed class GingerBaselineRequest
                     Remaining();
                     input.BaseStream.Write(frame);
                 } // EOF is mandatory, including for a short request.
+                Volatile.Write(ref delivered, 1);
             }
             catch (IOException) { throw Invalid(); }
             finally

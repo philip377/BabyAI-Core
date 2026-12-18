@@ -82,9 +82,14 @@ internal static class BaselineHostTests
         if (!source.StartsWith("# The host must load only", StringComparison.Ordinal) ||
             !source.Contains("throw 'fixture trap'") || source.Contains("DllImport"))
             throw new Exception("Missing inert navigation fixture");
-        using (GingerBaselineHost.OpenVerifiedPackage())
+        foreach (bool document in new[] { false, true })
         {
-            foreach (var path in Directory.EnumerateFiles(Folder, "*.ps1"))
+            using var package = document ? GingerBaselineHost.OpenDocumentPackage() : GingerBaselineHost.OpenVerifiedPackage();
+            var files = Directory.EnumerateFiles(Folder).Where(path =>
+                Path.GetFileName(path).StartsWith("ginger-document-", StringComparison.Ordinal) == document &&
+                Path.GetExtension(path) is ".ps1" or ".cs").ToArray();
+            if (files.Length != (document ? 2 : 7)) throw new Exception("Unexpected reader package");
+            foreach (var path in files)
             {
                 try { using var file = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read); }
                 catch (IOException) { continue; }

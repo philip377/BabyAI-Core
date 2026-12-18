@@ -84,7 +84,7 @@ internal static class GingerDiagnostics
 
     // The trusted caller supplies the fixed child. Packet contents must never enter failure reports.
     internal static async Task<byte[]> RunBaselineAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
-        GingerBaselineRequest? request = null, Func<IDisposable>? verifyPackage = null)
+        GingerReadFrame? request = null, Func<IDisposable>? verifyPackage = null)
     {
         var started = Stopwatch.GetTimestamp();
         if (request is not null) timeout = request.Claim(timeout);
@@ -108,7 +108,7 @@ internal static class GingerDiagnostics
                 // Process constructs an auto-flushing StreamWriter even for BaseStream.
                 info.StandardInputEncoding = StrictUtf8;
             }
-            var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true, request);
+            var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true, request).ConfigureAwait(false);
             var packet = StrictUtf8.GetBytes(text);
             token.ThrowIfCancellationRequested();
             request?.Remaining();
@@ -118,7 +118,7 @@ internal static class GingerDiagnostics
     }
 
     private static async Task<string> RunCoreAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
-        string? failureDirectory, bool baseline, GingerBaselineRequest? request = null)
+        string? failureDirectory, bool baseline, GingerReadFrame? request = null)
     {
         token.ThrowIfCancellationRequested();
         using var timeoutCancellation = new CancellationTokenSource(timeout);
@@ -126,9 +126,9 @@ internal static class GingerDiagnostics
         using var process = new Process { StartInfo = info };
         if (!process.Start())
             throw new InvalidOperationException("Probe did not start");
-        var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline)
+        var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline, request?.OutputLimit ?? 4_000_000)
             : ReadBoundedAsync(process.StandardOutput, deadline);
-        var stderr = request is not null ? ReadBaselineAsync(process.StandardError.BaseStream, deadline)
+        var stderr = request is not null ? ReadBaselineAsync(process.StandardError.BaseStream, deadline, request.OutputLimit)
             : ReadBoundedAsync(process.StandardError, deadline);
         try
         {
@@ -269,13 +269,13 @@ internal static class GingerDiagnostics
         }
     }
 
-    private static async Task<string> ReadBaselineAsync(Stream stream, CancellationTokenSource deadline)
+    private static async Task<string> ReadBaselineAsync(Stream stream, CancellationTokenSource deadline, int limit)
     {
         // Process.StandardOutput can auto-detect UTF-16 or silently replace malformed UTF-8.
         using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
         try
         {
-            var text = await ReadBoundedAsync(reader, deadline);
+            var text = await ReadBoundedAsync(reader, deadline, limit);
             // JSON packets are BOM-free and cannot contain literal NULs (including UTF-16 framing).
             if (text.StartsWith('\uFEFF') || text.Contains('\0'))
                 throw new InvalidDataException("Invalid baseline encoding");
@@ -289,13 +289,13 @@ internal static class GingerDiagnostics
         }
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationTokenSource deadline)
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationTokenSource deadline, int limit = 4_000_000)
     {
         var text = new StringBuilder();
         var buffer = new char[4096];
         while (await reader.ReadAsync(buffer.AsMemory(), deadline.Token) is var count && count > 0)
         {
-            if (text.Length + count > 4_000_000)
+            if (text.Length + count > limit)
             {
                 deadline.Cancel();
                 throw new InvalidDataException("Probe output exceeded limit");

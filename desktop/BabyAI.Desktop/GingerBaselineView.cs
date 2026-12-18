@@ -29,11 +29,14 @@ internal sealed record GingerGridStructure(long Table, GingerExactCount Children
 internal sealed record GingerGridEvidence(GingerProbe Probe, GingerObservedTarget Target,
     int WindowCount, bool Complete, ImmutableArray<GingerGridHeading> Tables, GingerGridStructure Grid);
 
-// The current implementation is tested with in-memory sources. Any future
-// native source must isolate blocking calls and honor the shared budget.
-internal interface IGingerBaselineViewSource
+internal interface IGingerDocumentSource
 {
     GingerDocumentEvidence? ReadDocument(GingerProbe challenge);
+}
+
+// Document evidence alone cannot stand in for the grid or either tab proof.
+internal interface IGingerBaselineViewSource : IGingerDocumentSource
+{
     GingerGridEvidence? ReadGrid(GingerProbe challenge);
     GingerTabEvidence? ReadTabs(GingerProbe challenge);
 }
@@ -42,7 +45,7 @@ internal interface IGingerBaselineViewSource
 // in-memory evidence. No request values stand in for observed fields.
 internal sealed class GingerBaselineView(GingerObservedTarget target, IGingerBaselineViewSource source)
 {
-    private sealed record Document(long NumberHandle, string Number, long SupplierHandle, string Supplier);
+    internal sealed record Document(long NumberHandle, string Number, long SupplierHandle, string Supplier);
     private sealed record Columns(int Title, int Price, int Product);
     private readonly GingerBaselineTabs tabs = new();
     private Document? pinned;
@@ -70,6 +73,12 @@ internal sealed class GingerBaselineView(GingerObservedTarget target, IGingerBas
         var challenge = new GingerProbe(budget);
         var data = source.ReadDocument(challenge);
         CheckActive(budget);
+        return ValidateDocument(data, challenge, target);
+    }
+
+    internal static Document? ValidateDocument(GingerDocumentEvidence? data, GingerProbe challenge,
+        GingerObservedTarget target)
+    {
         if (data is not { Complete: true, WindowCount: >= 2 and <= 600 } ||
             data.Probe != challenge || data.Target != target || data.Fields.IsDefault || data.Fields.Length != 2)
             return null;

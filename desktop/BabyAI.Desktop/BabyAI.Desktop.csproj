@@ -47,6 +47,11 @@
 
   <ItemGroup>
     <_BaselinePackage Include="..\..\scripts\windows\ginger-navigation.ps1" />
+    <_BaselinePackage Include="..\..\scripts\windows\ginger-document-source.cs" />
+    <Content Include="..\..\scripts\windows\ginger-document-host.ps1;..\..\scripts\windows\ginger-document-source.cs"
+             Link="Ginger\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Import Project="GingerBaselineHost.props" />
 

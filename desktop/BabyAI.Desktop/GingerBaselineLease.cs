@@ -85,7 +85,7 @@ internal sealed class GingerBaselineLease : IDisposable
         lock (sync)
         {
             if (stopped) return null;
-            lifetime ??= new(decision.Revoked, decision.ExpiresUtc);
+            lifetime ??= new(decision.Revoked, decision.ExpiresUtc, decision.Target);
             if (decision.Revoked != lifetime.Revoked || decision.ExpiresUtc != lifetime.Expires ||
                 !budget.Bind(lifetime)) return null;
         }
@@ -105,8 +105,13 @@ internal sealed class GingerBaselineLease : IDisposable
             // the view. The post-check cannot authorize another read.
             if (observation != probe.Budget || !viewAvailable || lifetime is null) return null;
             viewAvailable = false;
-            var view = read(probe);
-            return view is not null && view.Probe == probe && view.Target == target ? view : null;
+            probe.Budget.OpenView();
+            try
+            {
+                var view = read(probe);
+                return view is not null && view.Probe == probe && view.Target == target ? view : null;
+            }
+            finally { probe.Budget.CloseView(); }
         });
 
     private T? Guard<T>(GingerProbe probe, Func<bool, T?> inspect) where T : class

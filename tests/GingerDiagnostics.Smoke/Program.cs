@@ -132,10 +132,12 @@ BaselineObserverTests.Run();
 BaselineTabProofTests.Run();
 BaselineGridTests.Run();
 BaselineViewTests.Run();
+await BaselineDocumentWireTests.Run();
 if (OperatingSystem.IsWindows())
 {
     await BaselineLeaseTests.Run();
     await BaselineHostTests.Run();
+    await BaselineDocumentTests.Run();
     await BaselineCaptureTests.Run();
     await BaselineInputTests.Run();
 }

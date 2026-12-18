@@ -4,6 +4,7 @@
        including the checkout's encoding and line endings, in the assembly. -->
   <ItemGroup>
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-reader.ps1" />

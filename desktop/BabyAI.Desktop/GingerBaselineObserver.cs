@@ -35,15 +35,18 @@ internal static class GingerEvidenceText
 
 // A local revocation fence shared by all subprobes of this observation.
 // Checking it never calls the policy provider or the window driver.
-internal sealed class GingerReadLifetime(CancellationToken revoked, DateTimeOffset expires)
+internal sealed class GingerReadLifetime(CancellationToken revoked, DateTimeOffset expires, GingerObservedTarget target)
 {
     private readonly long started = Stopwatch.GetTimestamp();
     private readonly TimeSpan limit = expires - DateTimeOffset.UtcNow;
     private int retired;
     internal CancellationToken Revoked { get; } = revoked;
+    internal GingerObservedTarget Target { get; } = target;
     internal DateTimeOffset Expires { get; } = expires;
     internal bool Active => Volatile.Read(ref retired) == 0 && !Revoked.IsCancellationRequested &&
         DateTimeOffset.UtcNow < Expires && Stopwatch.GetElapsedTime(started) < limit;
+    internal long RemainingTicks => Math.Min((Expires - DateTimeOffset.UtcNow).Ticks,
+        (limit - Stopwatch.GetElapsedTime(started)).Ticks);
     internal void Retire() => Interlocked.Exchange(ref retired, 1);
 }
 
@@ -52,6 +55,7 @@ internal sealed class GingerProbeBudget
     private readonly long start = Stopwatch.GetTimestamp(), deadline;
     private readonly TimeSpan limit;
     private GingerReadLifetime? lifetime;
+    private int viewThread, documents;
     internal CancellationToken Token { get; }
 
     internal bool Bind(GingerReadLifetime owner)
@@ -73,11 +77,40 @@ internal sealed class GingerProbeBudget
     internal TimeSpan Remaining()
     {
         Token.ThrowIfCancellationRequested();
-        if (Volatile.Read(ref lifetime) is { Active: false })
+        var owner = Volatile.Read(ref lifetime);
+        if (owner is { Active: false })
             throw new InvalidDataException("Сеанс чтения Ginger завершён.");
         var left = Math.Min(deadline - DateTime.UtcNow.Ticks,
             limit.Ticks - Stopwatch.GetElapsedTime(start).Ticks);
+        if (owner is not null) left = Math.Min(left, owner.RemainingTicks);
         return left > 0 ? TimeSpan.FromTicks(left) : throw new TimeoutException();
+    }
+
+    // One target and one synchronous view callback. The two field probes
+    // bracket the grid. A captured budget cannot reopen that view later.
+    internal void OpenView()
+    {
+        Remaining();
+        if (Volatile.Read(ref lifetime) is not { Active: true } ||
+            Interlocked.CompareExchange(ref viewThread, Environment.CurrentManagedThreadId, 0) != 0)
+            throw new InvalidDataException();
+    }
+
+    internal void CloseView() => Interlocked.Exchange(ref viewThread, -1);
+
+    internal void ClaimDocument(GingerObservedTarget target)
+    {
+        RequireLease(target);
+        if (Volatile.Read(ref viewThread) != Environment.CurrentManagedThreadId ||
+            Interlocked.Increment(ref documents) > 2) throw new InvalidDataException();
+    }
+
+    internal CancellationToken RequireLease(GingerObservedTarget target)
+    {
+        var owner = Volatile.Read(ref lifetime);
+        Remaining();
+        return Volatile.Read(ref viewThread) > 0 && owner is { Active: true } && owner.Target == target
+            ? owner.Revoked : throw new InvalidDataException();
     }
 }
 
@@ -92,10 +125,11 @@ internal interface IGingerBaselinePlatform
 // an independent observer of the selected tab and unique grid may supply facts.
 internal sealed class GingerProbe(GingerProbeBudget budget)
 {
-    private int leaseUsed, viewUsed;
+    private int leaseUsed, viewUsed, documentUsed;
     internal GingerProbeBudget Budget { get; } = budget;
     internal bool TryClaimLease() => Interlocked.Exchange(ref leaseUsed, 1) == 0;
     internal bool TryClaimView() => Interlocked.Exchange(ref viewUsed, 1) == 0;
+    internal bool TryClaimDocument() => Interlocked.Exchange(ref documentUsed, 1) == 0;
 }
 
 internal sealed record GingerAccessSample(GingerProbe Probe, GingerObservedTarget Target, Guid LeaseId,

@@ -9,6 +9,7 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineCapture.cs" Link="GingerBaselineCapture.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineObserver.cs" Link="GingerBaselineObserver.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineView.cs" Link="GingerBaselineView.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineDocument.cs" Link="GingerBaselineDocument.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineTabs.cs" Link="GingerBaselineTabs.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineFileLock.cs" Link="GingerBaselineFileLock.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineLease.cs" Link="GingerBaselineLease.cs" />
@@ -25,6 +26,8 @@
   <!-- The child can only see the inert fixture in this assembly and directory. -->
   <ItemGroup>
     <_BaselinePackage Include="fixtures/ginger-navigation.ps1" />
+    <Compile Remove="fixtures/ginger-document-source.cs" />
+    <_BaselinePackage Include="fixtures/ginger-document-source.cs" />
   </ItemGroup>
   <Import Project="../../desktop/BabyAI.Desktop/GingerBaselineHost.props" />
   <ItemGroup>

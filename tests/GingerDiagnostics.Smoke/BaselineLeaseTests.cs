@@ -218,6 +218,26 @@ internal static class BaselineLeaseTests
 
     private static async Task ViewLifetime()
     {
+        using (var grant = new Fixture())
+        {
+            var budget = Budget();
+            void Outside()
+            {
+                try { budget.RequireLease(grant.Target); }
+                catch (InvalidDataException) { return; }
+                throw new Exception("View grant escaped its callback");
+            }
+            if (grant.Lease.ReadAccess(new(budget)) is null) throw new Exception("Missing first grant");
+            Outside();
+            if (grant.Lease.ReadView(new(budget), p =>
+            {
+                p.Budget.ClaimDocument(grant.Target);
+                return new(p, grant.Target, "500", "Test", 500, true, true, "Grid");
+            }) is null) throw new Exception("Cannot use active view grant");
+            Outside();
+            if (grant.Lease.ReadAccess(new(budget)) is null) throw new Exception("Missing final grant");
+            Outside();
+        }
         foreach (string fault in new[] { "unapproved", "revoked", "disposed", "wrong-budget", "replayed", "postcheck" })
         {
             using var f = new Fixture();

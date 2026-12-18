@@ -8,6 +8,7 @@ namespace BabyAI.Desktop;
 internal static class GingerBaselineHost
 {
     private const string Child = "ginger-baseline-host.ps1";
+    private const string DocumentChild = "ginger-document-host.ps1";
     private static readonly string[] Files = [Child, "ginger-navigation.ps1",
         "ginger-baseline-input.ps1", "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1",
         "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];
@@ -26,7 +27,10 @@ internal static class GingerBaselineHost
         return packet;
     }
 
-    internal static ProcessStartInfo StartInfo(bool use32Bit)
+    internal static ProcessStartInfo StartInfo(bool use32Bit) => StartInfo(use32Bit, Child);
+    internal static ProcessStartInfo DocumentStartInfo(bool use32Bit) => StartInfo(use32Bit, DocumentChild);
+
+    private static ProcessStartInfo StartInfo(bool use32Bit, string script)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException();
@@ -42,7 +46,7 @@ internal static class GingerBaselineHost
         };
         info.Environment["PSModulePath"] = Path.Combine(home, "Modules");
         foreach (var arg in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                     "-File", Path.Combine(Folder, Child) })
+                     "-File", Path.Combine(Folder, script) })
             info.ArgumentList.Add(arg);
         return info;
     }
@@ -56,7 +60,11 @@ internal static class GingerBaselineHost
         }
     }
 
-    internal static IDisposable OpenVerifiedPackage()
+    internal static IDisposable OpenVerifiedPackage() => OpenVerifiedPackage(Files);
+    internal static IDisposable OpenDocumentPackage() =>
+        OpenVerifiedPackage([DocumentChild, "ginger-document-source.cs"]);
+
+    private static IDisposable OpenVerifiedPackage(string[] files)
     {
         var package = new Package();
         try
@@ -68,7 +76,7 @@ internal static class GingerBaselineHost
             for (var dir = new DirectoryInfo(Folder); dir != null; dir = dir.Parent)
                 if ((dir.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
                     throw new InvalidDataException();
-            foreach (string file in Files)
+            foreach (string file in files)
             {
                 string path = Path.Combine(Folder, file);
                 using var expected = typeof(GingerBaselineHost).Assembly.GetManifestResourceStream("UNIX.Ginger." + file);
