@@ -192,14 +192,25 @@ if($Operation -in @('Select','Filter')) {
   $searchPath=Join-Path $ExpectedDirectory 'search-context.json'
   $filterPath=Join-Path $ExpectedDirectory 'filter-context.json'
   if((Test-Path -LiteralPath $searchPath) -and (Test-Path -LiteralPath $filterPath)){throw 'Ambiguous search observation'}
-  $contextPath=if(Test-Path -LiteralPath $filterPath){$filterPath}else{$searchPath}
+  $expectedFilterOnly=Test-Path -LiteralPath $filterPath
+  $contextPath=if($expectedFilterOnly){$filterPath}else{$searchPath}
   $expected=Get-Content -LiteralPath $contextPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  # The table and saved panels are separate files. Bind both to the current
+  # selection before using either the simple or the model-assisted filter.
+  $selected=@($rows | Where-Object Selected)
+  if($selected.Count -ne 1){throw 'Exactly one selected product required'}
+  if($expected.QueryWordsMatchSource -isnot [bool] -or -not $expected.QueryWordsMatchSource){
+   throw 'Expected filter query does not describe source'
+  }
+  [GingerMenuAccess]::RequireSameSelectedProduct($selected[0].Observation,$expected.SearchWords.Source)
+  if(-not $expectedFilterOnly){
+   [GingerMenuAccess]::RequireSameSelectedProduct($selected[0].Observation,$expected.Products.Source)
+  }
   if($RequireFreshFilterContext) {
    Write-ReadStage 'filter_context_recheck'
    # A model decision is bound to the observed result set, not just the query.
    # Do not accept a changed count/list, switch context types, or retry input.
-   if(-not $expected.QueryWordsMatchSource){throw 'Expected filter query does not describe source'}
-   if(Test-Path -LiteralPath $filterPath) {
+   if($expectedFilterOnly) {
     $freshFilter=[GingerMenuAccess]::ReadFilterOnlyContext($window,$ownerId,700)
     if($expected.ProductRows -ne $freshFilter.ProductRows -or $expected.ProductPanelHandle -ne $freshFilter.ProductPanelHandle){
      throw 'Candidate metadata changed before filter; no input sent'
@@ -219,7 +230,9 @@ if($Operation -in @('Select','Filter')) {
   Write-ReadStage 'filter_word_verified'
   Start-Sleep -Milliseconds 600
   Write-ReadStage 'table_after_input'
-  $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
+  $filteredRows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
+  [GingerMenuAccess]::RequireSameProductRows($rows,$filteredRows,$true)
+  $rows=$filteredRows
  }
 }
 $searchDeadline=[Diagnostics.Stopwatch]::StartNew()
@@ -271,6 +284,14 @@ do {
  }
  Write-ReadStage 'table_recheck'
  [GingerMenuAccess]::RequireSameProductRows($rows,[GingerMenuAccess]::ReadProductValues($window,$ownerId),$true)
+ # Identical outer table snapshots can hide a temporary selection change
+ # during the panel reads. A foreign panel is never a retryable stale query.
+ $selected=@($rows | Where-Object Selected)
+ if($selected.Count -ne 1){throw 'Exactly one selected product required'}
+ $selectedSource=$selected[0].Observation
+ [GingerMenuAccess]::RequireSameSelectedProduct($selectedSource,$second.SearchWords.Source)
+ if(-not $filterOnly){[GingerMenuAccess]::RequireSameSelectedProduct($selectedSource,$second.Products.Source)}
+ if($Operation -eq 'Select' -and $selectedSource.ObservedRowPosition -ne $Position){throw 'Selected position changed'}
  if($second.QueryWordsMatchSource) {
   break
  }
@@ -287,11 +308,6 @@ do {
  # Share the one-extra-read budget with pending overflow, rather than accepting
  # a stale result or retrying input. The outer process deadline still applies.
  if($AllowScanSearchReview){
-  $selected=@($rows | Where-Object Selected)
-  if($selected.Count -ne 1){throw 'Exactly one selected product required'}
-  $selectedSource=$selected[0].Observation
-  [GingerMenuAccess]::RequireSameSelectedProduct($selectedSource,$second.SearchWords.Source)
-  if($Operation -eq 'Select' -and $selectedSource.ObservedRowPosition -ne $Position){throw 'Selected position changed'}
   if($priorMismatch -and ($filterOnly -or $null -ne $priorOverflowMismatch)){
    if(-not $filterOnly -or $null -eq $priorOverflowMismatch -or
       $priorOverflowMismatch.ProductPanelHandle -ne $second.ProductPanelHandle -or

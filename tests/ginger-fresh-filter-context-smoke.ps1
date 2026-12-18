@@ -146,8 +146,18 @@ function Invoke-FilterFixture {
  $ExpectedDirectory=Join-Path $fixtureRoot $script:caseNumber
  [void][IO.Directory]::CreateDirectory($ExpectedDirectory)
  $expected=if($FilterOnly){[GingerMenuAccess]::ExpectedFilter()}else{[GingerMenuAccess]::ExpectedFull()}
+ $rows=@([pscustomobject]@{Selected=$true;Observation=[GingerMenuAccess]::ExpectedFull().SearchWords.Source})
+ if($Mode -eq 'foreign_table'){$rows[0].Observation.ObservedRowPosition++}
+ if($Mode -eq 'missing_selection'){$rows[0].Selected=$false}
+ if($Mode -eq 'double_selection'){$rows+=@($rows[0])}
+ if($Mode -eq 'missing_source'){$expected.SearchWords.Source=$null}
+ if($Mode -eq 'foreign_products'){$expected.Products.Source.Supplier='different'}
  if($Mode -eq 'expected_stale'){$expected.QueryWordsMatchSource=$false}
  $name=if($FilterOnly){'filter-context.json'}else{'search-context.json'}
+ if($Mode -eq 'text_flag'){
+  $expected=$expected | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+  $expected.QueryWordsMatchSource='true'
+ }
  if(-not $Missing){$expected | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $ExpectedDirectory $name) -Encoding UTF8}
  if($Ambiguous){[GingerMenuAccess]::ExpectedFilter() | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $ExpectedDirectory 'filter-context.json') -Encoding UTF8}
  $window=[IntPtr]7;$ownerId=[uint32]8;$Word='ALDHEYX';$Enabled=$true
@@ -163,6 +173,9 @@ function Invoke-FilterFixture {
  Require (($stages -contains 'filter_word_verified') -eq (-not $ShouldFail)) "$Mode reported an unverified filter as complete"
  Require ([GingerMenuAccess]::FullReads -le 1 -and [GingerMenuAccess]::FilterReads -le 1) "$Mode retried a pre-input read"
  Require ([GingerMenuAccess]::FullReads+[GingerMenuAccess]::FilterReads -le 1) "$Mode switched context types before input"
+ if($Mode -in @('foreign_table','missing_selection','double_selection','missing_source','foreign_products','expected_stale','text_flag')) {
+  Require ($stages.Count -eq 0 -and [GingerMenuAccess]::FullReads+[GingerMenuAccess]::FilterReads -eq 0) 'Unbound saved context reached live filter work'
+ }
  if($RequireFreshFilterContext -and -not $ShouldFail) {
   Require (($stages -join ',') -eq 'filter_context_recheck,filter_context_verified,filter_word_start,filter_word_verified') 'Fresh context or filter verification stage missing'
   $reader=if($FilterOnly){'overflow'}else{'full'}
@@ -182,9 +195,15 @@ try {
   Invoke-FilterFixture -FilterOnly $filterOnly
   Invoke-FilterFixture -FilterOnly $filterOnly -RequireFreshFilterContext $false -Mode product_count
   Invoke-FilterFixture -FilterOnly $filterOnly -Mode filter_error -ShouldFail $true
+  foreach($fresh in @($true,$false)){
+   foreach($bad in @('foreign_table','missing_selection','double_selection','missing_source','text_flag','expected_stale')){
+    Invoke-FilterFixture -FilterOnly $filterOnly -Mode $bad -RequireFreshFilterContext $fresh -ShouldFail $true
+   }
+   if(-not $filterOnly){Invoke-FilterFixture -Mode foreign_products -RequireFreshFilterContext $fresh -ShouldFail $true}
+  }
   foreach($mode in @('product_count','product_panel','word_title','word_search','word_checked','word_panel',
     'source_table','source_position','source_document','source_supplier','source_title','source_price','source_linked',
-    'lexical','expected_stale','read_error')) {
+    'lexical','read_error')) {
    Invoke-FilterFixture -FilterOnly $filterOnly -Mode $mode -ShouldFail $true
   }
  }

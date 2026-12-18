@@ -16,13 +16,28 @@ public class GingerProductRow {
  public long Table { get; set; }
  public bool Selected { get; set; }
 }
-public class PrepareObservation { public string DocumentNumber="document"; public string Supplier="supplier"; }
-public class GingerCandidateSnapshot { public string Marker { get; set; } }
+public class PrepareObservation {
+ public string DocumentNumber="document",Supplier="supplier";
+ public int ObservedRowPosition=2;
+}
+public class PreparePanel {public PrepareObservation Source=new PrepareObservation();}
+public class GingerCandidateSnapshot {
+ public string Marker { get; set; }
+ public PrepareObservation Source { get; set; }
+}
 public class PrepareDocument { public string Number="document"; public string Supplier="supplier"; }
 public class PrepareView { public string Status="rows_observed_identity_unverified"; }
-public class PrepareSearchProducts { public object[] Candidates=new object[17]; }
-public class PrepareSearchContext { public bool QueryWordsMatchSource=true; public PrepareSearchProducts Products=new PrepareSearchProducts(); }
-public class PrepareFilterContext { public bool QueryWordsMatchSource=true; public long ProductRows=278; }
+public class PrepareSearchProducts : PreparePanel { public object[] Candidates=new object[17]; }
+public class PrepareSearchContext {
+ public bool QueryWordsMatchSource=true;
+ public PreparePanel SearchWords=new PreparePanel();
+ public PrepareSearchProducts Products=new PrepareSearchProducts();
+}
+public class PrepareFilterContext {
+ public bool QueryWordsMatchSource=true;
+ public PreparePanel SearchWords=new PreparePanel();
+ public long ProductRows=278;
+}
 public static class GingerMenuAccess {
  public static int RowReads, DocumentReads, SearchReads, OpenInputs, SelectInputs, FilterInputs;
  public static int FirstSearchAtRowRead, ConflictRead, SelectionConflictRead;
@@ -32,7 +47,12 @@ public static class GingerMenuAccess {
  public static string Pending;
  public static bool PendingThenOverflow,RepeatPending;
  public static string InitialFailure, PostTabFailure;
- public static bool WrongRowDocument;
+ public static bool WrongRowDocument,ForeignPanel;
+ public static void RequireSameSelectedProduct(PrepareObservation row,PrepareObservation source) {
+  if(row==null || source==null || row.ObservedRowPosition!=source.ObservedRowPosition ||
+     row.DocumentNumber!=source.DocumentNumber || row.Supplier!=source.Supplier)
+   throw new InvalidOperationException("Stale selected source");
+ }
  public static int FilterContextReads;
  public static List<string> Guards=new List<string>();
  public static void Reset() {
@@ -96,7 +116,9 @@ public static class GingerMenuAccess {
   SearchReads++;
   if(SearchReads==1) FirstSearchAtRowRead=RowReads;
   if(Overflow || (Pending!="" && (SearchReads==1 || PendingThenOverflow || RepeatPending))) throw new GingerCandidateLimitException();
-  return new PrepareSearchContext();
+  var result=new PrepareSearchContext();
+  if(ForeignPanel){result.SearchWords.Source.ObservedRowPosition++;result.Products.Source.ObservedRowPosition++;}
+  return result;
  }
  public static PrepareFilterContext ReadFilterOnlyContext(IntPtr window,uint owner,int pause) {
   if(pause!=700) throw new Exception("Filter settling pause removed");
@@ -104,7 +126,9 @@ public static class GingerMenuAccess {
   if(FilterContextConflict) throw new Exception("Filter context changed");
   if(Pending!="" && (FilterContextReads==1 || RepeatPending))
    throw new GingerSearchPendingException(Pending=="stale"?"Search words do not describe selected source":"Candidate list is within the read limit; complete observation required");
-  return new PrepareFilterContext();
+  var result=new PrepareFilterContext();
+  if(ForeignPanel)result.SearchWords.Source.ObservedRowPosition++;
+  return result;
  }
 }
 '@
@@ -132,7 +156,8 @@ function Invoke-PrepareFixture {
   [int]$ExpectedProcess=7,[long]$ExpectedTable=42,[string]$ExpectedFailure='',
   [bool]$Overflow=$false,[bool]$FilterContextConflict=$false,[bool]$PreviousFilterOnly=$false,[bool]$AmbiguousContext=$false,
   [string]$Pending='',[bool]$PendingThenOverflow=$false,[bool]$RepeatPending=$false,[string]$InitialFailure='',
-  [bool]$AlreadyOpen=$false,[string]$PanelStatus='rows_observed_identity_unverified',[string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false)
+  [bool]$AlreadyOpen=$false,[string]$PanelStatus='rows_observed_identity_unverified',[string]$TabFailure='',[string]$PostTabFailure='',[bool]$WrongRowDocument=$false,
+  [switch]$ForeignPanel)
  [GingerMenuAccess]::Reset()
  $openingSelectedPrice=$false
  $AllowSelectedPrice=$false
@@ -151,6 +176,7 @@ function Invoke-PrepareFixture {
  [GingerMenuAccess]::InitialFailure=$InitialFailure
  [GingerMenuAccess]::PostTabFailure=$PostTabFailure
  [GingerMenuAccess]::WrongRowDocument=$WrongRowDocument
+ [GingerMenuAccess]::ForeignPanel=[bool]$ForeignPanel
  $script:caseNumber++
  $caseRoot=Join-Path $fixtureRoot $script:caseNumber
  $OutputDirectory=Join-Path $caseRoot 'output'
@@ -160,7 +186,9 @@ function Invoke-PrepareFixture {
  [pscustomobject]@{process_id=$ExpectedProcess;rows=@(@{Snapshot=0;Table=$ExpectedTable;Selected=$true})} |
   ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ExpectedDirectory 'before.json') -Encoding UTF8
  $expectedName=if($PreviousFilterOnly){'filter-context.json'}else{'search-context.json'}
- [pscustomobject]@{SearchWords=@{Marker='expected'}} |
+ $previous=[ordered]@{SearchWords=@{Marker='expected';Source=[PrepareObservation]::new()};QueryWordsMatchSource=$true}
+ if(-not $PreviousFilterOnly){$previous.Products=@{Source=[PrepareObservation]::new()}}
+ [pscustomobject]$previous |
   ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ExpectedDirectory $expectedName) -Encoding UTF8
  if($AmbiguousContext){
   [pscustomobject]@{SearchWords=@{Marker='expected'}} |
@@ -267,10 +295,24 @@ try {
  foreach($operation in @('Select','Filter')) {
   $result=Invoke-PrepareFixture -Operation $operation
   Require ($result.Rows -eq 3 -and $result.SearchAtRow -eq 2 -and $result.Saved.rows[0].Snapshot -eq 2) "$operation must read fresh rows after input"
-  Require (($result.Guards -join ',') -eq '0:1,2:3') "$operation removed an expected/final table guard"
+  $expectedGuards=if($operation -eq 'Filter'){'0:1,1:2,2:3'}else{'0:1,2:3'}
+  Require (($result.Guards -join ',') -eq $expectedGuards) "$operation removed an expected/final table guard"
   $expectedStages=if($operation -eq 'Filter'){'filter_word_start,filter_word_verified,table_after_input,search_pair,table_recheck,verified'}else{'select_recheck_table,select_read_target,select_dispatching,select_verify_table,table_after_input,search_pair,table_recheck,verified'}
   Require (($result.Stages -join ',') -eq "$readStages,$expectedStages") "$operation omitted its post-input stage"
   Require ($result.Opens -eq 0 -and $result.Selects -eq [int]($operation -eq 'Select') -and $result.Filters -eq [int]($operation -eq 'Filter')) "$operation repeated or mixed input"
+ }
+ foreach($operation in @('Prepare','Select','Filter','Observe')) {
+  foreach($wide in @($false,$true)) {
+   $foreign=Invoke-PrepareFixture -Operation $operation -ForeignPanel -Overflow $wide -ExpectedFailure 'Stale selected source'
+   Require ($foreign.Searches -eq 1 -and $foreign.FilterContexts -eq [int]$wide -and
+    $foreign.Selects -eq [int]($operation -eq 'Select') -and $foreign.Filters -eq [int]($operation -eq 'Filter') -and
+    $foreign.Opens -eq [int]($operation -eq 'Prepare')) "$operation retried a foreign panel or repeated input"
+  }
+ }
+ $moved=Invoke-PrepareFixture -Operation Filter -SelectionConflictRead 2 -ExpectedFailure 'Selection changed'
+ $changedTable=Invoke-PrepareFixture -Operation Filter -ConflictRead 2 -ExpectedFailure 'Table changed'
+ foreach($conflictDuringFilter in @($moved,$changedTable)){
+  Require ($conflictDuringFilter.Rows -eq 2 -and $conflictDuringFilter.Filters -eq 1 -and $conflictDuringFilter.Searches -eq 0) 'Changed table or selection after filter was reused'
  }
  $observed=Invoke-PrepareFixture -Operation Observe
  Require (($observed.Stages -join ',') -eq "$readStages,search_pair,table_recheck,verified") 'Observe lost the initial read progress or repeated it'
@@ -315,7 +357,8 @@ try {
     $settled=Invoke-PrepareFixture -Operation $operation -Pending $pending -PendingThenOverflow $remainWide -PreviousFilterOnly ($operation -eq 'Filter')
     Require ($settled.Selects -eq [int]($operation -eq 'Select') -and $settled.Filters -eq [int]($operation -eq 'Filter') -and $settled.Opens -eq 0) "$operation repeated input after $pending observation"
     Require ($settled.Searches -eq 2 -and $settled.FilterContexts -eq (1+[int]$remainWide) -and $settled.Rows -eq 4) "$operation did not re-observe the pending search exactly once"
-    Require (($settled.Guards -join ',') -eq '0:1,2:3,2:4' -and $settled.Saved.rows[0].Snapshot -eq 2) "$operation lost original selection/table guards around pending retry"
+    $expectedGuards=if($operation -eq 'Filter'){'0:1,1:2,2:3,2:4'}else{'0:1,2:3,2:4'}
+    Require (($settled.Guards -join ',') -eq $expectedGuards -and $settled.Saved.rows[0].Snapshot -eq 2) "$operation lost original selection/table guards around pending retry"
     Require (@($settled.Stages | Where-Object {$_ -eq 'search_pending'}).Count -eq 1) "$operation failed to report the pending observation"
    }
    $beforeRetry=Invoke-PrepareFixture -Operation $operation -Pending $pending -ConflictRead 3 -ExpectedFailure 'Table changed'

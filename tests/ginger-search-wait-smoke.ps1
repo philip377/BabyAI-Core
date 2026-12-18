@@ -20,6 +20,7 @@ public class Context {
  public bool QueryWordsMatchSource;
  public long ProductRows=278,ProductPanelHandle=20;
  public SearchWords SearchWords=new SearchWords();
+ public SearchWords Products=new SearchWords();
 }
 public class GingerUiBusyException : Exception { }
 public class GingerCandidateLimitException : Exception { }
@@ -45,6 +46,12 @@ public static class GingerMenuAccess {
   if(next=="busy")throw new GingerUiBusyException();
   if(next=="overflow")throw new GingerCandidateLimitException();
   if(next=="changed")throw new InvalidOperationException("Candidates changed");
+  if(next=="other_row" || next=="other_products"){
+   var result=new Context {QueryWordsMatchSource=true};
+   result.Products.Source=new SourceRow {ObservedRowPosition=4};
+   if(next=="other_row")result.SearchWords.Source=result.Products.Source;
+   return result;
+  }
   if(next!="ready" && next!="stale")throw new Exception("Unknown full fixture");
   return new Context {QueryWordsMatchSource=next=="ready"};
  }
@@ -60,6 +67,11 @@ public static class GingerMenuAccess {
   if(next=="stale")throw new GingerSearchPendingException("Search words do not describe selected source");
   if(next=="bounded")throw new GingerSearchPendingException("Candidate list is within the read limit; complete observation required");
   if(next=="changed")throw new InvalidOperationException("Filter context changed");
+  if(next=="other_row"){
+   var result=new Context {QueryWordsMatchSource=true};
+   result.SearchWords.Source=new SourceRow {ObservedRowPosition=4};
+   return result;
+  }
   if(next!="ready")throw new Exception("Unexpected filter-only fallback");
   return new Context {QueryWordsMatchSource=true};
  }
@@ -93,10 +105,11 @@ function Require([bool]$Condition,[string]$Message) {if(-not $Condition){throw $
 function Invoke-SearchFixture {
  param([string[]]$Full=@('ready'),[string[]]$Filter=@(),[string]$FullDefault='ready',
   [string]$FilterDefault='unexpected',[int]$ConflictGuard=0,[int]$SlowFirstMilliseconds=0,[string]$ExpectedError='',
-  [switch]$AllowScanSearchReview, [switch]$ExpectReview)
+  [switch]$AllowScanSearchReview, [switch]$ExpectReview,[switch]$WrongPosition)
  [GingerMenuAccess]::Reset($Full,$Filter,$FullDefault,$FilterDefault,$ConflictGuard,$SlowFirstMilliseconds)
  $window=[IntPtr]::Zero;$ownerId=[uint32]0;$rows=[GingerMenuAccess]::OriginalRows
- $Operation='Observe'
+ $Operation=if($WrongPosition){'Select'}else{'Observe'}
+ $Position=2
  $OutputDirectory=Join-Path ([IO.Path]::GetTempPath()) ('babyai-search-wait-'+[Guid]::NewGuid().ToString('N'))
  [void][IO.Directory]::CreateDirectory($OutputDirectory)
  $stages=New-Object 'System.Collections.Generic.List[string]'
@@ -140,6 +153,26 @@ function Invoke-SearchFixture {
  $script:cases++
  [pscustomobject]@{Reads=[GingerMenuAccess]::Reads;Filters=[GingerMenuAccess]::FilterReads;
   Guards=[GingerMenuAccess]::Guards;Stages=$stages.ToArray();Seconds=$elapsed.Elapsed.TotalSeconds;Mismatches=$mismatches.Count}
+}
+
+# Both table guards see the original selection, but an intermediate panel may have
+# belonged to another row with the very same title. Never publish or retry it.
+foreach($mode in @('other_row','other_products')) {
+ $switched=Invoke-SearchFixture -Full @($mode,'ready') -ExpectedError 'Stale selected source'
+ Require ($switched.Reads -eq 1 -and $switched.Guards -eq 1 -and $switched.Mismatches -eq 0) 'Foreign full panel reached retry or review'
+}
+$null=Invoke-SearchFixture -WrongPosition -ExpectedError 'Selected position changed'
+$switchedWide=Invoke-SearchFixture -Full @('overflow','ready') -Filter @('other_row') -ExpectedError 'Stale selected source' -AllowScanSearchReview
+Require ($switchedWide.Reads -eq 1 -and $switchedWide.Filters -eq 1 -and $switchedWide.Guards -eq 1 -and $switchedWide.Mismatches -eq 0) 'Foreign filter-only panel reached retry or review'
+$afterPending=Invoke-SearchFixture -Full @('overflow','other_row') -Filter @('bounded') -ExpectedError 'Stale selected source'
+Require ($afterPending.Reads -eq 2 -and $afterPending.Guards -eq 2) 'Pending-to-full observation forgot the selected row'
+try {
+ [GingerMenuAccess]::OriginalRows[0].Selected=$false
+ $null=Invoke-SearchFixture -ExpectedError 'Exactly one selected product required'
+ [GingerMenuAccess]::OriginalRows=[TableRow[]]@([TableRow]::new(),[TableRow]::new())
+ $null=Invoke-SearchFixture -ExpectedError 'Exactly one selected product required'
+} finally {
+ [GingerMenuAccess]::OriginalRows=[TableRow[]]@([TableRow]::new())
 }
 
 $normal=Invoke-SearchFixture -Full @('stale','ready')
