@@ -50,6 +50,8 @@ public sealed class IAccessible {
 public static class SnapshotCost {
     static int windows,clients,classes,owners,checks,capacity;
     static bool nativeHeader;
+    static string headerFault;
+    static object[] prefixBuffer,headingBuffer;
     static IAccessible[] nodes;
     static void Check(bool ok){if(!ok)throw new Exception("Invalid synthetic snapshot or access count");}
     static void RequireWindow(IntPtr root,uint p){checks++;Check(root.ToInt32()==1 && p==5);}
@@ -74,7 +76,18 @@ public static class SnapshotCost {
     static int AccessibleChildren(IAccessible parent,int start,int requested,object[] result,out int obtained){
         Check(start==0 && requested==result.Length);
         parent.Enumerations++;obtained=Math.Min(requested,parent.Children.Length);
-        Array.Copy(parent.Children,result,obtained);return requested==obtained?0:1;
+        Array.Copy(parent.Children,result,obtained);
+        if(headerFault!=null){
+            if(parent.Role==24){
+                prefixBuffer=result;
+                if(headerFault=="prefix")return unchecked((int)0x80010100);
+            }else{
+                headingBuffer=result;
+                if(headerFault=="spare")result[requested-1]=new object();
+                if(headerFault=="partial")obtained--;
+            }
+        }
+        return requested==obtained?0:1;
     }
     public static void CheckHeaderBounds(){
         foreach(int declared in new[]{-1,2,4}){
@@ -92,11 +105,46 @@ public static class SnapshotCost {
             Check(row.Counts==1 && row.Enumerations==(width==64?1:0));
             Check(width==64 ? names.Length==64 && names[0]=="" && names[63]=="column63" : names.Length==0);
         }
+        // Exercise the real prefix and header reader, also on early returns.
+        foreach(string fault in new[]{"valid","spare","partial","prefix","data"}){
+            var row=new IAccessible(28,"",new IAccessible(26,""),new IAccessible(fault=="data"?29:25,"B"));
+            var table=new IAccessible(24,"",new IAccessible(3,""),row);
+            prefixBuffer=headingBuffer=null;headerFault=fault;
+            try{
+                var names=TableHeaders(table);
+                Check(fault=="data" ? names.Length==0 : fault=="valid" && names.Length==2 && names[1]=="B");
+            }catch(GingerProductReadStoppedException ex){
+                Check(fault=="prefix" ? ex.HResult==unchecked((int)0x80010100) :
+                    (fault=="spare" || fault=="partial") && ex.Message.Contains("header width changed"));
+            }finally{headerFault=null;}
+            Check(table.Enumerations==1 && row.Enumerations==(fault=="prefix"?0:1));
+            Check(Array.TrueForAll(prefixBuffer,x=>x==null) && table.Children[1]==row && row.Children[1]!=null);
+            Check(fault=="prefix" ? headingBuffer==null : Array.TrueForAll(headingBuffer,x=>x==null));
+        }
         // A visible native header must still prevent choosing a second grid.
         nativeHeader=true;
         try{ReadPriceDocument(new IntPtr(1),5);throw new Exception("Duplicate native header accepted");}
         catch(InvalidOperationException failure){
             Check(failure.Message.Contains("matching_tables=2") && nodes[3].Values==4 && nodes[4].Values==4);
+        }
+    }
+    public static void CheckFullWidth(){
+        // Reuse the synthetic table only. Selection is now exclusively on
+        // the last column, outside the three columns read for values.
+        nativeHeader=false;
+        var table=nodes[2];
+        for(int i=0;i<table.Children.Length;i++){
+            var row=(IAccessible)table.Children[i];
+            Array.Resize(ref row.Children,64);
+            for(int j=3;j<64;j++)row.Children[j]=new IAccessible(i==0?25:29,"extra"+j);
+            ((IAccessible)row.Children[2]).State=0;
+            if(i==499)((IAccessible)row.Children[63]).State=2;
+        }
+        var rows=ReadProductValues(new IntPtr(1),5);
+        Check(rows.Length==500);
+        for(int i=1;i<=500;i++){
+            var tail=(IAccessible)((IAccessible)table.Children[i]).Children[63];
+            Check(tail.States==2 && tail.Values==0 && rows[i-1].Selected==(i==499) && rows[i-1].Target==null);
         }
     }
     public static string Run(){
@@ -136,3 +184,6 @@ Add-Type -TypeDefinition $code
 "PASS: synthetic snapshot pair, 500 rows; $([GingerSnapshotSmoke.SnapshotCost]::Run())"
 [GingerSnapshotSmoke.SnapshotCost]::CheckHeaderBounds()
 'PASS: unstable, oversized and native duplicate headers rejected; corner offset preserved'
+'PASS: header prefix and cells cleared on success, malformed spare, partial result, RPC and non-header'
+[GingerSnapshotSmoke.SnapshotCost]::CheckFullWidth()
+'PASS: 500 rows, 64 columns, last-column selection verified twice without reading extra values'

@@ -258,6 +258,110 @@ public static class Fixture {
         ((IAccessible)row.Children[0]).State=0x200000;
         cell.State=0x200002;
     }
+    // Inspect only the most recent two provider destinations. The synthetic
+    // table owns its nodes throughout. These are counts of filled array slots,
+    // not live COM objects, managed heap size or memory usage in Ginger.
+    sealed class Buffers {
+        object[] rows,cells;
+        public int Pass,Index,PeakRows,PeakCells,PeakTogether,CellBuffers,BeforeNext;
+        public string Fault;
+        public readonly int FailPass;
+        public Buffers(int failPass){FailPass=failPass;}
+        static int Used(object[] a){
+            int n=0;
+            if(a!=null)foreach(object value in a)if(value!=null)n++;
+            return n;
+        }
+        public int Rows {get{return Used(rows);}}
+        public int Cells {get{return Used(cells);}}
+        public void Before(IAccessible parent,object[] destination){
+            if(parent==table){
+                Pass++;Index=0;
+                BeforeNext=Math.Max(BeforeNext,Rows+Cells);
+                Check(rows!=destination,"Shared table destination across snapshots");
+                rows=destination;
+            }else{
+                BeforeNext=Math.Max(BeforeNext,Cells);
+                if(cells!=destination)CellBuffers++;
+                cells=destination;
+                if(parent!=header)Index++;
+            }
+            Check(Used(destination)==0,"Dirty destination passed to the provider");
+        }
+        public bool Filled(IAccessible parent){
+            // The previous cell destination is kept only for the identity
+            // comparison at a pass boundary. Exclude it from the new peak.
+            int r=Rows,c=parent==table?0:Cells;
+            PeakRows=Math.Max(PeakRows,r);PeakCells=Math.Max(PeakCells,c);
+            PeakTogether=Math.Max(PeakTogether,r+c);
+            return Pass==FailPass && Index==325;
+        }
+    }
+    static Buffers trace;
+    public static void CheckScrollBars(){
+        SetUpWideTable();
+        object[] slots=new object[503];
+        Array.Copy(table.Children,0,slots,1,501);
+        slots[0]=Node(3);slots[502]=Node(3);table.Children=slots;
+        var b=trace=new Buffers(0);
+        try{
+            var snapshot=ReadProductBaseline(new IntPtr(1),5,"1","S",500,s=>new object[]{true});
+            Check(snapshot.Rows.Length==500 && b.Pass==2 && valuesRead==3000 && b.PeakRows==503 && b.PeakTogether==504,
+                "Unexpected size or count with both scroll bars");
+            Check(b.CellBuffers==2 && b.Rows==0 && b.Cells==0 && b.BeforeNext==0 && selects==0 &&
+                slots[1]==header && slots[2]==row && slots[502]!=null,"Table buffer escaped or changed a provider node");
+        }finally{trace=null;}
+    }
+    public static void CheckInterruptedBuffers(){
+        foreach(string fault in new[]{"table","header","cell","throw","state","checkpoint","missing"}){
+            SetUpWideTable();
+            var b=trace=new Buffers(0){Fault=fault};
+            try{
+                if(fault=="state"){
+                    var cell=(IAccessible)((IAccessible)table.Children[325]).Children[1];
+                    cell.OverrideState=true;cell.RawState=null;
+                }
+                // Refuse the next group immediately after the first 15 items.
+                if(fault=="checkpoint")blockAt=4;
+                string error=fault=="table" ? "Product rows changed" : fault=="throw" ? "0x80010100" :
+                    fault=="state" ? "state unavailable" : fault=="checkpoint" ? "budget exhausted" : "Product row width changed";
+                Action read=delegate{ReadProductBaseline(new IntPtr(1),5,"1","S",500,s=>new object[]{true});};
+                if(fault=="missing"){
+                    try{read();throw new Exception("Stale value survived the preceding row");}
+                    catch(InvalidOperationException ex){Check(ex.Message=="Unreadable product cell","Wrong missing cell failure");}
+                }else MustStop(read,error);
+                int done=fault=="state" ? 324 : fault=="checkpoint" ? 15 :
+                    (fault=="table" || fault=="header" ? 500 : 824);
+                Check(valuesRead==done*3 && b.Pass==(done<500?1:2) && selects==0 && GingerProductRow.Attached==0,
+                    "Invalid listing retried or consumed a value after "+fault);
+                Check(b.Rows==0 && b.Cells==0 && b.BeforeNext==0,"References survived "+fault);
+            }finally{trace=null;}
+        }
+    }
+    public static string Measure(int count,int failPass){
+        SetUpWideTable();
+        Array.Resize(ref table.Children,count+1);
+        var b=trace=new Buffers(failPass);
+        try{
+            Func<GingerProductBaseline> read=()=>ReadProductBaseline(new IntPtr(1),5,"1","S",count,s=>new object[]{true});
+            if(failPass==0){
+                Check(read().Rows.Length==count && b.Pass==2 && valuesRead==count*6,"Missing snapshot pair");
+            }else{
+                MustStop(delegate{read();},"0x80010100");
+                Check(b.Pass==failPass && b.Index==325 && valuesRead==((failPass-1)*count+324)*3,
+                    "Repeated read or continued after an interrupted row");
+            }
+            Check(selects==0 && GingerProductRow.Attached==0 && table.Children[count]!=null &&
+                ((IAccessible)table.Children[count]).Children[2]!=null,"Provider tree or selection changed");
+            Check(b.PeakRows==count+1 && b.PeakCells==3 && b.PeakTogether==count+3,
+                "Unexpected number of occupied array slots");
+            Check(b.CellBuffers==b.Pass && b.BeforeNext==0 && b.Rows==0 && b.Cells==0,
+                "Expected one clean cell buffer per pass and empty destinations on exit");
+            return "rows="+count+" interruptedPass="+failPass+" peakRows="+b.PeakRows+
+                " peakCells="+b.PeakCells+" peakTogether="+b.PeakTogether+" cellBuffers="+b.CellBuffers+
+                " beforeNext="+b.BeforeNext+" exitRows="+b.Rows+" exitCells="+b.Cells;
+        }finally{trace=null;}
+    }
     static int AccessibleChildren(IAccessible parent,int start,int requested,object[] result,out int obtained){
         if(throwRpc)throw new System.Runtime.InteropServices.COMException("synthetic",unchecked((int)0x80010100));
         if(parent==failedMenu){obtained=0;return unchecked((int)0x80010100);}
@@ -282,7 +386,20 @@ public static class Fixture {
             if(growTable)table.DeclaredWidth=table.Children.Length+1;
         }
         obtained=Math.Min(requested,parent.Children.Length);
-        Array.Copy(parent.Children,result,obtained);
+        if(trace!=null)trace.Before(parent,result);
+        // A dishonest provider reports a full row while leaving a slot untouched.
+        bool shortWrite=trace!=null && trace.Fault=="missing" && trace.Pass==2 && trace.Index==325;
+        Array.Copy(parent.Children,result,shortWrite?obtained-1:obtained);
+        if(trace!=null){
+            if(trace.Filled(parent))return unchecked((int)0x80010100);
+            if(trace.Pass==2){
+                if((trace.Fault=="table" && parent==table) ||
+                   (trace.Fault=="header" && parent==header) ||
+                   (trace.Fault=="cell" && trace.Index==325))result[requested-1]=0;
+                if(trace.Fault=="throw" && trace.Index==325)
+                    throw new System.Runtime.InteropServices.COMException("fixture",unchecked((int)0x80010100));
+            }
+        }
         if(target && forcedObtained.HasValue)obtained=forcedObtained.Value;
         return target && forcedHresult.HasValue ? forcedHresult.Value : obtained==requested ? 0 : 1;
     }
@@ -805,6 +922,12 @@ if($code -match 'DllImport|SendInput|AccessibleObjectFromWindow|Get-Process'){th
 Add-Type -AssemblyName System.Drawing
 Add-Type -ReferencedAssemblies @([Drawing.Bitmap].Assembly.Location) -TypeDefinition $code
 "PASS: $([Fixture]::Run()) product row enumeration and selection checks; synthetic only"
+foreach($count in 1,342,500){"PASS: $([Fixture]::Measure($count,0))"}
+foreach($pass in 1,2){"PASS: $([Fixture]::Measure(500,$pass))"}
+[Fixture]::CheckScrollBars()
+'PASS: 503 exact slots, 500 rows, two scroll bars and two cell buffers'
+[Fixture]::CheckInterruptedBuffers()
+'PASS: dirty spare slots, short write, thrown RPC, invalid state and interrupted group rejected without retained slots'
 
 # Exercise the command's end-of-list report without importing the live driver.
 $start=$source.IndexOf('if ($Mode -eq ''SelectNextProduct'') {',[StringComparison]::Ordinal)

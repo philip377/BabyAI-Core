@@ -336,44 +336,62 @@ public static class GingerMenuAccess {
         int count = Math.Min(total, limit);
         if (count == 0) return new object[0];
         object[] children = new object[count]; int obtained;
-        if (CheckAccessibilityResult(AccessibleChildren(parent, 0, count, children, out obtained)) < 0 || obtained != count)
-            throw new InvalidOperationException("Incomplete header read");
-        return children;
+        try {
+            if (CheckAccessibilityResult(AccessibleChildren(parent, 0, count, children, out obtained)) < 0 || obtained != count)
+                throw new InvalidOperationException("Incomplete header read");
+            return children;
+        } catch {
+            Array.Clear(children,0,children.Length);
+            throw;
+        }
     }
     // The caller has already checked the count. Ask for one extra slot instead
     // of recounting and accepting a prefix if the provider grows in between.
     // S_FALSE with exactly the expected count is the only complete result.
-    // The spare slot is never a row or column and must not be iterated.
-    private static object[] ExactChildren(IAccessible parent,int expected,string failure) {
-        if(expected<1 || expected>503) throw new GingerProductReadStoppedException(failure);
-        object[] children=new object[expected+1];
-        int obtained;
-        if(CheckAccessibilityResult(AccessibleChildren(parent,0,children.Length,children,out obtained))!=1 || obtained!=expected)
+    // An occupied spare slot contradicts the reported count, even for S_FALSE.
+    private static object[] ExactChildren(IAccessible parent,int expected,string failure,object[] destination=null) {
+        if(expected<1 || expected>503 || (destination!=null && destination.Length!=expected+1))
             throw new GingerProductReadStoppedException(failure);
-        return children;
+        object[] children=destination ?? new object[expected+1];
+        try {
+            int obtained;
+            if(CheckAccessibilityResult(AccessibleChildren(parent,0,children.Length,children,out obtained))!=1 ||
+                obtained!=expected || children[expected]!=null)
+                throw new GingerProductReadStoppedException(failure);
+            return children;
+        } catch {
+            // The provider may already have filled part of the destination.
+            Array.Clear(children,0,children.Length);
+            throw;
+        }
     }
     public static string[] TableHeaders(IAccessible table) {
-        foreach (object child in FirstChildren(table, 4)) {
-            IAccessible row = child as IAccessible;
-            if (row == null || Convert.ToInt32(row.get_accRole(0)) != 28) continue;
-            int width = row.accChildCount;
-            if (width < 0) throw new GingerProductReadStoppedException("Ginger header width changed");
-            if (width == 0 || width > 64) continue;
-            object[] cells = ExactChildren(row,width,"Ginger header width changed");
-            List<string> names = new List<string>();
-            bool headerOnly = true;
-            for (int column=0;column<width;column++) {
-                object cell = cells[column];
-                IAccessible nested = cell as IAccessible;
-                IAccessible owner = nested ?? row;
-                object id = nested != null ? (object)0 : cell;
-                int role = Convert.ToInt32(owner.get_accRole(id));
-                if (role == 26) { names.Add(""); continue; } // Preserve the corner's column offset.
-                if (role != 25) { headerOnly = false; break; }
-                names.Add(owner.get_accName(id) ?? "");
+        object[] prefix=FirstChildren(table,4);
+        try {
+            foreach (object child in prefix) {
+                IAccessible row = child as IAccessible;
+                if (row == null || Convert.ToInt32(row.get_accRole(0)) != 28) continue;
+                int width = row.accChildCount;
+                if (width < 0) throw new GingerProductReadStoppedException("Ginger header width changed");
+                if (width == 0 || width > 64) continue;
+                object[] cells = ExactChildren(row,width,"Ginger header width changed");
+                try {
+                    List<string> names = new List<string>();
+                    bool headerOnly = true;
+                    for (int column=0;column<width;column++) {
+                        object cell = cells[column];
+                        IAccessible nested = cell as IAccessible;
+                        IAccessible owner = nested ?? row;
+                        object id = nested != null ? (object)0 : cell;
+                        int role = Convert.ToInt32(owner.get_accRole(id));
+                        if (role == 26) { names.Add(""); continue; } // Preserve the corner's column offset.
+                        if (role != 25) { headerOnly = false; break; }
+                        names.Add(owner.get_accName(id) ?? "");
+                    }
+                    if (headerOnly && names.Count > 0) return names.ToArray();
+                } finally { Array.Clear(cells,0,cells.Length); }
             }
-            if (headerOnly && names.Count > 0) return names.ToArray();
-        }
+        } finally { Array.Clear(prefix,0,prefix.Length); }
         return new string[0];
     }
     public static bool PricesVisible(IntPtr root, uint process) {
@@ -981,74 +999,84 @@ public static class GingerMenuAccess {
             RequireProductReadCapacity(root,process);
             RequireReadOwner(root,process,hwnd);
             bool headerSeen=false;
+            // One private, fixed-width destination per table enumeration. Never
+            // reuse it across snapshots or release the provider's shared objects.
+            object[] cells=new object[headers.Length+1];
             object[] items=ExactChildren(table,count,"Product rows changed");
-            for(int index=0;index<count;index++) {
-                if(index%16==0) {
-                    // A checkpoint starts a group of grid items. It does not certify
-                    // a row count, selection or match. Keep I/O before the guards.
-                    if(progress!=null) progress("cells");
-                    RequireProductReadCapacity(root,process);
-                    RequireReadOwner(root,process,hwnd);
-                }
-                IAccessible row=items[index] as IAccessible;
-                items[index]=null; // Do not root processed row proxies until the end of the table.
-                if(row==null) throw new InvalidOperationException("Unsupported product row");
-                int role=Convert.ToInt32(row.get_accRole(0));
-                if(role==3) continue;
-                if(role!=28 || row.accChildCount!=headers.Length)
-                    throw new GingerProductReadStoppedException("Unexpected product row structure");
-                object[] cells=ExactChildren(row,headers.Length,"Product row width changed or cells unavailable");
-                IAccessible nameCell=cells[title] as IAccessible;
-                if(nameCell==null) throw new InvalidOperationException("Missing product cell");
-                if(!headerSeen) {
-                    if(Convert.ToInt32(nameCell.get_accRole(0))!=25)
-                        throw new InvalidOperationException("Product header missing");
-                    // Same width does not imply the same layout. Bind the three
-                    // values to this enumeration's header before reading any data.
-                    foreach(int column in new[]{title,price,linked}) {
-                        IAccessible heading=cells[column] as IAccessible;
-                        if(heading==null || (column!=title && Convert.ToInt32(heading.get_accRole(0))!=25) ||
-                           Normalize(heading.get_accName(0))!=Normalize(headers[column]))
-                            throw new GingerProductReadStoppedException("Ginger product columns changed");
+            try {
+                for(int index=0;index<count;index++) {
+                    // Clear before any checkpoint or provider call for the next row.
+                    if(index!=0) Array.Clear(cells,0,cells.Length);
+                    if(index%16==0) {
+                        // A checkpoint starts a group of grid items. It does not certify
+                        // a row count, selection or match. Keep I/O before the guards.
+                        if(progress!=null) progress("cells");
+                        RequireProductReadCapacity(root,process);
+                        RequireReadOwner(root,process,hwnd);
                     }
-                    headerSeen=true; continue;
+                    IAccessible row=items[index] as IAccessible;
+                    items[index]=null; // Do not root processed row proxies until the end of the table.
+                    if(row==null) throw new InvalidOperationException("Unsupported product row");
+                    int role=Convert.ToInt32(row.get_accRole(0));
+                    if(role==3) continue;
+                    if(role!=28 || row.accChildCount!=headers.Length)
+                        throw new GingerProductReadStoppedException("Unexpected product row structure");
+                    ExactChildren(row,headers.Length,"Product row width changed or cells unavailable",cells);
+                    IAccessible nameCell=cells[title] as IAccessible;
+                    if(nameCell==null) throw new InvalidOperationException("Missing product cell");
+                    if(!headerSeen) {
+                        if(Convert.ToInt32(nameCell.get_accRole(0))!=25)
+                            throw new InvalidOperationException("Product header missing");
+                        // Same width does not imply the same layout. Bind the three
+                        // values to this enumeration's header before reading any data.
+                        foreach(int column in new[]{title,price,linked}) {
+                            IAccessible heading=cells[column] as IAccessible;
+                            if(heading==null || (column!=title && Convert.ToInt32(heading.get_accRole(0))!=25) ||
+                               Normalize(heading.get_accName(0))!=Normalize(headers[column]))
+                                throw new GingerProductReadStoppedException("Ginger product columns changed");
+                        }
+                        headerSeen=true; continue;
+                    }
+                    position++;
+                    if(expected!=null && position>expected.RowCount)
+                        throw new GingerProductReadStoppedException("Product rows changed");
+                    int rowState=RequireAccessibleState(row.get_accState(0));
+                    int[] cellStates=evidence==null ? null : new int[headers.Length];
+                    bool selected=(rowState & 2)!=0;
+                    for(int i=0;i<headers.Length;i++) {
+                        IAccessible accessible=cells[i] as IAccessible;
+                        if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
+                        int cellState=RequireAccessibleState(accessible.get_accState(0));
+                        if(cellStates!=null) cellStates[i]=cellState;
+                        selected |= (cellState & 2)!=0;
+                    }
+                    // CellValue checks the data role immediately before each value.
+                    // Only observations that skip values need a separate role check.
+                    if(evidence!=null || (all==null && (allowAmbiguous || !selected))) {
+                        if(Convert.ToInt32(nameCell.get_accRole(0))!=29)
+                            throw new InvalidOperationException("Expected a data cell");
+                        if(evidence!=null) evidence.Add(new GingerSelectionEvidence {
+                            TableHandle=hwnd.ToInt64(),Position=position,RowState=rowState,CellStates=cellStates,
+                            DocumentNumber=document.Number,Supplier=document.Supplier});
+                        continue;
+                    }
+                    if(!allowAmbiguous && selected && result!=null)
+                        throw new InvalidOperationException("Multiple selected products");
+                    var observation=new GingerSelectedProduct {
+                        TableHandle=hwnd.ToInt64(), ObservedRowPosition=position,
+                        DocumentNumber=document.Number,Supplier=document.Supplier,
+                        Title=CellValue(nameCell),PriceText=CellValue(cells[price] as IAccessible),
+                        LinkedProductText=CellValue(cells[linked] as IAccessible)
+                    };
+                    if(all!=null) all.Add(new GingerProductRow {
+                        Observation=observation, Selected=selected,
+                        Target=retainTargets && (!targetPosition.HasValue || targetPosition.Value==position) ? nameCell : null
+                    });
+                    if(!allowAmbiguous && selected) result=observation;
                 }
-                position++;
-                if(expected!=null && position>expected.RowCount)
-                    throw new GingerProductReadStoppedException("Product rows changed");
-                int rowState=RequireAccessibleState(row.get_accState(0));
-                int[] cellStates=evidence==null ? null : new int[headers.Length];
-                bool selected=(rowState & 2)!=0;
-                for(int i=0;i<headers.Length;i++) {
-                    IAccessible accessible=cells[i] as IAccessible;
-                    if(accessible==null) throw new InvalidOperationException("Unreadable product cell");
-                    int cellState=RequireAccessibleState(accessible.get_accState(0));
-                    if(cellStates!=null) cellStates[i]=cellState;
-                    selected |= (cellState & 2)!=0;
-                }
-                // CellValue checks the data role immediately before each value.
-                // Only observations that skip values need a separate role check.
-                if(evidence!=null || (all==null && (allowAmbiguous || !selected))) {
-                    if(Convert.ToInt32(nameCell.get_accRole(0))!=29)
-                        throw new InvalidOperationException("Expected a data cell");
-                    if(evidence!=null) evidence.Add(new GingerSelectionEvidence {
-                        TableHandle=hwnd.ToInt64(),Position=position,RowState=rowState,CellStates=cellStates,
-                        DocumentNumber=document.Number,Supplier=document.Supplier});
-                    continue;
-                }
-                if(!allowAmbiguous && selected && result!=null)
-                    throw new InvalidOperationException("Multiple selected products");
-                var observation=new GingerSelectedProduct {
-                    TableHandle=hwnd.ToInt64(), ObservedRowPosition=position,
-                    DocumentNumber=document.Number,Supplier=document.Supplier,
-                    Title=CellValue(nameCell),PriceText=CellValue(cells[price] as IAccessible),
-                    LinkedProductText=CellValue(cells[linked] as IAccessible)
-                };
-                if(all!=null) all.Add(new GingerProductRow {
-                    Observation=observation, Selected=selected,
-                    Target=retainTargets && (!targetPosition.HasValue || targetPosition.Value==position) ? nameCell : null
-                });
-                if(!allowAmbiguous && selected) result=observation;
+            } finally {
+                Array.Clear(cells,0,cells.Length);
+                Array.Clear(items,0,items.Length);
             }
             if(progress!=null) progress("recheck");
             RequireReadOwner(root,process,hwnd);
