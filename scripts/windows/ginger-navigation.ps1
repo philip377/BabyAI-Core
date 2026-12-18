@@ -836,11 +836,24 @@ public static class GingerMenuAccess {
         if(matches.Length!=1 || GetForegroundWindow()!=root) throw new InvalidOperationException("Tab target changed");
         RequireTabSurface(expected);
     }
-    private static void RequireTabSurface(GingerTabCandidate expected) {
+    private static void RequireTabSurface(GingerTabCandidate expected,bool inspectEdges=false) {
+        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
+        long right=(long)left+width,bottom=(long)top+height;
+        if(width<2 || height<2 || right>Int32.MaxValue || bottom>Int32.MaxValue ||
+           expected.Width<=0 || expected.Height<=0 || expected.X<left || expected.Y<top ||
+           (long)expected.X+expected.Width>right || (long)expected.Y+expected.Height>bottom)
+            throw new InvalidOperationException("Tab outside desktop");
         Point point=new Point { X=expected.X+expected.Width/2,Y=expected.Y+expected.Height/2 };
         if(WindowFromPoint(point)!=new IntPtr(expected.Handle)) throw new InvalidOperationException("Tab is covered");
-        int left=GetSystemMetrics(76),top=GetSystemMetrics(77),width=GetSystemMetrics(78),height=GetSystemMetrics(79);
-        if(width<2 || height<2 || point.X<left || point.Y<top || point.X>=left+width || point.Y>=top+height) throw new InvalidOperationException("Tab outside desktop");
+        if(inspectEdges) {
+            if(GetSystemMetrics(80)!=1 || expected.Width<6 || expected.Height<6)
+                throw new InvalidOperationException("Tab display changed");
+            for(int i=0;i<4;i++) {
+                point.X=expected.X+((i&1)==0 ? 2 : expected.Width-3);
+                point.Y=expected.Y+((i&2)==0 ? 2 : expected.Height-3);
+                if(WindowFromPoint(point)!=new IntPtr(expected.Handle)) throw new InvalidOperationException("Tab edge is covered");
+            }
+        }
     }
     public static void ClickVerifiedTab(IntPtr root,uint process,GingerTabCandidate expected,bool confirmed) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
@@ -1222,8 +1235,8 @@ public static class GingerMenuAccess {
         private readonly long started,table;
         private readonly IntPtr root;
         private readonly string document,supplier,folder,stop,reservation;
-        private readonly Func<GingerTabCandidate,byte[]> sample;
-        private readonly Func<byte[],int,int,object[]> recognize;
+        private readonly Func<int,int,int,int,byte[]> sample;
+        private readonly Func<byte[],int,int,bool,object[]> recognize;
         private readonly System.IO.FileStream lease;
         private GingerTabCandidate[] tabs;
         private byte[][] reference;
@@ -1231,7 +1244,7 @@ public static class GingerMenuAccess {
 
         public BaselineTabSession(Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
             long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks,
-            Func<GingerTabCandidate,byte[]> readPixels,Func<byte[],int,int,object[]> readLabel) {
+            Func<int,int,int,int,byte[]> readPixels,Func<byte[],int,int,bool,object[]> readLabel) {
             if(readPixels==null || readLabel==null || String.IsNullOrWhiteSpace(sessionRoot) ||
                !System.Text.RegularExpressions.Regex.IsMatch(sessionRoot,@"^[A-Za-z]:[\\/]")) throw Invalid();
             string path=System.IO.Path.GetFullPath(sessionRoot);
@@ -1332,7 +1345,7 @@ public static class GingerMenuAccess {
             if(GetParent(handle).ToInt64()!=t.Parent || !GetWindowRect(handle,out rect) ||
                rect.Left!=t.X || rect.Top!=t.Y || rect.Right-rect.Left!=t.Width || rect.Bottom-rect.Top!=t.Height)
                 throw Invalid();
-            RequireTabSurface(t);
+            RequireTabSurface(t,true);
         }
         private static double BlueRatio(byte[] rgb,int width,int height) {
             int blue=0,total=0;
@@ -1350,15 +1363,16 @@ public static class GingerMenuAccess {
             for(int i=0;i<3;i++) {
                 var t=tabs[i];
                 CheckSurface(t);
-                var bytes=sample(Copy(t));
+                var bytes=sample(t.X,t.Y,t.Width,t.Height);
                 CheckSurface(t);
                 if(bytes==null || bytes.Length!=3*t.Width*t.Height) throw Invalid();
                 if(first) {
                     reference[i]=(byte[])bytes.Clone();
                     ratios[i]=BlueRatio(reference[i],t.Width,t.Height);
                     CheckOwner();
-                    var result=recognize((byte[])bytes.Clone(),t.Width,t.Height);
+                    var result=recognize((byte[])bytes.Clone(),t.Width,t.Height,ratios[i]>=0.5);
                     CheckOwner();
+                    CheckSurface(t);
                     if(result==null || result.Length!=1 || String.IsNullOrWhiteSpace(result[0] as string)) throw Invalid();
                     if(NormalizeTabLabel((string)result[0])=="сопоставление - новые") {
                         if(target!=-1) throw Invalid();

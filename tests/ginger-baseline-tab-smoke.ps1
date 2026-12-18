@@ -2,6 +2,7 @@
 param([Parameter(Mandatory)][guid]$SessionId,[string]$TestRoot,[switch]$RevokeTab)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
+. (Join-Path $PSScriptRoot '../scripts/windows/ginger-tab-imaging.ps1')
 $temp=[IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/')
 if($TestRoot){
     $TestRoot=[IO.Path]::GetFullPath($TestRoot)
@@ -24,7 +25,7 @@ $inactive=New-TabPixels 1 $false
 $caption=-join ([char[]]@(1057,1086,1087,1086,1089,1090,1072,1074,1083,1077,1085,1080,1077,32,8212,32,1085,1086,1074,1099,1077))
 $started=[DateTime]::FromFileTimeUtc(123).Ticks
 
-function Test-TabSession([string]$Fault) {
+function Test-TabSession([string]$Fault,[switch]$UseImages) {
     $temporary=($Fault -and !$RevokeTab) -or !$TestRoot
     $id=if($temporary){[guid]::NewGuid()}else{$SessionId}
     $name='unix-tab-test-'+$id.ToString('N')
@@ -40,10 +41,13 @@ function Test-TabSession([string]$Fault) {
         [Fixture]::SetUpWideTable()
         [Fixture]::SetPacketRow()
         $state=@{images=0;ocr=0;injected=$false}
-        $sample=[Func[GingerTabCandidate,byte[]]]{
-            param($tab)
+        $sample=[Func[int,int,int,int,byte[]]]{
+            param($left,$top,$width,$height)
             $state.images++
-            $index=[int]($tab.Handle-100)
+            $index=[int](($left-10)/152)
+            if($left -ne 10+152*$index -or $top -ne 20 -or $width -ne 150 -or $height -ne 16){
+                throw 'Unexpected region'
+            }
             if($Fault -eq 'changed-after-ocr' -and $state.images -eq 4){
                 $state.injected=$true
                 $different=$frames[$index].Clone(); $different[3]=9
@@ -69,8 +73,9 @@ function Test-TabSession([string]$Fault) {
             return ,$frames[$index]
         }
         $ocr={
-            param($pixels,$width,$height)
+            param($pixels,$width,$height,$selected)
             $state.ocr++
+            if(!$Fault -and $selected -ne ($pixels[0] -eq 1)){throw 'Invalid contrast selection'}
             if($width -ne 150 -or $height -ne 16 -or $state.ocr -gt 3){throw 'Unexpected OCR request'}
             if($Fault -eq 'duplicate-label'){$state.injected=$true;return $caption}
             if($Fault -eq 'suffix'){$state.injected=$true;return ($caption+' extra')}
@@ -81,6 +86,57 @@ function Test-TabSession([string]$Fault) {
             return 'Other'
         }
         $deadline=[DateTime]::UtcNow.AddSeconds(60).Ticks
+        if($UseImages){
+            # Only the geometric shape of the synthetic ink identifies a label.
+            # This exercises the RGB24 and PNG paths without desktop or WinRT.
+            $bounds=[Func[Drawing.Rectangle]]{return [Drawing.Rectangle]::new(-200,-50,900,400)}
+            $region=[Func[Drawing.Rectangle,Drawing.Bitmap]]{
+                param($area)
+                $state.images++
+                if($area.Y -ne 20 -or $area.Width -ne 150 -or $area.Height -ne 16 -or
+                   $area.X -notin @(10,162,314)){throw 'Invalid requested tab area'}
+                if($state.images -eq 1 -and $Fault -in @('foreign','moved','resize','covered','focus')){
+                    $state.injected=$true
+                    if($Fault -eq 'focus'){[Fixture]::FocusLost=$true}else{[Fixture]::TabFault=$Fault}
+                }
+                $selected=$area.X -eq 162
+                if($Fault -eq 'other-active' -and [Fixture]::valuesRead -ge 1500){
+                    $state.injected=$true
+                    $selected=$area.X -eq 10
+                }
+                $image=[Drawing.Bitmap]::new(150,16,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
+                $g=[Drawing.Graphics]::FromImage($image)
+                try {
+                    if($selected){
+                        $g.Clear([Drawing.Color]::FromArgb(0,70,165))
+                        $g.FillRectangle([Drawing.Brushes]::White,30,5,50,6)
+                    }else{
+                        $g.Clear([Drawing.Color]::LightGray)
+                        $g.FillRectangle([Drawing.Brushes]::Black,30,5,20,6)
+                    }
+                }finally{$g.Dispose()}
+                return $image
+            }
+            $local={
+                param($png,$token)
+                $state.ocr++
+                $token.ThrowIfCancellationRequested()
+                $stream=[IO.MemoryStream]::new($png,$false)
+                try{
+                    $label=[Drawing.Bitmap]::new($stream)
+                    try{
+                        if($label.GetPixel(13,13).R -gt 100){throw 'Ink lost'}
+                        $text=if($label.Width -gt 130){$caption}else{'Other'}
+                    }finally{$label.Dispose()}
+                }finally{$stream.Dispose()}
+                $t=[Threading.Tasks.TaskCompletionSource[string]]::new()
+                $t.SetResult($text)
+                return $t.Task
+            }
+            $images=[GingerTabImageSource]::new($bounds,$region,$local,4096,$deadline,15000)
+            $sample=$images.ReadPixels
+            $ocr=$images.ReadLabel
+        }
         $session=[Fixture+BaselineTabSession]::new($id,$root,5,$started,1,2,'1','S',500,$deadline,$sample,$ocr)
         $locked=$false
         try {
@@ -106,6 +162,10 @@ function Test-TabSession([string]$Fault) {
             }
             if($Fault -ne 'document' -and [Fixture]::valuesRead -gt 1500){throw "Read after $Fault"}
             if($Fault -eq 'other-active' -and [Fixture]::valuesRead -ne 1500){throw 'Wrong switch point'}
+            if($UseImages -and $Fault -ne 'other-active' -and
+               ($state.images -ne 1 -or $state.ocr -ne 0 -or [Fixture]::valuesRead -ne 0)){
+                throw 'Used pixels after the context changed'
+            }
             return
         }
         if($result.Count -ne 1 -or $state.ocr -ne 3 -or $state.images -lt 3*70 -or
@@ -126,7 +186,7 @@ function Test-TabSession([string]$Fault) {
 
 if($RevokeTab){
     if(!$TestRoot){throw 'Expected a disposable .NET test session'}
-    Test-TabSession 'other-active'
+    Test-TabSession 'other-active' -UseImages
     return
 }
 foreach($fault in @('changed-after-ocr','two-blue','inactive','short','duplicate-label','suffix','no-label',
@@ -134,4 +194,6 @@ foreach($fault in @('changed-after-ocr','two-blue','inactive','short','duplicate
     'moved','parent','duplicate','missing','extra','covered','foreign','scale','document','resize','unreadable','lost-reservation')){
     Test-TabSession $fault
 }
-Test-TabSession ''
+Test-TabSession 'other-active' -UseImages
+foreach($fault in @('foreign','moved','resize','covered','focus')){Test-TabSession $fault -UseImages}
+Test-TabSession '' -UseImages

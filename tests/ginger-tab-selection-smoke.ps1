@@ -106,7 +106,8 @@ public static class TabTargetGuardFixture {
     private struct Point { public int X,Y; }
     private static bool minimized,covered,changed;
     private static long foreground;
-    private static int scale,windowChecks,geometryReads,scaleChecks,checks;
+    private static int scale,windowChecks,geometryReads,scaleChecks,checks,desktopWidth,desktopHeight;
+    private static int displays,hiddenX,hiddenY;
     private static void RequireWindow(IntPtr root,uint process) {
         if(root.ToInt64()!=42 || process!=7)throw new Exception("Unexpected synthetic owner");
         windowChecks++;
@@ -119,10 +120,10 @@ public static class TabTargetGuardFixture {
         geometryReads++;
         return new[] {new GingerTabCandidate {Handle=changed?999:101,Parent=90,X=212,Y=20,Width=200,Height=24}};
     }
-    private static IntPtr WindowFromPoint(Point point) {return new IntPtr(covered?999:101);}
-    private static int GetSystemMetrics(int metric) {return metric==78?1920:metric==79?1080:0;}
+    private static IntPtr WindowFromPoint(Point point) {return new IntPtr(covered || (point.X==hiddenX && point.Y==hiddenY)?999:101);}
+    private static int GetSystemMetrics(int metric) {return metric==78?desktopWidth:metric==79?desktopHeight:metric==80?displays:0;}
     private static GingerTabCandidate Expected() {return new GingerTabCandidate {Handle=101,Parent=90,X=212,Y=20,Width=200,Height=24};}
-    private static void Reset() {minimized=covered=changed=false;foreground=42;scale=100;windowChecks=geometryReads=scaleChecks=0;}
+    private static void Reset() {minimized=covered=changed=false;foreground=42;scale=100;windowChecks=geometryReads=scaleChecks=0;desktopWidth=1920;desktopHeight=1080;displays=1;hiddenX=hiddenY=-1;}
     private static void Check(bool value,string message) {checks++;if(!value)throw new Exception(message);}
     private static void Denied(string message) {
         try {RequireTabTarget(new IntPtr(42),7,Expected());}
@@ -140,6 +141,18 @@ public static class TabTargetGuardFixture {
         Check(geometryReads==0 && scaleChecks==0,"Wrong foreground continued into geometry");
         Reset();scale=150;Denied("unsupported scale");
         Reset();covered=true;Denied("Tab is covered");
+        Reset();desktopWidth=411;Denied("Tab outside desktop");
+        Reset();desktopHeight=43;Denied("Tab outside desktop");
+        Reset();desktopWidth=412;desktopHeight=44;RequireTabTarget(new IntPtr(42),7,Expected());
+        RequireTabSurface(Expected(),true);
+        foreach(int x in new[]{214,409}) foreach(int y in new[]{22,41}) {
+            Reset();hiddenX=x;hiddenY=y;
+            try {RequireTabSurface(Expected(),true);throw new Exception("Covered edge accepted");}
+            catch(InvalidOperationException e){Check(e.Message.Contains("edge"),"Wrong edge rejection");}
+        }
+        Reset();displays=2;
+        try {RequireTabSurface(Expected(),true);throw new Exception("Display change accepted");}
+        catch(InvalidOperationException e){Check(e.Message.Contains("display"),"Wrong display rejection");}
         Reset();changed=true;Denied("Tab target changed");
         Reset();RequireTabTarget(new IntPtr(42),7,Expected());
         Check(windowChecks==1 && geometryReads==1 && scaleChecks==1,"Valid target skipped its native guards");

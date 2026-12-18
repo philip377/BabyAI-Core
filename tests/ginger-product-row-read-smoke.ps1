@@ -110,11 +110,14 @@ public static class Fixture {
     static IntPtr GetParent(IntPtr tab){return new IntPtr(TabFault=="parent"?98:99);}
     static bool GetWindowRect(IntPtr tab,out Rectangle rect){
         int x=10+(tab.ToInt32()-100)*152;
+        if(TabFault=="moved")x++;
         rect=new Rectangle{Left=x,Top=20,Right=x+150,Bottom=TabFault=="resize"?37:36};
         return TabFault!="unreadable";
     }
     static void RequireInputScale(IntPtr root){if(TabFault=="scale")throw new Exception("Test scale");}
-    static void RequireTabSurface(GingerTabCandidate tab){if(TabFault=="covered")throw new Exception("Test coverage");}
+    static void RequireTabSurface(GingerTabCandidate tab,bool inspectEdges){
+        if(!inspectEdges || TabFault=="covered")throw new Exception("Test coverage");
+    }
     static GingerPriceDocument ReadDocumentIdentityOnce(IntPtr root,uint p){
         return new GingerPriceDocument{Number="1",Supplier=TabFault=="document"?"different":"S"};
     }

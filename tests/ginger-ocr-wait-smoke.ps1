@@ -79,7 +79,7 @@ Require ($source.Contains('finally {if(-not $ocrState.MayHavePendingOperation){$
 
 # Both helpers must reach normal build and publish output under Ginger/.
 [xml]$project=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../desktop/BabyAI.Desktop/BabyAI.Desktop.csproj'))
-foreach($scriptName in 'ginger-new-matching-tab.ps1','ginger-windows-ocr.ps1') {
+foreach($scriptName in 'ginger-new-matching-tab.ps1','ginger-windows-ocr.ps1','ginger-tab-imaging.ps1') {
     $entries=@($project.SelectNodes('/Project/ItemGroup/Content') | Where-Object {$_.Include -like ('*\'+$scriptName+'*')})
     Require ($entries.Count -eq 1) "Packaged script missing/duplicated: $scriptName"
     Require ($entries[0].Link -ceq 'Ginger\%(Filename)%(Extension)' -and $entries[0].CopyToOutputDirectory -ceq 'PreserveNewest' -and $entries[0].CopyToPublishDirectory -ceq 'PreserveNewest') "Script build/publish binding changed: $scriptName"

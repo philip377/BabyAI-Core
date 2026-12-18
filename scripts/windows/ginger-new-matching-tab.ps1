@@ -45,39 +45,7 @@ try {
 } finally {$intent.Dispose()}
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-navigation.ps1'))
 & ([scriptblock]::Create($source.Substring(0,$source.IndexOf('$processes = @('))))
-Add-Type -AssemblyName System.Drawing
-Add-Type -ReferencedAssemblies @([Drawing.Bitmap].Assembly.Location) -TypeDefinition @'
-using System.Drawing;
-public static class GingerTabContrast {
-    // Trim empty tab background for OCR only; click geometry remains native.
-    public static Bitmap TrimInk(Bitmap source) {
-        int left=source.Width, top=source.Height, right=-1, bottom=-1;
-        for(int y=6;y<source.Height-6;y++) for(int x=6;x<source.Width-6;x++) {
-            Color c=source.GetPixel(x,y);
-            if(c.R<100 && c.G<100 && c.B<100) {
-                left=System.Math.Min(left,x); right=System.Math.Max(right,x);
-                top=System.Math.Min(top,y); bottom=System.Math.Max(bottom,y);
-            }
-        }
-        if(right<left || bottom<top) throw new System.InvalidOperationException("No tab text pixels");
-        Bitmap result=new Bitmap(right-left+25,bottom-top+25);
-        using(Graphics g=Graphics.FromImage(result)) {
-            g.Clear(Color.White);
-            g.DrawImage(source,new Rectangle(12,12,right-left+1,bottom-top+1),
-                new Rectangle(left,top,right-left+1,bottom-top+1),GraphicsUnit.Pixel);
-        }
-        return result;
-    }
-    public static Bitmap LightText(Bitmap source) {
-        Bitmap result=new Bitmap(source.Width,source.Height);
-        for(int y=0;y<source.Height;y++) for(int x=0;x<source.Width;x++) {
-            Color c=source.GetPixel(x,y);
-            result.SetPixel(x,y,c.R>150 && c.G>150 && c.B>150 ? Color.Black : Color.White);
-        }
-        return result;
-    }
-}
-'@
+. (Join-Path $PSScriptRoot 'ginger-tab-imaging.ps1')
 [GingerMenuAccess]::WaitForReadableWindow($window,$processId)
 $initialDocument=[GingerMenuAccess]::ReadDocumentIdentity($window,$processId)
 if($initialDocument.Number -cne $expectedDocument.Number -or $initialDocument.Supplier -cne $expectedDocument.Supplier) {
