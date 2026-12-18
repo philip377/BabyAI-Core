@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.Versioning;
+using System.Text.Json;
 using BabyAI.Desktop;
 
 [SupportedOSPlatform("windows")]
@@ -10,7 +11,7 @@ internal static class BaselineIsolatedGridTests
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);
     private const long Ceiling = 1792L * 1024 * 1024;
 
-    private sealed class Platform(GingerObservedTarget target) : IGingerBaselinePlatform
+    internal sealed class Platform(GingerObservedTarget target) : IGingerBaselinePlatform
     {
         internal GingerProcessSample Process = new(target.ProcessId, target.Started, "Ginger4.exe",
             true, target.Is32Bit, 64L * 1024 * 1024);
@@ -255,7 +256,7 @@ internal static class BaselineIsolatedGridTests
 
     // All workers run under one temporary lease with the fake platform,
     // synthetic bitmaps and an in-memory PNG decoder.
-    private sealed class TestView(GingerObservedTarget target, Platform platform) : IGingerBaselineViewSource
+    internal sealed class TestView(GingerObservedTarget target, Platform platform) : IGingerBaselineViewSource
     {
         private readonly GingerBaselineViewSource source = new(target, platform);
         internal string Steps = "";
@@ -296,12 +297,77 @@ internal static class BaselineIsolatedGridTests
         Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit composed synthetic view, 5 workers in {timer.ElapsedMilliseconds} ms");
     }
 
+    // Keep the lock and capture in separate disposable roots. The latter must
+    // start empty. All 35 observation workers share the original lease expiry.
+    private static async Task FullCapture(bool x86)
+    {
+        using var grant = new BaselineLeaseTests.Fixture(x86);
+        var target = grant.Target;
+        var platform = new Platform(target);
+        var source = new TestView(target, platform);
+        var view = new GingerBaselineView(target, source);
+        var observer = new GingerBaselineObserver(target, platform, new GingerBaselineProofs(grant.Lease, view.ReadView));
+        var owner = new GingerBaselineOwner(5, 123, 42, 43, "500", "Тест 🌸", 500);
+        var durations = new List<long>();
+        var previous = grant.Expires - DateTimeOffset.UtcNow;
+
+        GingerBaselineObservation? Inspect(TimeSpan remaining, CancellationToken token)
+        {
+            if (remaining <= TimeSpan.Zero || remaining >= previous || durations.Count >= 7)
+                throw new Exception("Invalid shared capture budget or repeated observation");
+            previous = remaining;
+            BaselineLeaseTests.MustBeExclusive(grant.PathName);
+            long start = Stopwatch.GetTimestamp();
+            var observed = observer.Inspect(remaining, token);
+            durations.Add((long)Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+            if (source.Steps != string.Concat(Enumerable.Repeat("DTGTD", durations.Count)) ||
+                grant.Calls != 2 * durations.Count || observed?.Owner != owner)
+                throw new Exception("Incorrect observation sequence or missing read-only grant");
+            return observed;
+        }
+
+        var root = Directory.CreateTempSubdirectory("unix-synthetic-capture-");
+        try
+        {
+            var capture = new GingerBaselineCapture(root.FullName, owner, x86, Inspect);
+            var timer = Stopwatch.StartNew();
+            var (before, baseline) = await capture.RunAsync(grant.Expires - DateTimeOffset.UtcNow, grant.Revocation.Token);
+            timer.Stop();
+            BaselineLeaseTests.MustBeExclusive(grant.PathName);
+            var rows = before.GetProperty("rows");
+            if (durations.Count != 7 || grant.Calls != 14 || source.Steps.Length != 35 ||
+                !File.Exists(Path.Combine(root.FullName, "bounds.local.json")) ||
+                File.Exists(Path.Combine(root.FullName, "bounds.pending")) ||
+                rows.GetArrayLength() != 500 || baseline.GetProperty("row_count").GetInt32() != 500 ||
+                !JsonElement.DeepEquals(rows[250].GetProperty("Observation"), baseline.GetProperty("source")))
+                throw new Exception("Incomplete synthetic capture or verified readback");
+            for (int i = 0; i < rows.GetArrayLength(); i++)
+            {
+                var cell = rows[i].GetProperty("Observation");
+                if (rows[i].GetProperty("Selected").GetBoolean() != (i == 250) ||
+                    cell.GetProperty("ObservedRowPosition").GetInt32() != i + 1 ||
+                    cell.GetProperty("Title").GetString() != $"Тест 🌸-{i + 1}" ||
+                    cell.GetProperty("PriceText").GetString() != "1" ||
+                    cell.GetProperty("LinkedProductText").GetString() != "fixture" ||
+                    cell.GetProperty("CanMatch").GetBoolean() || cell.GetProperty("IdentityVerified").GetBoolean())
+                    throw new Exception("Unexpected synthetic row or permission");
+            }
+            grant.Lease.Dispose();
+            using var nextOwner = File.Open(grant.PathName, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit synthetic capture, 500 rows, 35 view workers, " +
+                $"total {timer.ElapsedMilliseconds} ms, 7 inspections {durations.Sum()} ms [{string.Join(", ", durations)}]");
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     internal static async Task Run()
     {
+        using var hostPackage = GingerBaselineHost.OpenVerifiedPackage();
         using var package = GingerBaselineHost.OpenGridPackage();
         using var fieldPackage = GingerBaselineHost.OpenDocumentPackage();
         using var tabsPackage = GingerBaselineHost.OpenTabsPackage();
         foreach (var (file, marker) in new[] {
+            ("ginger-navigation.ps1", "throw 'fixture trap'"),
             ("ginger-document-source.cs", "synthetic-document-secret"),
             ("ginger-grid-source.cs", "synthetic-grid-only"),
             ("ginger-tabs-source.cs", "synthetic-tabs-only"),
@@ -315,6 +381,7 @@ internal static class BaselineIsolatedGridTests
                 source.Contains("CopyFromScreen") || source.Contains("BitBlt"))
                 throw new Exception("Only synthetic view dependencies are allowed");
         }
+        await BaselineStopWorkerTests.Run();
         foreach (bool x86 in new[] { false, true })
         {
             var target = new GingerObservedTarget(5, 123, 42, 43, x86);
@@ -322,6 +389,7 @@ internal static class BaselineIsolatedGridTests
             ReadTable(target);
             ReadTabs(target);
             Combined(x86);
+            await FullCapture(x86);
             foreach (string mode in new[] { "revoke", "retire", "cancel" })
             {
                 await Interrupt(target, mode, tabs: false);

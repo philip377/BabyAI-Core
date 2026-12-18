@@ -25,10 +25,11 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
         if (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1)
             throw new TimeoutException("Недопустимый срок чтения Ginger.");
         long deadline = DateTime.UtcNow.Ticks + timeout.Ticks;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
 
         TimeSpan Remaining()
         {
-            token.ThrowIfCancellationRequested();
+            stop.Token.ThrowIfCancellationRequested();
             long ticks = Math.Min(deadline - DateTime.UtcNow.Ticks,
                 timeout.Ticks - Stopwatch.GetElapsedTime(started).Ticks);
             if (ticks <= 0) throw new TimeoutException("Время чтения Ginger истекло.");
@@ -37,35 +38,37 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
 
         GingerBaselineOwner? Observe()
         {
-            var state = inspect(Remaining(), token);
+            var state = inspect(Remaining(), stop.Token);
             Remaining();
             return state is { Foreground: true, NewMatchingTabSelected: true, SessionLockHeld: true,
                 HasReadCapacity: true, CanMatch: false, CanWrite: false } ? state.Owner : null;
         }
 
-        async Task<byte[]> ReadAsync(GingerBaselineStore store, Guid session)
+        Task<byte[]> ReadAsync(Guid session)
         {
             Remaining();
             var request = new GingerBaselineRequest(session, root, expected, deadline);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var read = GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token);
+            return GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token);
+        }
+
+        // Watch only local state. The first independent probe precedes the
+        // reservation and the last two run during verified readback.
+        async Task WatchAsync(GingerBaselineStore store, PeriodicTimer timer)
+        {
             try
             {
-                while (!read.IsCompleted)
+                while (await timer.WaitForNextTickAsync().ConfigureAwait(false))
                 {
-                    if (await Task.WhenAny(read, Task.Delay(250, stop.Token)).ConfigureAwait(false) == read) break;
                     Remaining();
                     store.CheckReadingAllowed();
                 }
             }
             catch
             {
-                // Keep the reservation until the process has actually exited.
+                // Latch the failure even if STOP disappears during cleanup.
                 stop.Cancel();
-                try { await read.ConfigureAwait(false); } catch { /* Preserve the original stop. */ }
                 throw;
             }
-            return await read.ConfigureAwait(false);
         }
 
         try
@@ -76,9 +79,23 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
             {
                 Remaining();
                 var store = new GingerBaselineStore(root, expected, Observe);
-                await store.PublishAsync(id => ReadAsync(store, id), () => Remaining()).ConfigureAwait(false);
-                Remaining();
-                var result = store.ReadVerified();
+                using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(100));
+                var watch = WatchAsync(store, timer);
+                (JsonElement Before, JsonElement Baseline) result;
+                try
+                {
+                    // Await the operation itself, including child termination.
+                    // Cancelling the watch must never detach an in-flight read.
+                    await store.PublishAsync(ReadAsync, () => Remaining()).ConfigureAwait(false);
+                    Remaining();
+                    result = store.ReadVerified();
+                }
+                finally
+                {
+                    timer.Dispose();
+                    await watch.ConfigureAwait(false);
+                }
+                store.CheckReadingAllowed();
                 Remaining();
                 return result;
             }, token).ConfigureAwait(false);

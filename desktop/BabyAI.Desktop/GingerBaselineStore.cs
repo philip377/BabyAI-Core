@@ -36,6 +36,7 @@ internal sealed class GingerBaselineStore
     private readonly GingerBaselineOwner owner;
     private readonly Func<GingerBaselineOwner?> inspect;
     private int attempted;
+    private volatile bool hasDirectory;
     private readonly object readLock = new();
     private Receipt? published;
 
@@ -69,14 +70,13 @@ internal sealed class GingerBaselineStore
     // This guard only checks local files. It never polls the UI for a second snapshot.
     internal void CheckReadingAllowed()
     {
-        CheckDirectory(directory);
+        CheckDirectory(hasDirectory ? directory : root);
         RequireMissing(Path.Combine(root, "STOP"));
     }
 
-    private void CheckSession(bool hasDirectory)
+    private void CheckSession()
     {
-        CheckDirectory(hasDirectory ? directory : root);
-        RequireMissing(Path.Combine(root, "STOP"));
+        CheckReadingAllowed();
         if (inspect() != owner) throw Invalid();
         // An external stop may arrive while the controller inspects the window.
         RequireMissing(Path.Combine(root, "STOP"));
@@ -127,7 +127,7 @@ internal sealed class GingerBaselineStore
     private async Task<Receipt> PublishOnceAsync(Func<Guid, Task<byte[]>> readSnapshot, Action checkBudget)
     {
         checkBudget();
-        CheckSession(false);
+        CheckSession();
         if (Directory.EnumerateFileSystemEntries(root).Any()) throw Invalid();
         var pending = Path.Combine(root, "bounds.pending");
         var target = Path.Combine(root, Bounds);
@@ -137,13 +137,14 @@ internal sealed class GingerBaselineStore
         RequireMissing(target);
         RequireMissing(directory);
         Directory.CreateDirectory(directory);
-        CheckSession(true);
+        hasDirectory = true;
+        CheckSession();
         // The reservation remains exclusive across the entire child lifetime.
         // Do not detach a cancelled child or make an interrupted attempt reusable.
         var packet = await readSnapshot(session).ConfigureAwait(false);
         checkBudget();
         var snapshot = Validate(packet);
-        CheckSession(true);
+        CheckSession();
         var before = Encode(new { process_id = owner.ProcessId, rows = snapshot.Rows }, TableLimit);
         var baseline = Encode(new { process_id = owner.ProcessId, directory, source = snapshot.Source,
             row_count = owner.Total }, SmallLimit);
@@ -168,7 +169,7 @@ internal sealed class GingerBaselineStore
         Verify(table, TableLimit, receipt.BeforeHash);
         Verify(source, SmallLimit, receipt.BaselineHash);
         Verify(reservation, SmallLimit, receipt.BoundsHash);
-        CheckSession(true);
+        CheckSession();
         reservation.Dispose();
         RequireMissing(Path.Combine(root, "STOP"));
         checkBudget();
@@ -176,7 +177,7 @@ internal sealed class GingerBaselineStore
         // A stop racing the rename leaves evidence on disk but no trusted receipt.
         using var marker = OpenData(target);
         Verify(marker, SmallLimit, receipt.BoundsHash);
-        CheckSession(true);
+        CheckSession();
         return receipt;
     }
 
@@ -187,14 +188,14 @@ internal sealed class GingerBaselineStore
             var receipt = published ?? throw Invalid();
             try
             {
-                CheckSession(true);
+                CheckSession();
                 using var marker = OpenData(Path.Combine(root, Bounds));
                 using var table = OpenData(Path.Combine(directory, "before.json"));
                 using var source = OpenData(Path.Combine(directory, "baseline.json"));
                 Verify(marker, SmallLimit, receipt.BoundsHash);
                 var before = JsonElement.Parse(Verify(table, TableLimit, receipt.BeforeHash));
                 var baseline = JsonElement.Parse(Verify(source, SmallLimit, receipt.BaselineHash));
-                CheckSession(true);
+                CheckSession();
                 return (before, baseline);
             }
             catch

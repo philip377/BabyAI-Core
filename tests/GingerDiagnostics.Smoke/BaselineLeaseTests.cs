@@ -24,9 +24,9 @@ internal static class BaselineLeaseTests
         internal string PathName => Path.Combine(root.FullName, "ginger-desktop.lock");
         internal int Calls;
 
-        internal Fixture(bool x86 = true)
+        internal Fixture(bool x86 = true, long started = 123)
         {
-            Target = new(5, 123, 42, 43, x86);
+            Target = new(5, started, 42, 43, x86);
             try { Lease = GingerBaselineLease.Acquire(root.FullName, Operation, Target, this, Budget()); }
             catch { Revocation.Dispose(); root.Delete(true); throw; }
         }

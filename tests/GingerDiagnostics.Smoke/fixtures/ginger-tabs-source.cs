@@ -59,6 +59,7 @@ public sealed class GingerTabsSource : GingerEvidenceWindows
             !(query.Table == 43 || query.Table == 50 || (query.Table >= 61 && query.Table <= 67)))
             throw new InvalidOperationException("unexpected test query");
         Frames(reply, 0);
+        StopCheckpoint(query, 'T');
         reply.Recognize(CheckRecognition);
         if (query.Table == 62) return;
         Frames(reply, 1);

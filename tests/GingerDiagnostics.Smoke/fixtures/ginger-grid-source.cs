@@ -50,6 +50,7 @@ public sealed class GingerGridSource : GingerEvidenceWindows
             if (i % 16 == 0)
             {
                 query.Check();
+                if (i == 496) StopCheckpoint(query, 'G');
                 if (i == 496 && scenario == 50) Block();
                 var sample = Sample(i);
                 if (i == 496 && scenario == 49) sample.VirtualBytes = 1792L * 1024 * 1024;

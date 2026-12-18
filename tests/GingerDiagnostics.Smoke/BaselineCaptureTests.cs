@@ -13,6 +13,7 @@ internal static class BaselineCaptureTests
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("unix-baseline-test-");
         internal readonly GingerBaselineCapture Capture;
         internal Func<int, GingerBaselineObservation?> Inspect = _ => Ready;
+        internal Action<int, CancellationToken>? DuringInspection;
         internal int Calls;
         internal string Bounds => Path.Combine(root.FullName, "bounds.local.json");
         internal string Pending => Path.Combine(root.FullName, "bounds.pending");
@@ -27,6 +28,7 @@ internal static class BaselineCaptureTests
                 if (remaining <= TimeSpan.Zero || remaining > Limit || token.IsCancellationRequested)
                     throw new Exception("Invalid inspection budget");
                 int call = Interlocked.Increment(ref Calls);
+                DuringInspection?.Invoke(call, token);
                 return observer is null ? Inspect(call) : observer.Inspect(remaining, token);
             });
         }
@@ -163,6 +165,59 @@ internal static class BaselineCaptureTests
         if (a.Calls != 1) throw new Exception("Concurrent capture or cancellation repeated inspection");
         await a.Spent();
         a.Unreserved();
+    }
+
+    private static async Task InterruptInspection()
+    {
+        var bound = TimeSpan.FromSeconds(5);
+        // Cover both sides of the reservation, the host response, the rename
+        // and both readback checks. No external process or UI supplies STOP.
+        for (int step = 1; step <= 7; step++)
+        {
+            using var a = new Attempt();
+            bool revoked = false;
+            a.DuringInspection = (call, token) =>
+            {
+                if (call != step) return;
+                File.WriteAllText(a.Stop, "stop");
+                if (!token.WaitHandle.WaitOne(bound)) return;
+                revoked = true;
+                // A late success must still be rejected if the marker has
+                // disappeared by the time the final callback returns.
+                if (step == 7) File.Move(a.Stop, a.Stop + ".observed");
+            };
+            await Reject<InvalidDataException>(() => a.Capture.RunAsync(Limit, default));
+            if (!revoked || a.Calls != step || File.Exists(a.Pending) != (step is >= 2 and <= 4) ||
+                File.Exists(a.Bounds) != (step >= 5) ||
+                File.ReadAllText(step == 7 ? a.Stop + ".observed" : a.Stop) != "stop")
+                throw new Exception($"STOP did not interrupt inspection {step} at the expected boundary");
+            if (step == 1) a.Unreserved();
+            await a.Spent();
+        }
+
+        foreach (bool expire in new[] { false, true })
+        {
+            using var a = new Attempt();
+            using var caller = new CancellationTokenSource();
+            bool interrupted = false;
+            a.DuringInspection = (_, token) =>
+            {
+                if (!expire) caller.Cancel();
+                interrupted = token.WaitHandle.WaitOne(bound);
+            };
+            try
+            {
+                await a.Capture.RunAsync(expire ? TimeSpan.FromSeconds(1) : Limit, caller.Token);
+                throw new Exception("Interrupted inspection returned a result");
+            }
+            catch (OperationCanceledException ex) when (!expire && ex.CancellationToken == caller.Token) { }
+            catch (TimeoutException) when (expire) { }
+            if (!interrupted || a.Calls != 1 || caller.IsCancellationRequested == expire)
+                throw new Exception("Observer did not receive caller cancellation or its deadline");
+            a.Unreserved();
+            await a.Spent();
+        }
+        Console.WriteLine("PASS: STOP during all 7 observations, latched readback failure, caller token and deadline");
     }
 
     private static async Task LateChecks()
@@ -303,6 +358,7 @@ internal static class BaselineCaptureTests
     internal static async Task Run()
     {
         await InitialChecks();
+        await InterruptInspection();
         await ConcurrentAttempt();
         await StopStalledChild(true);
         await StopStalledChild(false);

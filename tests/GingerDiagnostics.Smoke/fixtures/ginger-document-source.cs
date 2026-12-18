@@ -1,5 +1,5 @@
 // C# 5 source appended to the isolated Windows PowerShell test worker.
-// No window or accessibility calls. Only table 48 uses local test-only IPC.
+// No window or accessibility calls. Only blocked fixtures use test-only IPC.
 public static class GingerDocumentSource
 {
     public static void Read(GingerObservationQuery q, GingerDocumentReply reply)
@@ -11,6 +11,7 @@ public static class GingerDocumentSource
 
         reply.Field(51, 42, 5, true, true, 51, 42, 5, true, true,
             42, "\u041d\u043e\u043c\u0435\u0440", "500");
+        GingerEvidenceWindows.StopCheckpoint(q, 'D');
         if (q.Table == 47)
             throw new System.InvalidOperationException("synthetic-document-secret");
         if (q.Table == 48)

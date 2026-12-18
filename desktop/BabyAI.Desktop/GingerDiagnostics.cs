@@ -265,7 +265,9 @@ internal static class GingerDiagnostics
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { }
-            await process.WaitForExitAsync(CancellationToken.None);
+            // A failed termination request is not evidence that the worker
+            // exited. Keep the reservation and package until it actually has.
+            finally { await process.WaitForExitAsync(CancellationToken.None).ConfigureAwait(false); }
         }
     }
 

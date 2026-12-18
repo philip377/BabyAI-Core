@@ -4,6 +4,35 @@ public abstract class GingerEvidenceWindows : IDisposable
     protected readonly GingerObservationQuery query;
     protected GingerEvidenceWindows(GingerObservationQuery q) { query = q; }
     public void Dispose() { }
+
+    // The full STOP test uses a fresh synthetic start time instead of 123.
+    // Only the test assembly embeds this provider. The three integers in the
+    // private map are the requested step, current step and blocked worker PID.
+    internal static void StopCheckpoint(GingerObservationQuery q, char worker)
+    {
+        if (q.Table != 43 || q.Started == 123) return;
+        string key = @"Local\unix-test-stop-" +
+            q.Started.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(key + "-state"))
+        using (var view = map.CreateViewAccessor(0, 12))
+        {
+            int step = view.ReadInt32(4) + 1;
+            if (step < 1 || step > 5 || "DTGTD"[step - 1] != worker)
+                throw new InvalidOperationException("unexpected synthetic worker order");
+            view.Write(4, step);
+            if (step != view.ReadInt32(0)) return;
+            using (var ready = EventWaitHandle.OpenExisting(key + "-ready"))
+            using (var self = Process.GetCurrentProcess())
+            {
+                view.Write(8, self.Id);
+                ready.Set();
+                // Simulate an unresponsive provider. Bound even a failed test.
+                Thread.Sleep(30000);
+                throw new TimeoutException("blocked synthetic worker");
+            }
+        }
+    }
+
     protected GingerGridSample Sample(int index)
     {
         query.Check();
