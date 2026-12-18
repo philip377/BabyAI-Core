@@ -114,6 +114,7 @@ Write-ReadStage 'activate'
 Write-ReadStage $(if($Operation -eq 'Prepare'){'initial_document'}else{'initial_table'})
 $openingSelectedPrice=$false
 # Keep the original read failure before PowerShell formats or wraps stderr.
+$initialReadProgress=[Action[string]]{param($stage) Write-ReadStage $stage}
 if($Operation -eq 'Prepare' -and -not $ConfirmNavigation){throw 'Navigation confirmation required'}
 try {
  if($Operation -eq 'Prepare') {
@@ -121,7 +122,7 @@ try {
   if($AllowSelectedPrice -and $RecentDocumentFile){$recent=Get-Content -Raw -Encoding UTF8 -LiteralPath $RecentDocumentFile | ConvertFrom-Json}
   $document=Get-PreparationDocument $window $ownerId $AllowSelectedPrice ([ref]$openingSelectedPrice) $recent
  } else {
-  $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
+  $rows=[GingerMenuAccess]::ReadProductValuesWithProgress($window,$ownerId,$initialReadProgress)
  }
 } catch {
  $initialFailure=$_.Exception.GetBaseException()
@@ -140,7 +141,7 @@ if($Operation -eq 'Prepare') {
  # The active tab can legitimately change the entire table. Establish the row
  # baseline only now; all later panel/search changes retain strict row guards.
  Write-ReadStage 'table_after_tab'
- $rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)
+ $rows=[GingerMenuAccess]::ReadProductValuesWithProgress($window,$ownerId,$initialReadProgress)
  if($rows.Length -eq 0){throw 'Product rows missing after tab selection; no further input'}
  foreach($row in $rows) {
   if($row.Observation.DocumentNumber -cne $document.Number -or $row.Observation.Supplier -cne $document.Supplier) {

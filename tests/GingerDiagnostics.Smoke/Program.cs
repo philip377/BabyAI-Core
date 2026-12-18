@@ -305,6 +305,52 @@ foreach (var (diagnostic, expected) in new[] {
     }
 }
 
+static void TestReadTimeoutProgress(string session, TimeoutException original)
+{
+    const string timestamp = "2026-01-02T03:04:05.1234567Z";
+    static string Stage(string code) => JsonSerializer.Serialize(new { stage = code, elapsed_ms = 1234, time_utc = timestamp });
+    var step = Directory.CreateDirectory(Path.Combine(session, "synthetic-step")).FullName;
+    var path = Path.Combine(step, "read-progress.jsonl");
+    File.WriteAllText(Path.Combine(session, "read-progress.jsonl"), Stage("product_1_table"));
+    void ExpectOriginal()
+    {
+        if (GingerProductReadTimeout.FromStep(step, original) is not null)
+            throw new Exception("Stale or malformed progress changed the timeout");
+    }
+    ExpectOriginal(); // No journal in this step. Do not use the session's journal.
+    var distinct = new HashSet<string>();
+    var codes = from pass in new[] { 1, 2 }
+                from part in new[] { "document", "table", "rows", "cells", "recheck" }
+                select $"product_{pass}_{part}";
+    foreach (var code in codes.Append("product_compare"))
+    {
+        File.WriteAllText(path, Stage(code) + "\r\n", Encoding.UTF8); // Windows PowerShell BOM
+        var result = GingerProductReadTimeout.FromStep(step, original);
+        if (result is null || result.InnerException != original || !result.Message.StartsWith(original.Message, StringComparison.Ordinal) ||
+            !result.Message.Contains("Последний начатый этап") || result.Message.Contains("product_") ||
+            result.Message.Contains(timestamp) || result.Message.Contains("1234") || !distinct.Add(result.Message))
+            throw new Exception("Missing or unsafe product read stage");
+    }
+    var prior = Stage("product_1_cells") + "\n";
+    var last = Stage("product_2_rows");
+    File.WriteAllText(path, prior + last + "\n");
+    if (GingerProductReadTimeout.FromStep(step, original)?.Message.Contains("второе чтение — получение строк") != true)
+        throw new Exception("Did not report the last stage of this step");
+    foreach (var tail in new[] {
+        Stage("product_done"), Stage("search_pair"), Stage("PRODUCT_2_ROWS"), Stage("product_2_rows private"),
+        last[..^3], "[]", "null", "", last.Replace(timestamp, "bad"), last.Replace("Z", "+03:00"),
+        last.Replace("1234", "-1"), last.Replace("1234", "1.5"), last.Replace("1234", "null"),
+        last.Replace("}", ",\"stage\":\"product_1_table\"}"), last.Replace("}", ",\"extra\":\"private\"}"),
+        new string(' ', 513) + last })
+    {
+        File.WriteAllText(path, prior + tail + "\n");
+        ExpectOriginal();
+    }
+    File.WriteAllText(path, new string(' ', 65536) + "\n" + last);
+    ExpectOriginal();
+    Console.WriteLine("PASS: bounded step-local timeout diagnostics, 11 stages and malformed data");
+}
+
 var timeoutFolder = Path.Combine(Path.GetTempPath(), "ginger-timeout-test-" + Guid.NewGuid().ToString("N"));
 try
 {
@@ -329,6 +375,7 @@ try
             if (!child.HasExited) throw new Exception("Timed-out child survived cleanup");
         }
         catch (ArgumentException) { } // The child no longer exists, as required.
+        TestReadTimeoutProgress(timeoutFolder, ex);
     }
     using var cancel = new CancellationTokenSource(500);
     try

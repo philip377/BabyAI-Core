@@ -42,6 +42,14 @@ public static class GingerMenuAccess {
   Pending="";PendingThenOverflow=RepeatPending=false;
   InitialFailure=PostTabFailure=""; WrongRowDocument=false;
  }
+ public static GingerProductRow[] ReadProductValuesWithProgress(IntPtr window,uint owner,Action<string> progress) {
+  progress("product_1_document");
+  var rows=ReadProductValues(window,owner);
+  progress("product_2_cells");
+  progress("product_compare");
+  progress("product_done");
+  return rows;
+ }
  public static GingerProductRow[] ReadProductValues(IntPtr window,uint owner) {
   RowReads++;
   if(RowReads==1 && InitialFailure!="") throw new InvalidOperationException(InitialFailure);
@@ -171,7 +179,7 @@ function Invoke-PrepareFixture {
   if($TabFailure){throw $TabFailure}
  }
  function Write-ReadStage([string]$Stage) {
-  Require ($Stage -in @('matching_tab','matching_tab_verified','table_after_tab','select_recheck_table','select_read_target','select_dispatching','select_verify_table','prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
+  Require ($Stage -in @('matching_tab','matching_tab_verified','table_after_tab','product_1_document','product_2_cells','product_compare','product_done','select_recheck_table','select_read_target','select_dispatching','select_verify_table','prepared_table','filter_word_start','filter_word_verified','table_after_input','search_pair','table_recheck','verified','search_busy','search_filters_only','search_pending')) 'Unexpected read stage'
   $stages.Add($Stage)
  }
  $failed=$false
@@ -225,7 +233,8 @@ try {
    $initial=Invoke-PrepareFixture -Operation $operation -InitialFailure $initialFailure -ExpectedFailure 'Supplier price document table not verified'
    Require ($initial.Rows -eq [int]($operation -ne 'Prepare') -and $initial.Documents -eq [int]($operation -eq 'Prepare') -and $initial.Searches+$initial.FilterContexts+$initial.Tabs -eq 0) "$operation repeated the failed initial read or reached search"
    Require ($initial.Opens+$initial.Selects+$initial.Filters -eq 0) "$operation issued input after the initial read failure"
-   Require ($initial.Stages.Count -eq 0) "$operation continued after the initial read failure"
+   $started=if($operation -eq 'Prepare'){''}else{'product_1_document'}
+   Require (($initial.Stages -join ',') -ceq $started) "$operation continued after the initial read failure"
   }
  }
  foreach($status in @('panels_visible_empty','rows_observed_identity_unverified')){
@@ -243,7 +252,8 @@ try {
  Require (($prepared.Guards -join ',') -eq '1:2,2:3') 'Prepare or final source/selection comparison missing'
  Require ($prepared.Documents -eq 2 -and $prepared.Opens -eq 1 -and $prepared.Searches -eq 1) 'Prepare repeated input or skipped document verification'
  Require ($prepared.Tabs -eq 1) 'Prepare omitted the bound tab selection'
- Require (($prepared.Stages -join ',') -eq 'matching_tab,matching_tab_verified,table_after_tab,prepared_table,search_pair,table_recheck,verified') 'Prepare stages omit the tab-before-table order'
+ $readStages='product_1_document,product_2_cells,product_compare,product_done'
+ Require (($prepared.Stages -join ',') -eq "matching_tab,matching_tab_verified,table_after_tab,$readStages,prepared_table,search_pair,table_recheck,verified") 'Prepare stages omit the tab-before-table order'
  foreach($tabFailure in @('Exact new matching tab label not uniquely recognized','cancel','timeout')) {
   $blocked=Invoke-PrepareFixture -Operation Prepare -TabFailure $tabFailure -ExpectedFailure ($tabFailure -replace '^cancel$','Synthetic tab cancel' -replace '^timeout$','Synthetic tab timeout')
   Require ($blocked.Tabs -eq 1 -and $blocked.Rows+$blocked.Opens+$blocked.Searches -eq 0) 'Failed tab was retried or reached table/panel/search'
@@ -252,16 +262,18 @@ try {
  Require ($wrongRow.Tabs -eq 1 -and $wrongRow.Rows -eq 1 -and $wrongRow.Opens+$wrongRow.Searches -eq 0) 'Rows of another document reached panel navigation'
  $noTable=Invoke-PrepareFixture -Operation Prepare -PostTabFailure 'Supplier price document table not verified' -ExpectedFailure 'Supplier price document table not verified'
  Require ($noTable.Tabs -eq 1 -and $noTable.Rows -eq 1 -and $noTable.Opens+$noTable.Searches -eq 0) 'Unverified table was retried or used'
+ Require ($noTable.Stages[-1] -ceq 'product_1_document') 'Failed post-tab read reported a completed pair'
 
  foreach($operation in @('Select','Filter')) {
   $result=Invoke-PrepareFixture -Operation $operation
   Require ($result.Rows -eq 3 -and $result.SearchAtRow -eq 2 -and $result.Saved.rows[0].Snapshot -eq 2) "$operation must read fresh rows after input"
   Require (($result.Guards -join ',') -eq '0:1,2:3') "$operation removed an expected/final table guard"
   $expectedStages=if($operation -eq 'Filter'){'filter_word_start,filter_word_verified,table_after_input,search_pair,table_recheck,verified'}else{'select_recheck_table,select_read_target,select_dispatching,select_verify_table,table_after_input,search_pair,table_recheck,verified'}
-  Require (($result.Stages -join ',') -eq $expectedStages) "$operation omitted its post-input stage"
+  Require (($result.Stages -join ',') -eq "$readStages,$expectedStages") "$operation omitted its post-input stage"
   Require ($result.Opens -eq 0 -and $result.Selects -eq [int]($operation -eq 'Select') -and $result.Filters -eq [int]($operation -eq 'Filter')) "$operation repeated or mixed input"
  }
  $observed=Invoke-PrepareFixture -Operation Observe
+ Require (($observed.Stages -join ',') -eq "$readStages,search_pair,table_recheck,verified") 'Observe lost the initial read progress or repeated it'
  Require ($observed.Rows -eq 2 -and $observed.SearchAtRow -eq 1 -and $observed.Saved.rows[0].Snapshot -eq 1) 'Observe must retain the original no-input snapshot'
  Require ($observed.Opens+$observed.Selects+$observed.Filters -eq 0) 'Observe performed input'
 

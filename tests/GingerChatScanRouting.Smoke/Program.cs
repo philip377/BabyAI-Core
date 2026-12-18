@@ -834,7 +834,7 @@ internal static class ScanRoutingTests
 
     private static async Task SearchFailuresNeverBecomeDeferrals()
     {
-        foreach (var mode in new[] { "deferred-save", "evidence-save", "changed-source", "changed-chat", "cancel", "read-error", "read-timeout", "malformed" })
+        foreach (var mode in new[] { "deferred-save", "evidence-save", "changed-source", "changed-chat", "cancel", "read-error", "read-timeout", "cell-timeout", "malformed" })
         {
             using var fixture = new Fixture(count: 2);
             var before = ReplaceCandidates(fixture, 213);
@@ -858,6 +858,13 @@ internal static class ScanRoutingTests
                 if (mode == "cancel") fixture.Window.CancelRun();
                 if (mode == "read-error") throw new IOException("Synthetic fresh-read failure");
                 if (mode == "read-timeout") throw new TimeoutException("Synthetic fresh-read timeout");
+                if (mode == "cell-timeout")
+                {
+                    File.WriteAllText(Path.Combine(fixture.Root, "read-progress.jsonl"),
+                        """{"stage":"product_2_cells","elapsed_ms":500,"time_utc":"2026-01-02T03:04:05Z"}""");
+                    throw GingerProductReadTimeout.FromStep(fixture.Root, new TimeoutException("Synthetic private detail"))
+                        ?? throw new Exception("Could not construct a staged read timeout");
+                }
                 return input;
             });
             await fixture.Run();
@@ -867,7 +874,14 @@ internal static class ScanRoutingTests
                 Check(File.ReadAllText(fixture.DeferredRoot) == "Synthetic deferred-store obstruction", "Deferred-save failure overwrote its obstruction");
             else Check(fixture.Store.Read().Count == 0, "A search error was stored as an ordinary review: " + mode);
             var state = mode is "changed-chat" or "cancel" ? GingerChatTaskState.Cancelled
-                : mode == "read-timeout" ? GingerChatTaskState.TimedOut : GingerChatTaskState.Failed;
+                : mode is "read-timeout" or "cell-timeout" ? GingerChatTaskState.TimedOut : GingerChatTaskState.Failed;
+            if (state == GingerChatTaskState.TimedOut)
+            {
+                var summary = fixture.Window.Progress.Summary;
+                Check(summary.Contains("второе чтение — проверка ячеек и выделения") == (mode == "cell-timeout") &&
+                    !summary.Contains("Synthetic") && summary.Contains("Автоматического повтора нет"),
+                    "Timeout summary lost its stage, exposed raw text or reported a stale stage");
+            }
             Check(fixture.Window.Outcomes.Single() == (state, 0), "Search failure was counted as a semantic deferral: " + mode);
             Check(fixture.Window.Notifications.Single() == (state == GingerChatTaskState.Cancelled
                 ? GingerNotificationKind.Cancelled : GingerNotificationKind.Failed), "Search error notification claimed review/completion");

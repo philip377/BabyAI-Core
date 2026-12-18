@@ -24,7 +24,8 @@ $methods=@('private sealed class ProductReadSession ','private static object[] F
     'private static int CheckAccessibilityResult(','private static int RequireAccessibleState(','private static GingerSelectedProduct ReadProductSnapshot(',
     'private static string CellValue(',
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
-    'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
+    'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductValuesWithProgress(',
+    'public static GingerProductRow[] ReadProductRows(',
     'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
     'private static void DispatchProductSelection(',
     'public static GingerProductRow[] ReadProductValuesForRecovery(',
@@ -181,6 +182,44 @@ public static class Fixture {
         SetUpSelection(false);
         Array.Resize(ref table.Children,501);
         for(int i=3;i<=500;i++)table.Children[i]=Node(28,Node(29),Node(29),Node(29));
+    }
+    static void CheckReadProgress(){
+        var root=new IntPtr(1);
+        var stages=new List<string>();
+        SetUpWideTable();
+        var rows=ReadProductValuesWithProgress(root,5,stages.Add);
+        Check(rows.Length==500 && documentReads==4 && valuesRead==3000 && rowFetches==2 &&
+            GingerProductRow.Attached==0 && selects==0,"Progress changed the full detached read");
+        var expected=new List<string>();
+        foreach(string prefix in new[]{"product_1_","product_2_"}){
+            expected.Add(prefix+"document");expected.Add(prefix+"table");expected.Add(prefix+"rows");
+            for(int i=0;i<501;i+=16)expected.Add(prefix+"cells");
+            expected.Add(prefix+"recheck");
+        }
+        expected.Add("product_compare");expected.Add("product_done");
+        Check(String.Join(",",stages)==String.Join(",",expected),"Unexpected stage order, count or data");
+
+        SetUpSelection(false);stages.Clear();throwRpc=true;
+        MustStop(delegate{ReadProductValuesWithProgress(root,5,stages.Add);},"0x80010100");
+        Check(stages[stages.Count-1]=="product_1_rows" && rowFetches==0 && documentReads==1,
+            "Row enumeration failed outside its stage or was retried");
+        SetUpSelection(false);stages.Clear();
+        MustStop(delegate{ReadProductValuesWithProgress(root,5,delegate(string stage){
+            stages.Add(stage);
+            if(stage=="product_2_cells")forcedHresult=unchecked((int)0x80010100);
+        });},"0x80010100");
+        Check(stages[stages.Count-1]=="product_2_cells" && rowFetches==2 && valuesRead==6 && selects==0,
+            "Second snapshot cell failure completed, advanced or retried");
+        SetUpWideTable();stages.Clear();windowFault="during rows";
+        MustStop(delegate{ReadProductValuesWithProgress(root,5,stages.Add);},"process changed");
+        Check(valuesRead==45 && documentReads==1 && selects==0 && stages[stages.Count-1]=="product_1_cells",
+            "Ownership change during read reached the next group");
+        SetUpSelection(false);stages.Clear();secondSnapshotChange="linked";
+        try{ReadProductValuesWithProgress(root,5,stages.Add);throw new Exception("Stale pair accepted");}
+        catch(InvalidOperationException failure){
+            Check(failure.Message.Contains("Selected product changed") && stages[stages.Count-1]=="product_compare" &&
+                documentReads==4 && selects==0,"Conflicting snapshots reported completion or retried");
+        }
     }
     static void CheckSingleTarget(){
         var root=new IntPtr(1);
@@ -462,6 +501,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckReadProgress();
         CheckSingleTarget();
         CheckJournalReceipts();
         CheckDataCellRoles();

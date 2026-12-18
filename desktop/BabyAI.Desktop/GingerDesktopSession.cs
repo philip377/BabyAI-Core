@@ -106,7 +106,20 @@ internal sealed class GingerDesktopSession : IDisposable
         }
         // A single full-table MSAA snapshot can take over two minutes. Each step
         // also rechecks the table after reading the candidate panels.
-        var json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), GingerMatchBudget.FullReadTimeout, token, DirectoryPath);
+        string json;
+        try
+        {
+            json = await GingerDiagnostics.RunAsync(Command("ginger-desktop-step.ps1", args.ToArray()), GingerMatchBudget.FullReadTimeout, token, DirectoryPath);
+        }
+        catch (TimeoutException ex)
+        {
+            // RunAsync has stopped the process. Only this invocation's journal is relevant.
+            token.ThrowIfCancellationRequested();
+            var detail = GingerProductReadTimeout.FromStep(folder, ex);
+            token.ThrowIfCancellationRequested();
+            if (detail is null) throw;
+            throw detail;
+        }
         token.ThrowIfCancellationRequested();
         using var document = JsonDocument.Parse(json);
         var observed = new GingerDesktopObservation(folder, document.RootElement);

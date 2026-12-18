@@ -627,6 +627,7 @@ public sealed partial class MainWindow
             taskState = GingerChatTaskState.TimedOut;
             notificationKind = GingerNotificationKind.Failed;
             summary = GingerChatOutcomeText.TimedOut(deferred.Count);
+            if (ex is GingerProductReadTimeout readTimeout) summary += " " + readTimeout.StageDescription;
             failureStatus = "время ожидания истекло";
             InvalidateGingerChatContext();
             Report(GingerChatStage.Failed, "Время ожидания текущего шага истекло: " + ex.Message + " " +
