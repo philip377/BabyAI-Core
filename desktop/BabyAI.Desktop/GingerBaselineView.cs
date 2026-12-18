@@ -34,10 +34,14 @@ internal interface IGingerDocumentSource
     GingerDocumentEvidence? ReadDocument(GingerProbe challenge);
 }
 
-// Document evidence alone cannot stand in for the grid or either tab proof.
-internal interface IGingerBaselineViewSource : IGingerDocumentSource
+internal interface IGingerGridSource
 {
     GingerGridEvidence? ReadGrid(GingerProbe challenge);
+}
+
+// Neither source alone can stand in for the full view or either tab proof.
+internal interface IGingerBaselineViewSource : IGingerDocumentSource, IGingerGridSource
+{
     GingerTabEvidence? ReadTabs(GingerProbe challenge);
 }
 

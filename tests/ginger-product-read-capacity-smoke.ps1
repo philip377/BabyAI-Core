@@ -115,3 +115,7 @@ Add-Type -TypeDefinition $code
 [CapacityFixture]::Run()
 [ActivationFixture]::Run()
 "PASS: $([IntPtr]::Size*8)-bit host, process times, architecture, read budget, ownership and 21 simulated activation cases. No UI."
+
+# Run the independent grid algorithm in the same architecture without loading
+# either the COM declaration or the native window implementation.
+& (Join-Path $PSScriptRoot 'ginger-grid-structure-smoke.ps1')

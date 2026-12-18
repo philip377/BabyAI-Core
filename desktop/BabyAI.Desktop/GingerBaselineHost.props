@@ -5,6 +5,8 @@
   <ItemGroup>
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-grid-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-evidence-channel.cs" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-reader.ps1" />

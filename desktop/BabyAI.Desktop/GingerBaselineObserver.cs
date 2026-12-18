@@ -55,7 +55,7 @@ internal sealed class GingerProbeBudget
     private readonly long start = Stopwatch.GetTimestamp(), deadline;
     private readonly TimeSpan limit;
     private GingerReadLifetime? lifetime;
-    private int viewThread, documents;
+    private int viewThread, documents, grids;
     internal CancellationToken Token { get; }
 
     internal bool Bind(GingerReadLifetime owner)
@@ -105,6 +105,13 @@ internal sealed class GingerProbeBudget
             Interlocked.Increment(ref documents) > 2) throw new InvalidDataException();
     }
 
+    internal void ClaimGrid(GingerObservedTarget target)
+    {
+        RequireLease(target);
+        if (Volatile.Read(ref viewThread) != Environment.CurrentManagedThreadId ||
+            Interlocked.Exchange(ref grids, 1) != 0) throw new InvalidDataException();
+    }
+
     internal CancellationToken RequireLease(GingerObservedTarget target)
     {
         var owner = Volatile.Read(ref lifetime);
@@ -125,11 +132,11 @@ internal interface IGingerBaselinePlatform
 // an independent observer of the selected tab and unique grid may supply facts.
 internal sealed class GingerProbe(GingerProbeBudget budget)
 {
-    private int leaseUsed, viewUsed, documentUsed;
+    private int leaseUsed, viewUsed, observationUsed;
     internal GingerProbeBudget Budget { get; } = budget;
     internal bool TryClaimLease() => Interlocked.Exchange(ref leaseUsed, 1) == 0;
     internal bool TryClaimView() => Interlocked.Exchange(ref viewUsed, 1) == 0;
-    internal bool TryClaimDocument() => Interlocked.Exchange(ref documentUsed, 1) == 0;
+    internal bool TryClaimObservation() => Interlocked.Exchange(ref observationUsed, 1) == 0;
 }
 
 internal sealed record GingerAccessSample(GingerProbe Probe, GingerObservedTarget Target, Guid LeaseId,

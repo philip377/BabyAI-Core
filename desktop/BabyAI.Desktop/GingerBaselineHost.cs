@@ -9,6 +9,7 @@ internal static class GingerBaselineHost
 {
     private const string Child = "ginger-baseline-host.ps1";
     private const string DocumentChild = "ginger-document-host.ps1";
+    private const string GridChild = "ginger-grid-host.ps1";
     private static readonly string[] Files = [Child, "ginger-navigation.ps1",
         "ginger-baseline-input.ps1", "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1",
         "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];
@@ -29,6 +30,7 @@ internal static class GingerBaselineHost
 
     internal static ProcessStartInfo StartInfo(bool use32Bit) => StartInfo(use32Bit, Child);
     internal static ProcessStartInfo DocumentStartInfo(bool use32Bit) => StartInfo(use32Bit, DocumentChild);
+    internal static ProcessStartInfo GridStartInfo(bool use32Bit) => StartInfo(use32Bit, GridChild);
 
     private static ProcessStartInfo StartInfo(bool use32Bit, string script)
     {
@@ -61,8 +63,11 @@ internal static class GingerBaselineHost
     }
 
     internal static IDisposable OpenVerifiedPackage() => OpenVerifiedPackage(Files);
+    private static readonly string[] Shared = ["ginger-evidence-channel.cs", "ginger-evidence-windows.cs"];
     internal static IDisposable OpenDocumentPackage() =>
-        OpenVerifiedPackage([DocumentChild, "ginger-document-source.cs"]);
+        OpenVerifiedPackage([DocumentChild, "ginger-document-source.cs", .. Shared]);
+    internal static IDisposable OpenGridPackage() =>
+        OpenVerifiedPackage([GridChild, "ginger-grid-source.cs", .. Shared]);
 
     private static IDisposable OpenVerifiedPackage(string[] files)
     {

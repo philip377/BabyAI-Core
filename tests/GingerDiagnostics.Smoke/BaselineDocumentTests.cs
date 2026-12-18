@@ -224,6 +224,9 @@ internal static class BaselineDocumentTests
         {
             string path = Path.Combine(AppContext.BaseDirectory, "Ginger", "ginger-document-source.cs");
             string provider = File.ReadAllText(path);
+            string platform = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Ginger", "ginger-evidence-windows.cs"));
+            if (!platform.Contains("synthetic-platform-only") || platform.Contains("DllImport"))
+                throw new Exception("Only a synthetic platform is allowed");
             if (!provider.Contains("synthetic-document-secret") || provider.Contains("DllImport") ||
                 provider.Contains("Accessibility")) throw new Exception("Only a synthetic document source is allowed");
         }

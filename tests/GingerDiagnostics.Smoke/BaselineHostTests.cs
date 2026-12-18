@@ -82,15 +82,22 @@ internal static class BaselineHostTests
         if (!source.StartsWith("# The host must load only", StringComparison.Ordinal) ||
             !source.Contains("throw 'fixture trap'") || source.Contains("DllImport"))
             throw new Exception("Missing inert navigation fixture");
-        foreach (bool document in new[] { false, true })
+        string[] shared = ["ginger-evidence-windows.cs", "ginger-evidence-channel.cs"];
+        foreach (var reader in new[] { "baseline", "document", "grid" })
         {
-            using var package = document ? GingerBaselineHost.OpenDocumentPackage() : GingerBaselineHost.OpenVerifiedPackage();
-            var files = Directory.EnumerateFiles(Folder).Where(path =>
-                Path.GetFileName(path).StartsWith("ginger-document-", StringComparison.Ordinal) == document &&
-                Path.GetExtension(path) is ".ps1" or ".cs").ToArray();
-            if (files.Length != (document ? 2 : 7)) throw new Exception("Unexpected reader package");
-            foreach (var path in files)
+            using var package = reader switch
             {
+                "grid" => GingerBaselineHost.OpenGridPackage(),
+                "document" => GingerBaselineHost.OpenDocumentPackage(),
+                _ => GingerBaselineHost.OpenVerifiedPackage()
+            };
+            string[] files = reader == "baseline"
+                ? ["ginger-baseline-host.ps1", "ginger-navigation.ps1", "ginger-baseline-input.ps1",
+                    "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"]
+                : [$"ginger-{reader}-host.ps1", $"ginger-{reader}-source.cs", .. shared];
+            foreach (var name in files)
+            {
+                string path = Path.Combine(Folder, name);
                 try { using var file = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read); }
                 catch (IOException) { continue; }
                 throw new Exception("Verified file could be changed during use");

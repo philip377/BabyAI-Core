@@ -19,7 +19,14 @@ $tabs='GingerBaselineTabs.cs'
 $document='GingerBaselineDocument.cs'
 $documentHost='ginger-document-host.ps1'
 $documentSource='ginger-document-source.cs'
-$bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name,$documentHost,$documentSource)
+$grid='GingerBaselineGrid.cs'
+$gridPacket='GingerGridPacket.cs'
+$observation='GingerObservationRequest.cs'
+$gridHost='ginger-grid-host.ps1'
+$gridSource='ginger-grid-source.cs'
+$channel='ginger-evidence-channel.cs'
+$evidenceWindows='ginger-evidence-windows.cs'
+$bundle=@($gridHost,$gridSource,$channel,$evidenceWindows,$hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name,$documentHost,$documentSource)
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -283,33 +290,70 @@ $tabSource=[IO.File]::ReadAllText((Join-Path $desktop $tabs))
 if(($viewSource+$tabSource) -match 'DllImport|LibraryImport|NativeLibrary|GetEnvironmentVariable|GingerDesktopSession|GingerDiagnostics\.|GingerBaselineRequest|GingerBaselineStore|GingerBaselineWindows|GingerBaselineCapture|GingerBaselineHost|ProcessStartInfo|\.ps1\b|\b(?:File|Directory|HttpClient|WebClient|Process|Thread|Task|Bitmap|IAccessible|AutomationElement)\s*\.|get_accValue|WriteFile|ReadFile|SendInput|GetDC\('){
     throw 'Only in-memory evidence may be checked in the isolated view and tab validators'
 }
-# The separate probe has no navigation declarations, data paths, row reader,
-# OCR, user input, permission decisions or full-snapshot request.
-$docTree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $documentHost),[ref]$tokens,[ref]$errors)
-if($errors.Count -or !$docTree -or $docTree.ParamBlock -or $docTree.DynamicParamBlock -or $docTree.UsingStatements.Count){
-    throw 'Expected a standalone document host without parameters'
+# The two observation workers each compile the shared channel, the fixed
+# platform and one provider. No navigation declarations or full reader packet.
+$channelCode=[IO.File]::ReadAllText((Join-Path $scripts $channel))
+$nativePlatform=[IO.File]::ReadAllText((Join-Path $scripts $evidenceWindows))
+$parentChannel=[IO.File]::ReadAllText((Join-Path $desktop $observation))
+if([regex]::Matches($channelCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
+   ($channelCode+$nativePlatform) -match 'get_acc|AccessibleChildren|GingerGridSource|GingerDocumentSource'){
+    throw 'The shared code may not read control contents or activate a provider'
 }
-$docCode=$docTree.Extent.Text
-$nativeDoc=[IO.File]::ReadAllText((Join-Path $scripts $documentSource))
-$parentDoc=[IO.File]::ReadAllText((Join-Path $desktop $document))
-$docCommands=@($docTree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
-if(@($docCommands | Where-Object {$_.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')} ).Count -ne 0 -or
-   $docCode -notmatch '\$args\.Count -ne 0' -or
-   [regex]::Matches($docCode,'ReadAllText\(\(Join-Path \$PSScriptRoot ''ginger-document-source.cs''\),\$utf8\)').Count -ne 1 -or
-   [regex]::Matches($docCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
-   [regex]::Matches($docCode,'GingerDocumentSource\.Read\(query, reply\);').Count -ne 1 -or
-   [regex]::Matches($nativeDoc,'\.get_accValue\(').Count -ne 1 -or
-   $nativeDoc -notmatch 'IsChild\(table, hwnd\)' -or
-   ($docCode+$nativeDoc+$parentDoc) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|AccessibleChildren|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
-    throw 'The independent field reader must remain separate from navigation, row data and writes'
+foreach($part in 'document','grid'){
+    $worker="ginger-$part-host.ps1"
+    $provider="ginger-$part-source.cs"
+    $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $worker),[ref]$tokens,[ref]$errors)
+    if($errors.Count -or !$tree -or $tree.ParamBlock -or $tree.DynamicParamBlock -or $tree.UsingStatements.Count){
+        throw 'Expected a standalone observation host without parameters'
+    }
+    $workerCode=$tree.Extent.Text
+    $native=[IO.File]::ReadAllText((Join-Path $scripts $provider))
+    $readerFile=if($part -eq 'grid'){$grid}else{$document}
+    $parent=[IO.File]::ReadAllText((Join-Path $desktop $readerFile))
+    $calls=@($tree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
+    if(@($calls | Where-Object {$_.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')} ).Count -ne 0 -or
+       $workerCode -notmatch '\$args\.Count -ne 0' -or
+       [regex]::Matches($workerCode,'ReadAllText\(').Count -ne 3 -or
+       [regex]::Matches($workerCode,'-TypeDefinition \(@\(\$channel,\$wire,\$platform,\$source\) -join \[Environment\]::NewLine\)').Count -ne 1 -or
+       ($channelCode+$nativePlatform+$parentChannel+$workerCode+$native+$parent) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
+        throw 'An observation worker must remain separate from navigation, row data and writes'
+    }
+    foreach($fixed in $channel,$evidenceWindows,$provider){
+        $read='ReadAllText((Join-Path $PSScriptRoot '''+$fixed+'''),$utf8)'
+        if(!$workerCode.Contains($read)){throw "Missing fixed source: $fixed"}
+    }
+    if($part -eq 'document'){
+        if([regex]::Matches($workerCode,'GingerDocumentSource\.Read\(query, reply\);').Count -ne 1 -or
+           [regex]::Matches($native,'\.get_accValue\(').Count -ne 1 -or
+           $native -notmatch 'IsChild\(table, hwnd\)' -or ($native+$workerCode) -match 'AccessibleChildren|GingerGridSource'){
+            throw 'Unexpected document field source'
+        }
+    }else{
+        if(($native+$workerCode+$parent) -match 'accValue|accSelection|accSelect|accFocus|accDescription|GingerDocumentSource|AccessibleObjectFromWindow' -or
+           [regex]::Matches($native,'\.get_accName\(').Count -ne 1 -or
+           $native -notmatch '(?s)if \(Role\(cell, id\) != 25\) throw Invalid\(\);\s*string label = cell.get_accName\(id\);\s*if \(Role\(cell, id\) != 25' -or
+           $native -notmatch 'result != 1 \|\| obtained != count' -or
+           $native -notmatch 'i % 16 == 0\) reply.Checkpoint\(Sample\(i\)\)' -or
+           $native -notmatch '(?s)reply.VerifyTarget\(table.ToInt64\(\)\);.*Rows\(client, target, reply\);'){
+            throw 'Only structural roles, exact counts and verified header labels are allowed'
+        }
+    }
 }
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py','.cs'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
-       ($file.Name -ne $view -and $code -match '\b(?:IGingerBaselineViewSource|GingerGridEvidence)\b') -or
-       ($file.Name -notin @($view,$document) -and $code -match '\b(?:GingerBaselineView|IGingerDocumentSource|GingerDocumentEvidence)\b') -or
+       ($file.Name -ne $view -and $code -match '\bIGingerBaselineViewSource\b') -or
+       ($file.Name -notin @($view,$grid,$gridPacket) -and $code -match '\b(?:IGingerGridSource|GingerGridEvidence)\b') -or
+       ($file.Name -notin @($view,$document) -and $code -match '\b(?:IGingerDocumentSource|GingerDocumentEvidence)\b') -or
+       ($file.Name -notin @($view,$document,$gridPacket) -and $code -match '\bGingerBaselineView\b') -or
+       ($file.Name -ne $grid -and $code -match '\b(?:GingerBaselineGrid|GingerGridRequest)\b') -or
+       ($file.Name -notin @($grid,$gridPacket) -and $code -match '\bGingerGridPacket\b') -or
+       ($file.Name -notin @($document,$grid,$observation) -and $code -match '\bGingerObservationRequest\b') -or
+       ($file.Name -notin @($gridHost,$gridSource) -and $code -match '\b(?:GingerGridSource|GingerGridReply)\b') -or
+       ($file.Name -notin @($launcher,$gridHost) -and $code -match 'ginger-grid-(?:host\.ps1|source\.cs)') -or
+       ($file.Name -notin @($launcher,$documentHost,$gridHost) -and $code -match 'ginger-evidence-(?:channel|windows)\.cs') -or
        ($file.Name -ne $document -and $code -match '\b(?:GingerBaselineDocument|GingerDocumentRequest)\b') -or
        ($file.Name -notin @($documentHost,$documentSource) -and $code -match '\b(?:GingerDocumentQuery|GingerDocumentSource|GingerDocumentReply)\b') -or
        ($file.Name -notin @($launcher,$documentHost) -and $code -match 'ginger-document-(?:host\.ps1|source\.cs)') -or
@@ -321,7 +365,7 @@ foreach($file in $sources){
         $code -match '\b(?:GingerBaselineLease|GingerBaselineProofs|IGingerReadAuthority|GingerReadDecision)\b') -or
        ($file.Name -notin @($observer,$platform) -and
         ($code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows)\b' -or
-        ($file.Name -ne $document -and $code -match '\bIGingerBaselinePlatform\b')))){
+        ($file.Name -notin @($document,$grid,$observation) -and $code -match '\bIGingerBaselinePlatform\b')))){
         throw "Unexpected live capture in $($file.Name)"
     }
     if($file.Name -eq $capture){
@@ -331,6 +375,13 @@ foreach($file in $sources){
         $code=$code.Replace('GingerBaselineHost.DocumentStartInfo(','').Replace('GingerBaselineHost.OpenDocumentPackage(','')
         $code=$code.Replace('GingerBaselineView.ValidateDocument(','')
         if($code -match '\bGingerBaselineView\b'){throw 'Field evidence cannot construct the complete view'}
+    }
+    if($file.Name -eq $grid){
+        $code=$code.Replace('GingerBaselineHost.GridStartInfo(','').Replace('GingerBaselineHost.OpenGridPackage(','')
+    }
+    if($file.Name -eq $gridPacket){
+        $code=$code.Replace('GingerBaselineView.CountRows(','')
+        if($code -match '\bGingerBaselineView\b'){throw 'Table evidence cannot construct the complete view'}
     }
     if($file.Name -eq $launcher){
         foreach($helper in $bundle){$code=$code.Replace($helper,'')}

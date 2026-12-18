@@ -10,6 +10,9 @@
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineObserver.cs" Link="GingerBaselineObserver.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineView.cs" Link="GingerBaselineView.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineDocument.cs" Link="GingerBaselineDocument.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineGrid.cs" Link="GingerBaselineGrid.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerGridPacket.cs" Link="GingerGridPacket.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerObservationRequest.cs" Link="GingerObservationRequest.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineTabs.cs" Link="GingerBaselineTabs.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineFileLock.cs" Link="GingerBaselineFileLock.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineLease.cs" Link="GingerBaselineLease.cs" />
@@ -28,6 +31,8 @@
     <_BaselinePackage Include="fixtures/ginger-navigation.ps1" />
     <Compile Remove="fixtures/ginger-document-source.cs" />
     <_BaselinePackage Include="fixtures/ginger-document-source.cs" />
+    <Compile Remove="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
+    <_BaselinePackage Include="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
   </ItemGroup>
   <Import Project="../../desktop/BabyAI.Desktop/GingerBaselineHost.props" />
   <ItemGroup>

@@ -2,7 +2,7 @@
 // No window or accessibility calls. Only table 48 uses local test-only IPC.
 public static class GingerDocumentSource
 {
-    public static void Read(GingerDocumentQuery q, GingerDocumentReply reply)
+    public static void Read(GingerObservationQuery q, GingerDocumentReply reply)
     {
         q.Check();
         if (q.ProcessId != 5 || q.Started <= 0 || q.Main != 42 ||
