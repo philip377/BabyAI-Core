@@ -54,7 +54,7 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
     <_BaselinePackage Include="..\..\scripts\windows\ginger-grid-source.cs;..\..\scripts\windows\ginger-evidence-windows.cs" />
-    <Content Include="..\..\scripts\windows\ginger-grid-host.ps1;..\..\scripts\windows\ginger-grid-source.cs;..\..\scripts\windows\ginger-evidence-channel.cs;..\..\scripts\windows\ginger-evidence-windows.cs"
+    <Content Include="..\..\scripts\windows\ginger-grid-host.cs;..\..\scripts\windows\ginger-grid-source.cs;..\..\scripts\windows\ginger-evidence-channel.cs;..\..\scripts\windows\ginger-evidence-windows.cs"
              Link="Ginger\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />

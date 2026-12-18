@@ -8,9 +8,17 @@ namespace BabyAI.Desktop;
 internal static class GingerBaselineHost
 {
     private const string Child = "ginger-baseline-host.ps1";
-    private const string Document32 = "GingerDocument.x86.exe", Document64 = "GingerDocument.x64.exe";
-    private static readonly string[] DocumentFiles = [Document32, Document64, Document32 + ".config", Document64 + ".config"];
-    private const string GridChild = "ginger-grid-host.ps1";
+    // Closed set of compiled readers. Neither the request nor the caller
+    // supplies a path, a command-line operation, or an assembly name.
+    private sealed record CompiledReader(string FolderName, string X86, string X64, string Host, string Source)
+    {
+        internal string[] Components { get; } = [X86, X64, X86 + ".config", X64 + ".config"];
+    }
+
+    private static readonly CompiledReader Document = new("Document", "GingerDocument.x86.exe",
+        "GingerDocument.x64.exe", "ginger-document-host.cs", "ginger-document-source.cs");
+    private static readonly CompiledReader Grid = new("Grid", "GingerGrid.x86.exe",
+        "GingerGrid.x64.exe", "ginger-grid-host.cs", "ginger-grid-source.cs");
     private const string TabsChild = "ginger-tabs-host.ps1";
     private static readonly string[] Files = [Child, "ginger-navigation.ps1",
         "ginger-baseline-input.ps1", "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1",
@@ -31,7 +39,11 @@ internal static class GingerBaselineHost
     }
 
     internal static ProcessStartInfo StartInfo(bool use32Bit) => StartInfo(use32Bit, Child);
-    internal static ProcessStartInfo DocumentStartInfo(bool use32Bit)
+    internal static ProcessStartInfo DocumentStartInfo(bool use32Bit) => CompiledStartInfo(use32Bit, Document);
+    internal static ProcessStartInfo GridStartInfo(bool use32Bit) => CompiledStartInfo(use32Bit, Grid);
+    internal static ProcessStartInfo TabsStartInfo(bool use32Bit) => StartInfo(use32Bit, TabsChild);
+
+    private static ProcessStartInfo CompiledStartInfo(bool use32Bit, CompiledReader reader)
     {
         if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
             throw new PlatformNotSupportedException();
@@ -39,7 +51,7 @@ internal static class GingerBaselineHost
         string system = Environment.SystemDirectory;
         var info = new ProcessStartInfo
         {
-            FileName = Path.Combine(Folder, "Document", use32Bit ? Document32 : Document64),
+            FileName = Path.Combine(Folder, reader.FolderName, use32Bit ? reader.X86 : reader.X64),
             WorkingDirectory = system, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false, true),
@@ -51,8 +63,6 @@ internal static class GingerBaselineHost
         info.Environment["PATH"] = system;
         return info;
     }
-    internal static ProcessStartInfo GridStartInfo(bool use32Bit) => StartInfo(use32Bit, GridChild);
-    internal static ProcessStartInfo TabsStartInfo(bool use32Bit) => StartInfo(use32Bit, TabsChild);
 
     private static ProcessStartInfo StartInfo(bool use32Bit, string script)
     {
@@ -86,12 +96,17 @@ internal static class GingerBaselineHost
 
     internal static IDisposable OpenVerifiedPackage() => OpenVerifiedPackage(Files);
     private static readonly string[] Shared = ["ginger-evidence-channel.cs", "ginger-evidence-windows.cs"];
-    internal static IDisposable OpenDocumentPackage()
+    internal static IDisposable OpenDocumentPackage() => OpenCompiledPackage(Document);
+    internal static IDisposable OpenGridPackage() => OpenCompiledPackage(Grid);
+    internal static IDisposable OpenTabsPackage() =>
+        OpenVerifiedPackage([TabsChild, "ginger-tabs-source.cs", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. Shared]);
+
+    private static IDisposable OpenCompiledPackage(CompiledReader reader)
     {
         var package = new Package();
         try
         {
-            string directory = Path.Combine(Folder, "Document");
+            string directory = Path.Combine(Folder, reader.FolderName);
             string root = Path.GetPathRoot(directory)!;
             if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess || root.Length != 3 ||
                 new DriveInfo(root).DriveType != DriveType.Fixed || directory != Path.GetFullPath(directory))
@@ -102,32 +117,30 @@ internal static class GingerBaselineHost
                 path = Path.Combine(path, part);
                 package.Handles.Add(GingerBaselineFileLock.PinPackageComponent(path, directory: true));
             }
-            package.Handles.Add(OpenVerifiedPackage(["ginger-document-host.cs", "ginger-document-source.cs", .. Shared]));
-            foreach (string name in DocumentFiles)
+            package.Handles.Add(OpenVerifiedPackage([reader.Host, reader.Source, .. Shared]));
+            foreach (string name in reader.Components)
             {
                 var handle = GingerBaselineFileLock.PinPackageComponent(Path.Combine(directory, name), directory: false);
                 package.Handles.Add(handle);
                 var file = new FileStream(handle, FileAccess.Read);
                 package.Handles.Add(file);
-                Verify(file, "Document." + name);
+                Verify(file, reader.FolderName + "." + name);
             }
             // Reject local redirection, probing directories, manifests, DLLs
             // or any other unpinned dependency next to either executable.
             if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName)
-                    .Order(StringComparer.Ordinal).SequenceEqual(DocumentFiles.Order(StringComparer.Ordinal)))
+                    .Order(StringComparer.Ordinal).SequenceEqual(reader.Components.Order(StringComparer.Ordinal)))
                 throw new InvalidDataException();
             return package;
         }
         catch
         {
             package.Dispose();
-            throw new InvalidDataException("Комплект считывателя полей Ginger не подтверждён.");
+            throw new InvalidDataException(reader == Grid
+                ? "Комплект считывателя структуры таблицы Ginger не подтверждён."
+                : "Комплект считывателя полей Ginger не подтверждён.");
         }
     }
-    internal static IDisposable OpenGridPackage() =>
-        OpenVerifiedPackage([GridChild, "ginger-grid-source.cs", .. Shared]);
-    internal static IDisposable OpenTabsPackage() =>
-        OpenVerifiedPackage([TabsChild, "ginger-tabs-source.cs", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. Shared]);
 
     private static void Verify(FileStream input, string name)
     {

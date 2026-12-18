@@ -83,6 +83,7 @@ internal static class BaselineHostTests
             !source.Contains("throw 'fixture trap'") || source.Contains("DllImport"))
             throw new Exception("Missing inert navigation fixture");
         string[] shared = ["ginger-evidence-windows.cs", "ginger-evidence-channel.cs"];
+        BaselineReaderPackageTests.Run();
         foreach (var reader in new[] { "baseline", "document", "grid", "tabs" })
         {
             using var package = reader switch
@@ -97,7 +98,9 @@ internal static class BaselineHostTests
                 "baseline" => ["ginger-baseline-host.ps1", "ginger-navigation.ps1", "ginger-baseline-input.ps1",
                     "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"],
                 "document" => ["ginger-document-host.cs", "ginger-document-source.cs", .. shared,
-                    .. BaselineDocumentPackageTests.Images],
+                    .. BaselineReaderPackageTests.Document.Images],
+                "grid" => ["ginger-grid-host.cs", "ginger-grid-source.cs", .. shared,
+                    .. BaselineReaderPackageTests.Grid.Images],
                 _ => [$"ginger-{reader}-host.ps1", $"ginger-{reader}-source.cs", .. shared]
             };
             if (reader == "tabs") files = [.. files, "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];

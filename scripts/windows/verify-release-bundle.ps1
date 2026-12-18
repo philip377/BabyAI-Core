@@ -11,20 +11,40 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# Check both architectures as data only. Do not start a document reader
-# or load its assembly on the release runner.
-function Test-GingerDocumentPackage([string]$PackageRoot) {
-    $folder = Join-Path $PackageRoot 'app/Ginger/Document'
-    $files = @(Get-ChildItem -LiteralPath $folder -Force)
-    if ($files.Count -ne 4 -or ($files | Where-Object {
-        $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -le 0
-    })) {
-        throw 'Unexpected document reader package.'
+# Read metadata and hashes only. Never load or execute a reader.
+function Test-GingerReaderPackage([string]$PackageRoot, [switch]$VerifyManifest) {
+    if ($VerifyManifest) {
+        $sums = Get-Content -LiteralPath (Join-Path $PackageRoot 'SHA256SUMS.txt') -ErrorAction Stop
     }
-    foreach ($arch in 'x86', 'x64') {
-        foreach ($name in "GingerDocument.$arch.exe", "GingerDocument.$arch.exe.config") {
-            if ($files.Name -cnotcontains $name) { throw "Missing document reader file: $name" }
-            (Get-FileHash -LiteralPath (Join-Path $folder $name) -Algorithm SHA256).Hash
+    foreach ($part in 'Document', 'Grid') {
+        $relative = "app/Ginger/$part"
+        $folder = Get-Item -LiteralPath (Join-Path $PackageRoot $relative) -Force -ErrorAction Stop
+        if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected reader directory: $part"
+        }
+        $files = @(Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop)
+        if ($files.Count -ne 4 -or ($files | Where-Object {
+            $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -le 0
+        })) {
+            throw "Unexpected reader package: $part"
+        }
+        foreach ($arch in 'x86', 'x64') {
+            $identity = "Ginger$part.$arch"
+            foreach ($name in "$identity.exe", "$identity.exe.config") {
+                if ($files.Name -cnotcontains $name) { throw "Missing reader file: $name" }
+                $path = Join-Path $folder.FullName $name
+                if ($name.EndsWith('.exe') -and [Reflection.AssemblyName]::GetAssemblyName($path).Name -cne $identity) {
+                    throw "Mismatched reader image: $name"
+                }
+                $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+                if ($VerifyManifest) {
+                    $entries = @($sums | Where-Object { $_.EndsWith("  $relative/$name", [StringComparison]::Ordinal) })
+                    if ($entries.Count -ne 1 -or $entries[0] -cne "$($hash.ToLowerInvariant())  $relative/$name") {
+                        throw "Reader checksum mismatch: $name"
+                    }
+                }
+                $hash
+            }
         }
     }
 }
@@ -43,7 +63,7 @@ New-Item -ItemType Directory -Force $expanded | Out-Null
 try {
     Expand-Archive $zipPath $expanded -Force
     $root = Join-Path $expanded "BabyAI-$Version-windows-x64"
-    $readerHashes = @(Test-GingerDocumentPackage $root)
+    $readerHashes = @(Test-GingerReaderPackage $root -VerifyManifest)
     foreach ($required in @(
         "release.json",
         "model.json",
@@ -115,8 +135,8 @@ try {
 
     $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
     $installed = [string]$current.path
-    if (($readerHashes -join ',') -cne (@(Test-GingerDocumentPackage $installed) -join ',')) {
-        throw 'Document reader files changed during installation.'
+    if (($readerHashes -join ',') -cne (@(Test-GingerReaderPackage $installed) -join ',')) {
+        throw 'Ginger reader files changed during installation.'
     }
     if (-not (Test-Path (Join-Path $installed "app\BabyAI.Desktop.exe") -PathType Leaf)) {
         throw "Installed desktop executable is missing."

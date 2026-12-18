@@ -12,14 +12,17 @@ if($start -lt 0 -or $end -le $start -or $source.Substring($start,$end-$start) -n
 $source=$source.Remove($start,$end-$start)
 $channel=[IO.File]::ReadAllText((Join-Path $scripts 'ginger-evidence-channel.cs'))
 $models=$channel.Substring($channel.IndexOf('public sealed class GingerGridSite',[StringComparison]::Ordinal))
-$tokens=$null
-$errors=$null
-$tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts 'ginger-grid-host.ps1'),[ref]$tokens,[ref]$errors)
-$wire=@($tree.FindAll({param($n)
-    $n -is [Management.Automation.Language.StringConstantExpressionAst] -and $n.StringConstantType -eq 'SingleQuotedHereString'
-},$true))
-if($errors.Count -ne 0 -or $wire.Count -ne 1 -or
-   ($wire[0].Value+$source+$models) -match 'DllImport|LibraryImport|GetEnvironmentVariable|\bProcess\b|\bConsole\b|\bFile\b|System.Reflection|NativeLibrary|oleacc|user32|accValue|accSelect|accFocus|accDescription'){
+# Include only the bounded reply encoder. The executable entry point and
+# the real channel must never be present in this in-memory fixture.
+$hostSource=[IO.File]::ReadAllText((Join-Path $scripts 'ginger-grid-host.cs'))
+$boundary='public sealed class GingerExact'
+$offset=$hostSource.IndexOf($boundary,[StringComparison]::Ordinal)
+if($offset -le 0 -or $hostSource.LastIndexOf($boundary,[StringComparison]::Ordinal) -ne $offset){
+    throw 'Missing grid reply boundary'
+}
+$wire=$hostSource.Substring($offset)
+if($wire -notmatch 'public sealed class GingerGridReply : IDisposable' -or
+   ($wire+$source+$models) -match 'GingerGridWorker|\bMain\(|DllImport|LibraryImport|GetEnvironmentVariable|\bProcess\b|\bConsole\b|\bFile\b|System.Reflection|NativeLibrary|oleacc|user32|accValue|accSelect|accFocus|accDescription'){
     throw 'Unexpected production dependency in synthetic grid test'
 }
 $fixture=@'
@@ -138,7 +141,7 @@ public static class Scenario {
     }
 }
 '@
-Add-Type -TypeDefinition (@($fixture,$models,$wire[0].Value,$source,'}') -join [Environment]::NewLine)
+Add-Type -TypeDefinition (@($fixture,$models,$wire,$source,'}') -join [Environment]::NewLine)
 foreach($scenario in @('ok','second-table','wrong-table','not-header','changed-header','short-cell','duplicate-id',
     'truncated','grew','wrong-result','retired')){
     [GridFixture.Scenario]::Run($scenario)

@@ -5,7 +5,7 @@
   <ItemGroup>
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.cs" />
-    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-grid-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-grid-host.cs" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-evidence-channel.cs" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
@@ -14,41 +14,42 @@
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tabs-host.ps1" />
     <EmbeddedResource Include="@(_BaselinePackage)" WithCulture="false" LogicalName="UNIX.Ginger.%(Filename)%(Extension)" />
   </ItemGroup>
-  <!-- Compile the fixed document protocol once per architecture. The smoke
-       project supplies its own two providers and never references Accessibility.
+  <!-- A fixed entry point and provider per probe and architecture. The smoke
+       project supplies only synthetic sources and never references Accessibility.
        Non-Windows builds run the portable tests only. -->
-  <Target Name="BuildGingerDocumentReaders" BeforeTargets="AssignTargetPaths"
+  <Target Name="BuildGingerObservationReaders" BeforeTargets="AssignTargetPaths"
           Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true'">
     <PropertyGroup>
-      <_DocOut>$(IntermediateOutputPath)GingerDocument\</_DocOut>
-      <_DocFramework>$([System.Environment]::GetFolderPath(SpecialFolder.Windows))\Microsoft.NET\Framework\v4.0.30319\</_DocFramework>
-      <_DocRoot>$(MSBuildThisFileDirectory)..\..\scripts\windows\</_DocRoot>
+      <_ReaderOut>$(IntermediateOutputPath)GingerReaders\</_ReaderOut>
+      <_ReaderFramework>$([System.Environment]::GetFolderPath(SpecialFolder.Windows))\Microsoft.NET\Framework\v4.0.30319\</_ReaderFramework>
+      <_ReaderRoot>$(MSBuildThisFileDirectory)..\..\scripts\windows\</_ReaderRoot>
+      <_ReaderProvider Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'">$(_ReaderRoot)</_ReaderProvider>
+      <_ReaderProvider Condition="'$(MSBuildProjectName)' == 'GingerDiagnostics.Smoke'">fixtures\</_ReaderProvider>
     </PropertyGroup>
     <Error Condition="'$(MSBuildProjectName)' != 'BabyAI.Desktop' and '$(MSBuildProjectName)' != 'GingerDiagnostics.Smoke'"
-           Text="Unknown document provider." />
+           Text="Unknown observation provider." />
     <ItemGroup>
-      <_DocCpu Include="x86;x64" />
-      <_DocSource Include="$(_DocRoot)ginger-evidence-channel.cs;$(_DocRoot)ginger-document-host.cs" />
-      <_DocSource Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'"
-                  Include="$(_DocRoot)ginger-evidence-windows.cs;$(_DocRoot)ginger-document-source.cs" />
-      <_DocSource Condition="'$(MSBuildProjectName)' == 'GingerDiagnostics.Smoke'"
-                  Include="fixtures\ginger-evidence-windows.cs;fixtures\ginger-document-source.cs" />
-      <_DocReference Include="$(_DocFramework)mscorlib.dll;$(_DocFramework)System.dll;$(_DocFramework)System.Core.dll" />
-      <_DocReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'" Include="$(_DocFramework)Accessibility.dll" />
+      <_ReaderTarget Include="x86;x64" Kind="Document" Stem="document" />
+      <_ReaderTarget Include="x86;x64" Kind="Grid" Stem="grid" />
+      <_ReaderCommon Include="$(_ReaderRoot)ginger-evidence-channel.cs;$(_ReaderProvider)ginger-evidence-windows.cs" />
+      <_ReaderReference Include="$(_ReaderFramework)mscorlib.dll;$(_ReaderFramework)System.dll;$(_ReaderFramework)System.Core.dll" />
+      <_ReaderReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'" Include="$(_ReaderFramework)Accessibility.dll" />
     </ItemGroup>
-    <MakeDir Directories="$(_DocOut)" />
-    <Csc Sources="@(_DocSource)" References="@(_DocReference)" TargetType="exe"
-         Platform="%(_DocCpu.Identity)" OutputAssembly="$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe"
-         MainEntryPoint="GingerDocumentWorker" NoConfig="true" NoStandardLib="true" Deterministic="true"
+    <MakeDir Directories="$(_ReaderOut)" />
+    <Csc Sources="@(_ReaderCommon);$(_ReaderRoot)ginger-%(_ReaderTarget.Stem)-host.cs;$(_ReaderProvider)ginger-%(_ReaderTarget.Stem)-source.cs"
+         References="@(_ReaderReference)" TargetType="exe" Platform="%(_ReaderTarget.Identity)"
+         OutputAssembly="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe"
+         MainEntryPoint="Ginger%(_ReaderTarget.Kind)Worker" NoConfig="true" NoStandardLib="true" Deterministic="true"
          Optimize="true" EmitDebugInformation="false" TreatWarningsAsErrors="true" />
-    <Copy SourceFiles="$(_DocRoot)ginger-document.config"
-          DestinationFiles="$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe.config" />
+    <Copy SourceFiles="$(_ReaderRoot)ginger-observation.config"
+          DestinationFiles="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe.config" />
     <ItemGroup>
-      <_DocArtifact Include="@(_DocCpu->'$(_DocOut)GingerDocument.%(Identity).exe');@(_DocCpu->'$(_DocOut)GingerDocument.%(Identity).exe.config')" />
-      <FileWrites Include="@(_DocArtifact)" />
-      <EmbeddedResource Include="@(_DocArtifact)" WithCulture="false"
-                        LogicalName="UNIX.Ginger.Document.%(Filename)%(Extension)" />
-      <Content Include="@(_DocArtifact)" Link="Ginger\Document\%(Filename)%(Extension)"
+      <_ReaderArtifact Include="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe;$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe.config"
+                       Kind="%(_ReaderTarget.Kind)" />
+      <FileWrites Include="@(_ReaderArtifact)" />
+      <EmbeddedResource Include="@(_ReaderArtifact)" WithCulture="false"
+                        LogicalName="UNIX.Ginger.%(_ReaderArtifact.Kind).%(Filename)%(Extension)" />
+      <Content Include="@(_ReaderArtifact)" Link="Ginger\%(_ReaderArtifact.Kind)\%(Filename)%(Extension)"
                CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
     </ItemGroup>
   </Target>

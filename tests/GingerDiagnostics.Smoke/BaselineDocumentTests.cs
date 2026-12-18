@@ -2,8 +2,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.Versioning;
-using System.Security.Cryptography;
-using System.Text;
 using BabyAI.Desktop;
 
 [SupportedOSPlatform("windows")]
@@ -132,47 +130,6 @@ internal static class BaselineDocumentTests
         }
     }
 
-    private static async Task RejectInput(GingerObservedTarget target, string fault)
-    {
-        using var package = GingerBaselineHost.OpenDocumentPackage();
-        using var lease = new CancellationTokenSource();
-        var request = GingerDocumentRequest.Create(Probe(target, lease.Token), target, Limit);
-        using var buffer = new MemoryStream();
-        request.Claim(Limit);
-        await request.SendAsync(new StreamWriter(buffer, new UTF8Encoding(false, true)), default);
-        byte[] frame = buffer.ToArray();
-        switch (fault)
-        {
-            case "stale-parent": frame[65] ^= 1; break;
-            case "architecture": frame[52] ^= 1; break;
-            case "empty-nonce": Array.Clear(frame, 8, 16); break;
-            case "checksum": frame[^1] ^= 1; break;
-            case "truncated": frame = frame[..^1]; break;
-            case "trailing": frame = [.. frame, 0]; break;
-        }
-        if (fault is "stale-parent" or "architecture" or "empty-nonce")
-            SHA256.HashData(frame.AsSpan(0, 73)).CopyTo(frame, 73);
-        var info = GingerBaselineHost.DocumentStartInfo(target.Is32Bit);
-        BaselineDocumentPackageTests.CheckLaunch(info, target.Is32Bit);
-        using var child = Process.Start(info) ?? throw new Exception("Worker did not start");
-        using var limit = new CancellationTokenSource(Limit);
-        try
-        {
-            var output = child.StandardOutput.ReadToEndAsync(limit.Token);
-            var error = child.StandardError.ReadToEndAsync(limit.Token);
-            await child.StandardInput.BaseStream.WriteAsync(frame, limit.Token);
-            child.StandardInput.Close();
-            await child.WaitForExitAsync(limit.Token);
-            if (child.ExitCode != 1 || (await output).Length != 0 || await error != "Ginger document read failed")
-                throw new Exception("Unexpected child response to " + fault);
-        }
-        finally
-        {
-            if (!child.HasExited) child.Kill(entireProcessTree: true);
-            await child.WaitForExitAsync();
-        }
-    }
-
     private static async Task RevokeBlocked(GingerObservedTarget target, string mode)
     {
         // The child's own signal establishes that the potentially blocking call
@@ -202,7 +159,7 @@ internal static class BaselineDocumentTests
             using var child = Process.GetProcessById(view.ReadInt32(0));
             if (child.Id == Environment.ProcessId || child.HasExited || child.SafeHandle.IsInvalid)
                 throw new Exception("Expected a live isolated test child");
-            BaselineDocumentPackageTests.CheckLocked();
+            BaselineReaderPackageTests.Document.CheckLocked();
             if (mode == "retire") lifetime.Retire();
             else if (mode == "cancel") caller.Cancel();
             else lease.Cancel();
@@ -229,17 +186,16 @@ internal static class BaselineDocumentTests
             if (!provider.Contains("synthetic-document-secret") || provider.Contains("DllImport") ||
                 provider.Contains("Accessibility")) throw new Exception("Only a synthetic document source is allowed");
         }
-        BaselineDocumentPackageTests.Run();
         foreach (bool x86 in new[] { false, true })
         {
             var target = new GingerObservedTarget(5, 123, 42, 43, x86);
             Guards(target);
             Fields(target);
-            foreach (string fault in new[] { "stale-parent", "architecture", "empty-nonce", "checksum", "truncated", "trailing" })
-                await RejectInput(target, fault);
+            await BaselineReaderPackageTests.Document.RejectInputs(x86, Limit,
+                token => GingerDocumentRequest.Create(Probe(target, token), target, Limit));
             foreach (string mode in new[] { "revoke", "retire", "cancel" })
                 await RevokeBlocked(target, mode);
-            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit synthetic document, exact fields, six malformed requests, revocation, retirement and cancellation of blocked child");
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit synthetic document, exact fields, six malformed requests, wrong reader, revocation, retirement and cancellation of blocked child");
         }
     }
 }
