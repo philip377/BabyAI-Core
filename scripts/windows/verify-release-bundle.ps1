@@ -10,6 +10,25 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Check both architectures as data only. Do not start a document reader
+# or load its assembly on the release runner.
+function Test-GingerDocumentPackage([string]$PackageRoot) {
+    $folder = Join-Path $PackageRoot 'app/Ginger/Document'
+    $files = @(Get-ChildItem -LiteralPath $folder -Force)
+    if ($files.Count -ne 4 -or ($files | Where-Object {
+        $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -le 0
+    })) {
+        throw 'Unexpected document reader package.'
+    }
+    foreach ($arch in 'x86', 'x64') {
+        foreach ($name in "GingerDocument.$arch.exe", "GingerDocument.$arch.exe.config") {
+            if ($files.Name -cnotcontains $name) { throw "Missing document reader file: $name" }
+            (Get-FileHash -LiteralPath (Join-Path $folder $name) -Algorithm SHA256).Hash
+        }
+    }
+}
+
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $zipPath = Join-Path $OutputDir "BabyAI-$Version-windows-x64.zip"
 if (-not (Test-Path $zipPath -PathType Leaf)) {
@@ -24,6 +43,7 @@ New-Item -ItemType Directory -Force $expanded | Out-Null
 try {
     Expand-Archive $zipPath $expanded -Force
     $root = Join-Path $expanded "BabyAI-$Version-windows-x64"
+    $readerHashes = @(Test-GingerDocumentPackage $root)
     foreach ($required in @(
         "release.json",
         "model.json",
@@ -95,6 +115,9 @@ try {
 
     $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
     $installed = [string]$current.path
+    if (($readerHashes -join ',') -cne (@(Test-GingerDocumentPackage $installed) -join ',')) {
+        throw 'Document reader files changed during installation.'
+    }
     if (-not (Test-Path (Join-Path $installed "app\BabyAI.Desktop.exe") -PathType Leaf)) {
         throw "Installed desktop executable is missing."
     }

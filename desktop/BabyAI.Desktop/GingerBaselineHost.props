@@ -4,7 +4,7 @@
        including the checkout's encoding and line endings, in the assembly. -->
   <ItemGroup>
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
-    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.cs" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-grid-host.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-evidence-channel.cs" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
@@ -14,4 +14,42 @@
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tabs-host.ps1" />
     <EmbeddedResource Include="@(_BaselinePackage)" WithCulture="false" LogicalName="UNIX.Ginger.%(Filename)%(Extension)" />
   </ItemGroup>
+  <!-- Compile the fixed document protocol once per architecture. The smoke
+       project supplies its own two providers and never references Accessibility.
+       Non-Windows builds run the portable tests only. -->
+  <Target Name="BuildGingerDocumentReaders" BeforeTargets="AssignTargetPaths"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_DocOut>$(IntermediateOutputPath)GingerDocument\</_DocOut>
+      <_DocFramework>$([System.Environment]::GetFolderPath(SpecialFolder.Windows))\Microsoft.NET\Framework\v4.0.30319\</_DocFramework>
+      <_DocRoot>$(MSBuildThisFileDirectory)..\..\scripts\windows\</_DocRoot>
+    </PropertyGroup>
+    <Error Condition="'$(MSBuildProjectName)' != 'BabyAI.Desktop' and '$(MSBuildProjectName)' != 'GingerDiagnostics.Smoke'"
+           Text="Unknown document provider." />
+    <ItemGroup>
+      <_DocCpu Include="x86;x64" />
+      <_DocSource Include="$(_DocRoot)ginger-evidence-channel.cs;$(_DocRoot)ginger-document-host.cs" />
+      <_DocSource Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'"
+                  Include="$(_DocRoot)ginger-evidence-windows.cs;$(_DocRoot)ginger-document-source.cs" />
+      <_DocSource Condition="'$(MSBuildProjectName)' == 'GingerDiagnostics.Smoke'"
+                  Include="fixtures\ginger-evidence-windows.cs;fixtures\ginger-document-source.cs" />
+      <_DocReference Include="$(_DocFramework)mscorlib.dll;$(_DocFramework)System.dll;$(_DocFramework)System.Core.dll" />
+      <_DocReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'" Include="$(_DocFramework)Accessibility.dll" />
+    </ItemGroup>
+    <MakeDir Directories="$(_DocOut)" />
+    <Csc Sources="@(_DocSource)" References="@(_DocReference)" TargetType="exe"
+         Platform="%(_DocCpu.Identity)" OutputAssembly="$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe"
+         MainEntryPoint="GingerDocumentWorker" NoConfig="true" NoStandardLib="true" Deterministic="true"
+         Optimize="true" EmitDebugInformation="false" TreatWarningsAsErrors="true" />
+    <Copy SourceFiles="$(_DocRoot)ginger-document.config"
+          DestinationFiles="$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe.config" />
+    <ItemGroup>
+      <_DocArtifact Include="@(_DocCpu->'$(_DocOut)GingerDocument.%(Identity).exe');@(_DocCpu->'$(_DocOut)GingerDocument.%(Identity).exe.config')" />
+      <FileWrites Include="@(_DocArtifact)" />
+      <EmbeddedResource Include="@(_DocArtifact)" WithCulture="false"
+                        LogicalName="UNIX.Ginger.Document.%(Filename)%(Extension)" />
+      <Content Include="@(_DocArtifact)" Link="Ginger\Document\%(Filename)%(Extension)"
+               CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
 </Project>

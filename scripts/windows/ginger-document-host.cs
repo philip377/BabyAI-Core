@@ -1,15 +1,37 @@
-# Windows PowerShell 5.1. Only the fixed observation provider is compiled here.
-# The parent locks the four files against replacement and checks the embedded bytes.
-try {
-    Set-StrictMode -Version Latest
-    $ErrorActionPreference='Stop'
-    $WarningPreference='Stop'
-    $ProgressPreference='SilentlyContinue'
-    if ($args.Count -ne 0 -or $PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1 -or
-        ![Console]::IsInputRedirected -or ![Console]::IsOutputRedirected -or ![Console]::IsErrorRedirected) {
-        throw 'Invalid invocation'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+
+[assembly: DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+
+// One short-lived process per field probe. The enclosing application owns the
+// lease, checks the entire package and keeps it locked until the worker exits.
+internal static class GingerDocumentWorker
+{
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        try
+        {
+            if (args.Length != 0 || !Console.IsInputRedirected || !Console.IsOutputRedirected ||
+                !Console.IsErrorRedirected) throw new InvalidDataException();
+            GingerDocumentReply.Run();
+            return 0;
+        }
+        catch
+        {
+            try
+            {
+                byte[] message = Encoding.ASCII.GetBytes("Ginger document read failed");
+                using (var error = Console.OpenStandardError()) error.Write(message, 0, message.Length);
+            }
+            catch { }
+            return 1;
+        }
     }
-    $wire=@'
+}
+
 public sealed class GingerDocumentReply
 {
     private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
@@ -60,24 +82,4 @@ public sealed class GingerDocumentReply
             if (!reply.complete || reply.count != 2) throw new InvalidDataException();
         });
     }
-}
-'@
-    $utf8=[Text.UTF8Encoding]::new($false,$true)
-    $channel=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-evidence-channel.cs'),$utf8)
-    $platform=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-evidence-windows.cs'),$utf8)
-    $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'ginger-document-source.cs'),$utf8)
-    Add-Type -AssemblyName Accessibility
-    $framework=[Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-    Add-Type -ReferencedAssemblies @((Join-Path $framework 'System.dll'),(Join-Path $framework 'System.Core.dll'),
-        [Accessibility.IAccessible].Assembly.Location) -TypeDefinition (@($channel,$wire,$platform,$source) -join [Environment]::NewLine)
-    [GingerDocumentReply]::Run()
-    exit 0
-} catch {
-    try {
-        $message=[Text.Encoding]::ASCII.GetBytes('Ginger document read failed')
-        $failure=[Console]::OpenStandardError()
-        $failure.Write($message,0,$message.Length)
-        $failure.Flush()
-    } catch {}
-    exit 1
 }

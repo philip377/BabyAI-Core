@@ -92,16 +92,20 @@ internal static class BaselineHostTests
                 "document" => GingerBaselineHost.OpenDocumentPackage(),
                 _ => GingerBaselineHost.OpenVerifiedPackage()
             };
-            string[] files = reader == "baseline"
-                ? ["ginger-baseline-host.ps1", "ginger-navigation.ps1", "ginger-baseline-input.ps1",
-                    "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"]
-                : [$"ginger-{reader}-host.ps1", $"ginger-{reader}-source.cs", .. shared];
+            string[] files = reader switch
+            {
+                "baseline" => ["ginger-baseline-host.ps1", "ginger-navigation.ps1", "ginger-baseline-input.ps1",
+                    "ginger-baseline-window.ps1", "ginger-baseline-reader.ps1", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"],
+                "document" => ["ginger-document-host.cs", "ginger-document-source.cs", .. shared,
+                    .. BaselineDocumentPackageTests.Images],
+                _ => [$"ginger-{reader}-host.ps1", $"ginger-{reader}-source.cs", .. shared]
+            };
             if (reader == "tabs") files = [.. files, "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1"];
             foreach (var name in files)
             {
                 string path = Path.Combine(Folder, name);
                 try { using var file = File.Open(path, FileMode.Open, FileAccess.Write, FileShare.Read); }
-                catch (IOException) { continue; }
+                catch (IOException ex) when ((uint)ex.HResult == 0x80070020u) { continue; }
                 throw new Exception("Verified file could be changed during use");
             }
         }

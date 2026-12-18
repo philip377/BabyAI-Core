@@ -126,12 +126,13 @@ internal static class GingerDiagnostics
         using var process = new Process { StartInfo = info };
         if (!process.Start())
             throw new InvalidOperationException("Probe did not start");
-        var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline, request?.OutputLimit ?? 4_000_000)
-            : ReadBoundedAsync(process.StandardOutput, deadline);
-        var stderr = request is not null ? ReadBaselineAsync(process.StandardError.BaseStream, deadline, request.OutputLimit)
-            : ReadBoundedAsync(process.StandardError, deadline);
         try
         {
+            // Even a synchronous failure opening a pipe must reap the child.
+            var stdout = baseline ? ReadBaselineAsync(process.StandardOutput.BaseStream, deadline, request?.OutputLimit ?? 4_000_000)
+                : ReadBoundedAsync(process.StandardOutput, deadline);
+            var stderr = request is not null ? ReadBaselineAsync(process.StandardError.BaseStream, deadline, request.OutputLimit)
+                : ReadBoundedAsync(process.StandardError, deadline);
             var exit = process.WaitForExitAsync(deadline.Token);
             if (request is null)
                 await Task.WhenAll(stdout, stderr, exit);

@@ -153,9 +153,7 @@ internal static class BaselineDocumentTests
         if (fault is "stale-parent" or "architecture" or "empty-nonce")
             SHA256.HashData(frame.AsSpan(0, 73)).CopyTo(frame, 73);
         var info = GingerBaselineHost.DocumentStartInfo(target.Is32Bit);
-        if (info.ArgumentList.Count != 7 || !info.ArgumentList[^1].EndsWith("ginger-document-host.ps1",
-                StringComparison.Ordinal) || info.UseShellExecute || !info.CreateNoWindow)
-            throw new Exception("Document launch is not fixed and private");
+        BaselineDocumentPackageTests.CheckLaunch(info, target.Is32Bit);
         using var child = Process.Start(info) ?? throw new Exception("Worker did not start");
         using var limit = new CancellationTokenSource(Limit);
         try
@@ -204,6 +202,7 @@ internal static class BaselineDocumentTests
             using var child = Process.GetProcessById(view.ReadInt32(0));
             if (child.Id == Environment.ProcessId || child.HasExited || child.SafeHandle.IsInvalid)
                 throw new Exception("Expected a live isolated test child");
+            BaselineDocumentPackageTests.CheckLocked();
             if (mode == "retire") lifetime.Retire();
             else if (mode == "cancel") caller.Cancel();
             else lease.Cancel();
@@ -230,6 +229,7 @@ internal static class BaselineDocumentTests
             if (!provider.Contains("synthetic-document-secret") || provider.Contains("DllImport") ||
                 provider.Contains("Accessibility")) throw new Exception("Only a synthetic document source is allowed");
         }
+        BaselineDocumentPackageTests.Run();
         foreach (bool x86 in new[] { false, true })
         {
             var target = new GingerObservedTarget(5, 123, 42, 43, x86);

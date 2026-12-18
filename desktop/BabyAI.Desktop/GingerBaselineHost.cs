@@ -8,7 +8,8 @@ namespace BabyAI.Desktop;
 internal static class GingerBaselineHost
 {
     private const string Child = "ginger-baseline-host.ps1";
-    private const string DocumentChild = "ginger-document-host.ps1";
+    private const string Document32 = "GingerDocument.x86.exe", Document64 = "GingerDocument.x64.exe";
+    private static readonly string[] DocumentFiles = [Document32, Document64, Document32 + ".config", Document64 + ".config"];
     private const string GridChild = "ginger-grid-host.ps1";
     private const string TabsChild = "ginger-tabs-host.ps1";
     private static readonly string[] Files = [Child, "ginger-navigation.ps1",
@@ -30,7 +31,26 @@ internal static class GingerBaselineHost
     }
 
     internal static ProcessStartInfo StartInfo(bool use32Bit) => StartInfo(use32Bit, Child);
-    internal static ProcessStartInfo DocumentStartInfo(bool use32Bit) => StartInfo(use32Bit, DocumentChild);
+    internal static ProcessStartInfo DocumentStartInfo(bool use32Bit)
+    {
+        if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess)
+            throw new PlatformNotSupportedException();
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string system = Environment.SystemDirectory;
+        var info = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Folder, "Document", use32Bit ? Document32 : Document64),
+            WorkingDirectory = system, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false, true),
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        // Do not inherit profiler, runtime override, or custom search paths.
+        info.Environment.Clear();
+        info.Environment["SystemRoot"] = info.Environment["WINDIR"] = windows;
+        info.Environment["PATH"] = system;
+        return info;
+    }
     internal static ProcessStartInfo GridStartInfo(bool use32Bit) => StartInfo(use32Bit, GridChild);
     internal static ProcessStartInfo TabsStartInfo(bool use32Bit) => StartInfo(use32Bit, TabsChild);
 
@@ -57,21 +77,65 @@ internal static class GingerBaselineHost
 
     private sealed class Package : IDisposable
     {
-        internal readonly List<FileStream> Handles = [];
+        internal readonly List<IDisposable> Handles = [];
         public void Dispose()
         {
-            foreach (var handle in Handles) handle.Dispose();
+            for (int i = Handles.Count - 1; i >= 0; --i) Handles[i].Dispose();
         }
     }
 
     internal static IDisposable OpenVerifiedPackage() => OpenVerifiedPackage(Files);
     private static readonly string[] Shared = ["ginger-evidence-channel.cs", "ginger-evidence-windows.cs"];
-    internal static IDisposable OpenDocumentPackage() =>
-        OpenVerifiedPackage([DocumentChild, "ginger-document-source.cs", .. Shared]);
+    internal static IDisposable OpenDocumentPackage()
+    {
+        var package = new Package();
+        try
+        {
+            string directory = Path.Combine(Folder, "Document");
+            string root = Path.GetPathRoot(directory)!;
+            if (!OperatingSystem.IsWindows() || !Environment.Is64BitProcess || root.Length != 3 ||
+                new DriveInfo(root).DriveType != DriveType.Fixed || directory != Path.GetFullPath(directory))
+                throw new InvalidDataException();
+            string path = root;
+            foreach (string part in directory[root.Length..].Split(Path.DirectorySeparatorChar))
+            {
+                path = Path.Combine(path, part);
+                package.Handles.Add(GingerBaselineFileLock.PinPackageComponent(path, directory: true));
+            }
+            package.Handles.Add(OpenVerifiedPackage(["ginger-document-host.cs", "ginger-document-source.cs", .. Shared]));
+            foreach (string name in DocumentFiles)
+            {
+                var handle = GingerBaselineFileLock.PinPackageComponent(Path.Combine(directory, name), directory: false);
+                package.Handles.Add(handle);
+                var file = new FileStream(handle, FileAccess.Read);
+                package.Handles.Add(file);
+                Verify(file, "Document." + name);
+            }
+            // Reject local redirection, probing directories, manifests, DLLs
+            // or any other unpinned dependency next to either executable.
+            if (!Directory.EnumerateFileSystemEntries(directory).Select(Path.GetFileName)
+                    .Order(StringComparer.Ordinal).SequenceEqual(DocumentFiles.Order(StringComparer.Ordinal)))
+                throw new InvalidDataException();
+            return package;
+        }
+        catch
+        {
+            package.Dispose();
+            throw new InvalidDataException("Комплект считывателя полей Ginger не подтверждён.");
+        }
+    }
     internal static IDisposable OpenGridPackage() =>
         OpenVerifiedPackage([GridChild, "ginger-grid-source.cs", .. Shared]);
     internal static IDisposable OpenTabsPackage() =>
         OpenVerifiedPackage([TabsChild, "ginger-tabs-source.cs", "ginger-tab-imaging.ps1", "ginger-tab-ocr.ps1", .. Shared]);
+
+    private static void Verify(FileStream input, string name)
+    {
+        using var expected = typeof(GingerBaselineHost).Assembly.GetManifestResourceStream("UNIX.Ginger." + name);
+        if (expected is null || input.Length != expected.Length ||
+            !CryptographicOperations.FixedTimeEquals(SHA256.HashData(input), SHA256.HashData(expected)))
+            throw new InvalidDataException();
+    }
 
     private static IDisposable OpenVerifiedPackage(string[] files)
     {
@@ -88,15 +152,12 @@ internal static class GingerBaselineHost
             foreach (string file in files)
             {
                 string path = Path.Combine(Folder, file);
-                using var expected = typeof(GingerBaselineHost).Assembly.GetManifestResourceStream("UNIX.Ginger." + file);
-                if (expected is null || (File.GetAttributes(path) &
+                if ((File.GetAttributes(path) &
                         (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
                     throw new InvalidDataException();
                 var input = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
                 package.Handles.Add(input); // Block modification and replacement until the child exits.
-                if (input.Length != expected.Length ||
-                    !CryptographicOperations.FixedTimeEquals(SHA256.HashData(input), SHA256.HashData(expected)))
-                    throw new InvalidDataException();
+                Verify(input, file);
             }
             return package;
         }

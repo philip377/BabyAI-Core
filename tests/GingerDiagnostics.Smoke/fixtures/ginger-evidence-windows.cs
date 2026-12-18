@@ -1,5 +1,5 @@
 // synthetic-platform-only. No native calls or access to the actual desktop.
-public abstract class GingerEvidenceWindows : IDisposable
+public abstract class GingerEvidenceWindows : System.IDisposable
 {
     protected readonly GingerObservationQuery query;
     protected GingerEvidenceWindows(GingerObservationQuery q) { query = q; }
@@ -18,17 +18,17 @@ public abstract class GingerEvidenceWindows : IDisposable
         {
             int step = view.ReadInt32(4) + 1;
             if (step < 1 || step > 5 || "DTGTD"[step - 1] != worker)
-                throw new InvalidOperationException("unexpected synthetic worker order");
+                throw new System.InvalidOperationException("unexpected synthetic worker order");
             view.Write(4, step);
             if (step != view.ReadInt32(0)) return;
-            using (var ready = EventWaitHandle.OpenExisting(key + "-ready"))
-            using (var self = Process.GetCurrentProcess())
+            using (var ready = System.Threading.EventWaitHandle.OpenExisting(key + "-ready"))
+            using (var self = System.Diagnostics.Process.GetCurrentProcess())
             {
                 view.Write(8, self.Id);
                 ready.Set();
                 // Simulate an unresponsive provider. Bound even a failed test.
-                Thread.Sleep(30000);
-                throw new TimeoutException("blocked synthetic worker");
+                System.Threading.Thread.Sleep(30000);
+                throw new System.TimeoutException("blocked synthetic worker");
             }
         }
     }

@@ -100,6 +100,17 @@ internal sealed class GingerBaselineFileLock : IDisposable
             (!directory && state.Links != 1)) throw Invalid();
     }
 
+    // Read-only package pins share the same no-follow handle checks, but
+    // never acquire a session lock, create anything or authorize a probe.
+    internal static SafeFileHandle PinPackageComponent(string path, bool directory)
+    {
+        var file = directory
+            ? Open(path, Traverse | ReadAttributes, ShareReadWrite, OpenExisting, OpenReparsePoint | BackupSemantics)
+            : Open(path, 0x80000000, 1, OpenExisting, OpenReparsePoint);
+        try { Check(file, directory); return file; }
+        catch { file.Dispose(); throw; }
+    }
+
     private static FileId Identify(SafeFileHandle file)
     {
         Check(file, false);

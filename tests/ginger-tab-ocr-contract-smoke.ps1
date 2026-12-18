@@ -18,7 +18,7 @@ $view='GingerBaselineView.cs'
 $composed='GingerBaselineViewSource.cs'
 $tabs='GingerBaselineTabs.cs'
 $document='GingerBaselineDocument.cs'
-$documentHost='ginger-document-host.ps1'
+$documentHost='ginger-document-host.cs'
 $documentSource='ginger-document-source.cs'
 $grid='GingerBaselineGrid.cs'
 $gridPacket='GingerGridPacket.cs'
@@ -118,6 +118,66 @@ foreach($helper in $bundle){
        $entries[0].CopyToPublishDirectory -cne 'PreserveNewest'){
         throw "Expected one Ginger build and publish binding: $helper"
     }
+}
+# The desktop and the smoke harness must never share a platform or provider.
+# Inspect both project descriptions without loading either assembly.
+[xml]$smokeProject=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'GingerDiagnostics.Smoke/GingerDiagnostics.Smoke.csproj'))
+foreach($testBuild in $false,$true){
+    $build=if($testBuild){$smokeProject}else{$project}
+    $prefix=if($testBuild){'fixtures/'}else{'../../scripts/windows/'}
+    $bindings=@(foreach($node in $build.SelectNodes('/Project/ItemGroup/_BaselinePackage')){
+        foreach($item in $node.GetAttribute('Include').Replace('\','/').Split(';')){
+            if($item -match '(?:^|/)ginger-(?:document-source|evidence-windows)\.cs$'){$item}
+        }
+    })
+    if((Compare-Object @("$prefix$documentSource","$prefix$evidenceWindows") $bindings -CaseSensitive)){
+        throw 'Document package must use only the two providers for its own build'
+    }
+}
+[xml]$props=[IO.File]::ReadAllText((Join-Path $desktop 'GingerBaselineHost.props'))
+$docBuild=$props.SelectSingleNode('/Project/Target[@Name="BuildGingerDocumentReaders"]')
+if(!$docBuild -or $docBuild.SelectNodes('Csc').Count -ne 1 -or
+   $docBuild.Csc.Sources -cne '@(_DocSource)' -or $docBuild.Csc.References -cne '@(_DocReference)' -or
+   $docBuild.Csc.MainEntryPoint -cne 'GingerDocumentWorker' -or $docBuild.Csc.TargetType -cne 'exe' -or
+   $docBuild.Csc.Platform -cne '%(_DocCpu.Identity)' -or
+   $docBuild.Csc.NoConfig -ne 'true' -or $docBuild.Csc.NoStandardLib -ne 'true' -or
+   $docBuild.Csc.OutputAssembly -cne '$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe'){
+    throw 'The precompiled field reader must use the fixed build inputs and entry point'
+}
+# The shared protocol and entry point must be identical. Only production
+# builds may compile native controls or reference the Accessibility assembly.
+$inputs=@(foreach($node in $props.SelectNodes('//_DocSource|//_DocCpu|//_DocReference')){
+    $condition=$node.GetAttribute('Condition').Replace("'","") -replace '\s+',''
+    foreach($item in $node.GetAttribute('Include').Replace('\','/').Split(';')){
+        $node.LocalName+'|'+$condition+'|'+$item
+    }
+})
+$expected=@(
+    '_DocCpu||x86','_DocCpu||x64',
+    '_DocSource||$(_DocRoot)ginger-evidence-channel.cs','_DocSource||$(_DocRoot)ginger-document-host.cs',
+    '_DocSource|$(MSBuildProjectName)==BabyAI.Desktop|$(_DocRoot)ginger-evidence-windows.cs',
+    '_DocSource|$(MSBuildProjectName)==BabyAI.Desktop|$(_DocRoot)ginger-document-source.cs',
+    '_DocSource|$(MSBuildProjectName)==GingerDiagnostics.Smoke|fixtures/ginger-evidence-windows.cs',
+    '_DocSource|$(MSBuildProjectName)==GingerDiagnostics.Smoke|fixtures/ginger-document-source.cs',
+    '_DocReference||$(_DocFramework)mscorlib.dll','_DocReference||$(_DocFramework)System.dll',
+    '_DocReference||$(_DocFramework)System.Core.dll',
+    '_DocReference|$(MSBuildProjectName)==BabyAI.Desktop|$(_DocFramework)Accessibility.dll'
+)
+if(Compare-Object $expected $inputs -CaseSensitive){throw 'Unexpected field reader source, CPU or dependency'}
+$resource=$docBuild.SelectSingleNode('ItemGroup/EmbeddedResource[@Include="@(_DocArtifact)"]')
+$content=$docBuild.SelectSingleNode('ItemGroup/Content[@Include="@(_DocArtifact)"]')
+if(!$resource -or !$content -or
+   $resource.LogicalName -cne 'UNIX.Ginger.Document.%(Filename)%(Extension)' -or
+   $content.Link -cne 'Ginger\Document\%(Filename)%(Extension)' -or
+   $content.CopyToOutputDirectory -cne 'Always' -or $content.CopyToPublishDirectory -cne 'Always' -or
+   $docBuild.Copy.SourceFiles -cne '$(_DocRoot)ginger-document.config' -or
+   $docBuild.Copy.DestinationFiles -cne '$(_DocOut)GingerDocument.%(_DocCpu.Identity).exe.config'){
+    throw 'The packaged reader and its runtime configuration must be bound to embedded copies'
+}
+$config=[IO.File]::ReadAllText((Join-Path $scripts 'ginger-document.config'))
+if($config -notmatch '<loadFromRemoteSources enabled="false"\s*/>' -or
+   $config -match 'assemblyBinding|codeBase|probing|appDomainManager|configSource|<!DOCTYPE'){
+    throw 'Unexpected field reader dependency redirection'
 }
 # The decoder remains independent of the window factory and diagnostics.
 $receiver=[IO.File]::ReadAllText((Join-Path $scripts $inputLibrary))
@@ -304,17 +364,16 @@ if([regex]::Matches($channelCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
    ($channelCode+$nativePlatform) -match 'get_acc|AccessibleChildren|GingerGridSource|GingerDocumentSource'){
     throw 'The shared code may not read control contents or activate a provider'
 }
-foreach($part in 'document','grid','tabs'){
+# Grid and tabs still compile their providers in their own PowerShell hosts.
+function Read-GingerScriptWorker([string]$part,[string]$provider){
+    $tokens=$null
+    $errors=$null
     $worker="ginger-$part-host.ps1"
-    $provider="ginger-$part-source.cs"
     $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $worker),[ref]$tokens,[ref]$errors)
     if($errors.Count -or !$tree -or $tree.ParamBlock -or $tree.DynamicParamBlock -or $tree.UsingStatements.Count){
         throw 'Expected a standalone observation host without parameters'
     }
     $workerCode=$tree.Extent.Text
-    $native=[IO.File]::ReadAllText((Join-Path $scripts $provider))
-    $readerFile=if($part -eq 'grid'){$grid}elseif($part -eq 'tabs'){$tabsReader}else{$document}
-    $parent=[IO.File]::ReadAllText((Join-Path $desktop $readerFile))
     $calls=@($tree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
     $fixedImports=@(foreach($call in $calls){
         if($call.InvocationOperator -eq 'Dot'){
@@ -332,16 +391,44 @@ foreach($part in 'document','grid','tabs'){
     if(
        $workerCode -notmatch '\$args\.Count -ne 0' -or
        [regex]::Matches($workerCode,'ReadAllText\(').Count -ne 3 -or
-       [regex]::Matches($workerCode,'-TypeDefinition \(@\(\$channel,\$wire,\$platform,\$source\) -join \[Environment\]::NewLine\)').Count -ne 1 -or
-       ($channelCode+$nativePlatform+$parentChannel+$workerCode+$native+$parent) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
-        throw 'An observation worker must remain separate from navigation, row data and writes'
+       [regex]::Matches($workerCode,'-TypeDefinition \(@\(\$channel,\$wire,\$platform,\$source\) -join \[Environment\]::NewLine\)').Count -ne 1){
+        throw 'Unexpected observation worker compilation'
     }
     foreach($fixed in $channel,$evidenceWindows,$provider){
         $read='ReadAllText((Join-Path $PSScriptRoot '''+$fixed+'''),$utf8)'
         if(!$workerCode.Contains($read)){throw "Missing fixed source: $fixed"}
     }
+    return $workerCode
+}
+foreach($part in 'document','grid','tabs'){
+    $provider="ginger-$part-source.cs"
+    $workerCode=if($part -eq 'document'){
+        [IO.File]::ReadAllText((Join-Path $scripts $documentHost))
+    }else{
+        Read-GingerScriptWorker $part $provider
+    }
+    $native=[IO.File]::ReadAllText((Join-Path $scripts $provider))
+    $readerFile=if($part -eq 'grid'){$grid}elseif($part -eq 'tabs'){$tabsReader}else{$document}
+    $parent=[IO.File]::ReadAllText((Join-Path $desktop $readerFile))
+    if(($channelCode+$nativePlatform+$parentChannel+$workerCode+$native+$parent) -match 'GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDesktopSession|ginger-navigation|GetEnvironmentVariable|\$env:|SendInput|SendKeys|SendMessage|SetForegroundWindow|accDoDefaultAction|put_accValue|GetDC\(|GetWindowText|Read-GingerBaselinePacket|HttpClient|WebClient|File\.Write|WriteAllText|Process\.Start\('){
+        throw 'An observation worker must remain separate from navigation, row data and writes'
+    }
     if($part -eq 'document'){
-        if([regex]::Matches($workerCode,'GingerDocumentSource\.Read\(query, reply\);').Count -ne 1 -or
+        $entryCode=($workerCode -replace '(?m)//.*$', '') -replace '\s+',''
+        $entryGuard='if(args.Length!=0||!Console.IsInputRedirected||!Console.IsOutputRedirected||!Console.IsErrorRedirected)'+
+            'thrownewInvalidDataException();GingerDocumentReply.Run();return0;'
+        if((Test-Path -LiteralPath (Join-Path $scripts 'ginger-document-host.ps1')) -or
+           !$entryCode.Contains('[assembly:DefaultDllImportSearchPaths(DllImportSearchPath.System32)]') -or
+           $entryCode -notmatch 'staticclassGingerDocumentWorker\{' -or
+           $entryCode -notmatch '\[STAThread\]publicstaticintMain\(string\[\]args\)' -or
+           [regex]::Matches($entryCode,'Main\(').Count -ne 1 -or
+           !$entryCode.Contains($entryGuard) -or
+           [regex]::Matches($entryCode,'Console\.OpenStandardError\(').Count -ne 1 -or
+           [regex]::Matches($entryCode,'GingerDocumentReply\.Run\(\);').Count -ne 1 -or
+           [regex]::Matches($entryCode,'GingerObservationQuery\.Run\(').Count -ne 1 -or
+           !$entryCode.Contains('GingerObservationQuery.Run("UNIXGD01","UNIXGD02",15,12288,') -or
+           ($native+$workerCode) -match 'OpenStandardInput|OpenStandardOutput|Console\.(?:In|Out|Write|Read)|(?:Assembly|NativeLibrary)\.Load|DllImport\(|LibraryImport\(|ProcessStartInfo|File\.Read|\.ps1\b|GingerTabsSource' -or
+           [regex]::Matches($workerCode,'GingerDocumentSource\.Read\(query, reply\);').Count -ne 1 -or
            [regex]::Matches($native,'\.get_accValue\(').Count -ne 1 -or
            $native -notmatch 'IsChild\(table, hwnd\)' -or ($native+$workerCode) -match 'AccessibleChildren|GingerGridSource'){
             throw 'Unexpected document field source'
@@ -375,6 +462,11 @@ $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -i
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
+    if($file.Name -eq $launcher){
+        # Pin fixed package paths only. The launcher cannot acquire or inspect
+        # the controller's session lock, or use any other lease operation.
+        $code=$code.Replace('GingerBaselineFileLock.PinPackageComponent(','')
+    }
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
        ($file.Name -notin @($view,$composed) -and $code -match '\bIGingerBaselineViewSource\b') -or
        ($file.Name -ne $composed -and $code -match '\bGingerBaselineViewSource\b') -or
@@ -397,7 +489,9 @@ foreach($file in $sources){
        ($file.Name -notin @($document,$composed) -and $code -match '\bGingerBaselineDocument\b') -or
        ($file.Name -ne $document -and $code -match '\bGingerDocumentRequest\b') -or
        ($file.Name -notin @($documentHost,$documentSource) -and $code -match '\b(?:GingerDocumentQuery|GingerDocumentSource|GingerDocumentReply)\b') -or
-       ($file.Name -notin @($launcher,$documentHost) -and $code -match 'ginger-document-(?:host\.ps1|source\.cs)') -or
+       ($file.Name -ne $documentHost -and $code -match '\bGingerDocumentWorker\b') -or
+       ($file.Name -ne $launcher -and $code -match 'ginger-document-(?:host|source)\.cs|GingerDocument\.x(?:86|64)\.exe') -or
+       $code -match 'ginger-document-host\.ps1' -or
        ($file.Name -notin @($view,$tabs,$tabsReader,$tabsPacket,$composed) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
        ($file.Name -notin @($observer,$lease) -and $code -match '\b(?:IGingerBaselineProofs|GingerReadLifetime)\b') -or
