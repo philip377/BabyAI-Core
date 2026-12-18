@@ -64,7 +64,7 @@ if($Operation -eq 'InspectSelection') {
     [pscustomobject]@{observed_rows=$evidence.Count;selected_positions=$selected;diagnostics=$diagnostics;can_write=$false;input_sent=$false} | ConvertTo-Json -Depth 4
     return
 }
-if($Operation -in @('Recover','Compare')) {$rows=[GingerMenuAccess]::ReadProductRowsForRecovery($window,$ownerId)}
+if($Operation -in @('Recover','Compare')) {$rows=[GingerMenuAccess]::ReadProductValuesForRecovery($window,$ownerId)}
 else {$rows=[GingerMenuAccess]::ReadProductValues($window,$ownerId)}
 $before=Save-Rows $rows 'before.json'
 if($Operation -eq 'Compare') {$result=Invoke-Journal 'compare' $before}
@@ -134,21 +134,27 @@ elseif($Operation -eq 'Read') {
     [pscustomobject]@{rows=@($afterRows);process_id=$ownerId;can_write=$false;candidate_snapshot=$reading} | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $path -Encoding UTF8
     $result=Invoke-Journal 'sample' $path
 }
-elseif($Operation -eq 'Recover') {
-    $intent=Invoke-Journal 'recover' $before
-    [void][GingerMenuAccess]::RestoreProductSelection($window,$ownerId,$rows,[int]$intent.position,$true)
-    $after=Save-Rows ([GingerMenuAccess]::ReadProductValues($window,$ownerId)) 'after.json'
-    $result=Invoke-Journal 'restored' $after ([string]$intent.attempt)
-}
 elseif($Operation -eq 'Observe') {
     $action=if($state.pending_kind -eq 'recover'){'restored'}else{'observe'}
     $result=Invoke-Journal $action $before ([string]$state.pending_attempt)
 }
-else {
-    # Persist before input. A crash, timeout or uncertain result leaves this unresolved.
-    $intent=Invoke-Journal 'begin' $before
-    [void][GingerMenuAccess]::SelectNextProduct($window,$ownerId,$rows,$true)
-    $after=Save-Rows ([GingerMenuAccess]::ReadProductValues($window,$ownerId)) 'after.json'
-    $result=Invoke-Journal 'observe' $after ([string]$intent.attempt)
+elseif($Operation -in @('Recover','Step')) {
+    # Persist before input. Only the two matching post-input snapshots may
+    # complete this attempt. On failure leave it pending for a separate Observe.
+    if($Operation -eq 'Recover') {
+        $intent=Invoke-Journal 'recover' $before
+        $verified=[GingerMenuAccess]::RestoreProductSelectionValuesWithProgress($window,$ownerId,$rows,[int]$intent.position,$true,$null)
+        $action='restored'
+    } else {
+        $intent=Invoke-Journal 'begin' $before
+        $verified=[GingerMenuAccess]::SelectNextProductValues($window,$ownerId,$rows,$true)
+        $action='observe'
+    }
+    if($null -eq $verified -or @($verified).Count -eq 0 -or @($verified).Count -ne @($rows).Count) {
+        throw 'Incomplete row selection receipt; pending intent retained, no automatic retry'
+    }
+    $after=Save-Rows $verified 'after.json'
+    $result=Invoke-Journal $action $after ([string]$intent.attempt)
 }
+else {throw 'Unsupported row operation; no input permitted'}
 [pscustomobject]@{status=$result;diagnostics=$diagnostics;can_write=$false;products_processed=$false} | ConvertTo-Json -Depth 5

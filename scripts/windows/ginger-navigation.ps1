@@ -1040,7 +1040,7 @@ public static class GingerMenuAccess {
         // Equality needs values and selection flags only. Do not retain hundreds
         // of MSAA cell proxies while collecting the independent second snapshot.
         GingerProductRow[] first=ReadProductRowsOnce(root,process,allowAmbiguous,false);
-        // For desktop Select the two complete snapshots must agree across the settling pause.
+        // After selection the two complete snapshots must agree across the settling pause.
         if(settleAfterInput) System.Threading.Thread.Sleep(600);
         GingerProductRow[] second=ReadProductRowsOnce(root,process,allowAmbiguous,retainTargets);
         RequireSameProductRows(first,second,true);
@@ -1048,6 +1048,11 @@ public static class GingerMenuAccess {
     }
     public static GingerProductRow[] ReadProductRowsForRecovery(IntPtr root,uint process) {
         return ReadStableProductRows(root,process,false,true,true);
+    }
+    // A recovery journal may start with no unique selection. Only a fresh
+    // target-bearing read inside the confirmed navigation can supply a cell.
+    public static GingerProductRow[] ReadProductValuesForRecovery(IntPtr root,uint process) {
+        return ReadStableProductRows(root,process,false,false,true);
     }
     // Diagnostic Scan only. This gate is deliberately separate from Select and Match:
     // ordinary navigation, recovery and writes must still reject offscreen cells.
@@ -1188,6 +1193,12 @@ public static class GingerMenuAccess {
     }
     // One explicit navigation step only. It does not certify candidate freshness.
     public static GingerSelectedProduct SelectNextProduct(IntPtr root,uint process,GingerProductRow[] expected,bool confirmed) {
+        GingerProductRow[] after=SelectNextProductValues(root,process,expected,confirmed);
+        return after==null ? null : Array.Find(after,r=>r.Selected).Observation;
+    }
+    // The full verified receipt is also the journal's after-image. Never replace
+    // it with a later, unrelated observation or persist live accessibility targets.
+    public static GingerProductRow[] SelectNextProductValues(IntPtr root,uint process,GingerProductRow[] expected,bool confirmed) {
         if(!confirmed) throw new InvalidOperationException("Navigation confirmation required");
         GingerProductRow[] fresh=ReadProductValues(root,process);
         RequireSameProductRows(expected,fresh,true);
@@ -1210,11 +1221,11 @@ public static class GingerMenuAccess {
         RequireProductReadCapacity(root,process);
         RequireReadOwner(root,process,new IntPtr(target.Observation.TableHandle));
         target.Target.accSelect(3,0);
-        GingerProductRow[] after=ReadProductValues(root,process);
+        GingerProductRow[] after=ReadStableProductRows(root,process,true,false);
         RequireSameProductRows(fresh,after,false);
         if(!after[current+1].Selected || Array.FindAll(after,r=>r.Selected).Length!=1)
             throw new InvalidOperationException("Next product selection unverified; no automatic retry");
-        return after[current+1].Observation;
+        return after;
     }
     private static long ListCount(IntPtr hwnd,uint process) {
         uint owner; IntPtr count;
@@ -1776,9 +1787,13 @@ $candidateSnapshot = $null
 if ($Mode -eq 'ReadMatchingCandidates') { $candidateSnapshot = [GingerMenuAccess]::ReadMatchingCandidates($window, $processId) }
 if ($Mode -eq 'SelectNextProduct') {
     if (-not $ConfirmNavigation) { throw 'Navigation confirmation required' }
-    $beforeProducts=[GingerMenuAccess]::ReadProductRows($window,$processId)
+    $beforeProducts=[GingerMenuAccess]::ReadProductValues($window,$processId)
     $selectedProduct=[GingerMenuAccess]::SelectNextProduct($window,$processId,$beforeProducts,$true)
-    $actions.Add('Next source row observed; candidate freshness and processing completion not established')
+    if ($null -eq $selectedProduct) {
+        $actions.Add('No later observed source row; selection unchanged; processing completion not established')
+    } else {
+        $actions.Add('Next source row observed; candidate freshness and processing completion not established')
+    }
 }
 if ($Mode -eq 'ReadSelectedProduct') { $selectedProduct = [GingerMenuAccess]::ReadSelectedProduct($window, $processId) }
 $matchingStatus = 'not_requested'

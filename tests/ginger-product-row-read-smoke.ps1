@@ -22,7 +22,8 @@ $methods=@('private sealed class ProductReadSession ','private static object[] F
     'private static string CellValue(',
     'private static void Walk(','public static string Normalize(','private static void RequireReadOwner(',
     'public static GingerProductRow[] ReadProductValues(','public static GingerProductRow[] ReadProductRows(',
-    'public static GingerSelectedProduct SelectNextProduct(',
+    'public static GingerSelectedProduct SelectNextProduct(','public static GingerProductRow[] SelectNextProductValues(',
+    'public static GingerProductRow[] ReadProductValuesForRecovery(',
     'public static GingerSelectionEvidence[] InspectProductSelection(',
     'private static GingerProductRow[] ReadProductRowsOnce(','public static GingerProductRow[] ReadProductRowsForRecovery(',
     'public static void RequireSameSelectedProduct(','public static void RequireSameProductRows(',
@@ -123,6 +124,10 @@ public static class Fixture {
             if(selects==1 && rowFetches==2){
                 if(expectPause)Check(sinceFirstRead.ElapsedMilliseconds>=550,"No settling pause between complete reads");
                 if(postSelectChange=="content")((IAccessible)row.Children[1]).Text="changed";
+                if(postSelectChange=="last"){
+                    var tail=(IAccessible)table.Children[table.Children.Length-1];
+                    ((IAccessible)tail.Children[2]).Text="changed";
+                }
                 if(postSelectChange=="selection"){
                     ((IAccessible)row.Children[0]).State=0x200002;
                     ((IAccessible)otherRow.Children[0]).State=0x200000;
@@ -151,13 +156,57 @@ public static class Fixture {
         catch(InvalidOperationException failure){Check(failure.Message.Contains(reason),"Wrong rejection: "+failure.Message);return;}
         throw new Exception("Missing rejection: "+reason);
     }
-    static GingerProductRow[] SelectionFixture(bool targetAlreadySelected){
+    public static void SetUpSelection(bool targetAlreadySelected){
         Reset();
         otherRow=Node(28,Node(29),Node(29),Node(29));
         table.Children=new object[]{header,row,otherRow};
         ((IAccessible)row.Children[0]).State=targetAlreadySelected?0x200000:0x200002;
         ((IAccessible)otherRow.Children[0]).State=targetAlreadySelected?0x200002:0x200000;
+    }
+    static GingerProductRow[] SelectionFixture(bool targetAlreadySelected){
+        SetUpSelection(targetAlreadySelected);
         return ReadProductRowsForRecovery(new IntPtr(1),5);
+    }
+    static void CheckJournalReceipts(){
+        var root=new IntPtr(1);
+        foreach(bool recover in new[]{false,true}){
+            foreach(string mutation in new[]{"","last","selection"}){
+                SetUpSelection(false);
+                Array.Resize(ref table.Children,501);
+                for(int i=3;i<=500;i++)table.Children[i]=Node(28,Node(29),Node(29),Node(29));
+                if(recover)((IAccessible)row.Children[0]).State=0x200000;
+                var before=recover ? ReadProductValuesForRecovery(root,5) : ReadProductValues(root,5);
+                Check(before.Length==500 && Array.TrueForAll(before,r=>r.Target==null),"Live pre-input target in journal");
+                expectPause=true;postSelectChange=mutation;
+                try {
+                    var after=recover ? RestoreProductSelectionValuesWithProgress(root,5,before,2,true,null) :
+                        SelectNextProductValues(root,5,before,true);
+                    Check(mutation=="","Changed post-input receipt accepted");
+                    RequireSameProductRows(before,after,false);
+                    Check(after.Length==500 && after[1].Selected && Array.FindAll(after,r=>r.Selected).Length==1 &&
+                        Array.TrueForAll(after,r=>r.Target==null),"Incomplete or live post-input receipt");
+                } catch(InvalidOperationException failure) {
+                    string expected=mutation=="last"?"Selected product changed":"Product selection changed";
+                    Check(mutation!="" && failure.Message.Contains(expected),"Wrong receipt failure: "+failure.Message);
+                }
+                // Two initial observations, two independent prechecks, one fresh target, two settled observations.
+                Check(documentReads==7*2 && valuesRead==7*500*3 && selects==1 && rowFetches==2,
+                    "Missing or redundant snapshots, dispatch or verification");
+            }
+            SetUpSelection(false);
+            var original=ReadProductValues(root,5);
+            try{
+                if(recover)RestoreProductSelectionValuesWithProgress(root,5,original,2,false,null);
+                else SelectNextProductValues(root,5,original,false);
+                throw new Exception("Unconfirmed journal step");
+            }catch(InvalidOperationException failure){
+                Check(failure.Message.Contains("confirmation required") && selects==0 && documentReads==4,
+                    "Unconfirmed journal step touched the driver");
+            }
+        }
+        SetUpSelection(true);
+        var end=ReadProductValues(root,5);
+        Check(SelectNextProductValues(root,5,end,true)==null && selects==0,"Last row produced a receipt");
     }
     static void CheckSelection(){
         var root=new IntPtr(1);
@@ -360,6 +409,7 @@ public static class Fixture {
         Check(selects==0,"A rejected recheck dispatched input");
     }
     public static int Run(){
+        CheckJournalReceipts();
         CheckDataCellRoles();
         CheckTableOwnership();
         CheckUnknownSelection();
@@ -397,3 +447,22 @@ public static class Fixture {
 if($code -match 'DllImport|SendInput|AccessibleObjectFromWindow|Get-Process'){throw 'Unexpected native access in fixture'}
 Add-Type -TypeDefinition $code
 "PASS: $([Fixture]::Run()) product row enumeration and selection checks; synthetic only"
+
+# Exercise the command's end-of-list report without importing the live driver.
+$start=$source.IndexOf('if ($Mode -eq ''SelectNextProduct'') {',[StringComparison]::Ordinal)
+$end=$source.IndexOf('if ($Mode -eq ''ReadSelectedProduct'') {',[StringComparison]::Ordinal)
+if($start -lt 0 -or $end -le $start){throw 'Missing navigation report boundaries'}
+$fragment=$source.Substring($start,$end-$start).Replace('[GingerMenuAccess]::','[Fixture]::')
+if($fragment -match 'Get-Process|GingerMenuAccess|DllImport|SendInput|Add-Type|Start-Process'){throw 'Unexpected native access in report'}
+$Mode='SelectNextProduct';$ConfirmNavigation=$true;$window=[IntPtr]1;$processId=[uint32]5
+foreach($last in @($true,$false)){
+    [Fixture]::SetUpSelection($last)
+    $actions=[Collections.Generic.List[string]]::new()
+    $selectedProduct=$null
+    . ([scriptblock]::Create($fragment))
+    $prefix=if($last){'No later observed source row'}else{'Next source row observed'}
+    if($actions.Count -ne 1 -or !$actions[0].StartsWith($prefix) -or ($null -eq $selectedProduct) -ne $last){
+        throw 'Incorrect next-row observation at the end of the table'
+    }
+}
+'PASS: next row and end of observed table reported separately'
