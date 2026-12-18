@@ -63,6 +63,17 @@ internal static class BaselineObserverTests
 
     private static void PlatformFailures()
     {
+        // A temporary class change observed only during the view must poison
+        // the entire budget, even if a provider catches the rejection.
+        var transient = new Source();
+        transient.Step = (steps, budget) =>
+        {
+            if (steps != "PWAV") return;
+            try { budget.RequireTableClass("Replacement"); }
+            catch (InvalidDataException) { return; }
+            throw new Exception("Initial table class was not pinned");
+        };
+        Reject(transient, "PWAV");
         var p = new Source().Process!;
         foreach (var bad in new GingerProcessSample?[] {
             null, p with { ProcessId = 6 }, p with { Started = 124 }, p with { Running = false },

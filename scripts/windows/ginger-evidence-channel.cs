@@ -11,6 +11,7 @@ public sealed class GingerObservationQuery
     public readonly long Started, Main, Table;
     public readonly bool Is32Bit;
     private readonly long deadline;
+    public long DeadlineUtcTicks { get { return deadline; } }
     private readonly Stopwatch elapsed = Stopwatch.StartNew();
     private readonly TimeSpan limit;
     private readonly Process parent;
@@ -118,4 +119,23 @@ public sealed class GingerGridSample
     public long Started, VirtualBytes, Main, Table, Foreground, Popup;
     public bool Running, Is32Bit, MainVisible, MainEnabled, Minimized, Child, TableVisible, TableEnabled;
     public string ImageName, TableClass;
+
+    internal static void WriteText(BinaryWriter writer, string value)
+    {
+        if (value == null || value.Length > 512) throw new InvalidDataException();
+        byte[] raw = new UTF8Encoding(false, true).GetBytes(value);
+        writer.Write(checked((ushort)raw.Length));
+        writer.Write(raw);
+    }
+
+    // Both independent readers use the same PID, creation time and grid fields.
+    internal void WriteTo(BinaryWriter writer)
+    {
+        writer.Write(Index); writer.Write(ProcessId); writer.Write(Started);
+        WriteText(writer, ImageName); writer.Write(Running); writer.Write(Is32Bit); writer.Write(VirtualBytes);
+        writer.Write(Main); writer.Write(Table); writer.Write(MainPid); writer.Write(TablePid);
+        writer.Write(Foreground); writer.Write(Popup); writer.Write(MainVisible); writer.Write(MainEnabled);
+        writer.Write(Minimized); writer.Write(Child); writer.Write(TableVisible); writer.Write(TableEnabled);
+        WriteText(writer, TableClass);
+    }
 }

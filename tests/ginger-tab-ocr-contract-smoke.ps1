@@ -15,6 +15,7 @@ $platform='GingerBaselineWindows.cs'
 $lease='GingerBaselineLease.cs'
 $fileLock='GingerBaselineFileLock.cs'
 $view='GingerBaselineView.cs'
+$composed='GingerBaselineViewSource.cs'
 $tabs='GingerBaselineTabs.cs'
 $document='GingerBaselineDocument.cs'
 $documentHost='ginger-document-host.ps1'
@@ -24,9 +25,13 @@ $gridPacket='GingerGridPacket.cs'
 $observation='GingerObservationRequest.cs'
 $gridHost='ginger-grid-host.ps1'
 $gridSource='ginger-grid-source.cs'
+$tabsHost='ginger-tabs-host.ps1'
+$tabsNative='ginger-tabs-source.cs'
+$tabsReader='GingerBaselineTabSource.cs'
+$tabsPacket='GingerTabsPacket.cs'
 $channel='ginger-evidence-channel.cs'
 $evidenceWindows='ginger-evidence-windows.cs'
-$bundle=@($gridHost,$gridSource,$channel,$evidenceWindows,$hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name,$documentHost,$documentSource)
+$bundle=@($tabsHost,$tabsNative,$gridHost,$gridSource,$channel,$evidenceWindows,$hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name,$documentHost,$documentSource)
 $path=Join-Path $scripts $name
 $tokens=$null
 $errors=$null
@@ -49,7 +54,7 @@ foreach($forbidden in @(
     '\$env:|\$PSScriptRoot|[a-z]:[\\/]|ginger-(?:windows-ocr|new-matching-tab|navigation|baseline-window)\.ps1')){
     if($source -match $forbidden){throw "Unexpected OCR dependency or output: $forbidden"}
 }
-# The only bridge to the adapter is an inert library, never a command-line mode.
+# The full reader can reach the adapter only through its inert factory.
 $lib=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $library),[ref]$tokens,[ref]$errors)
 if($errors.Count -or !$lib -or !$lib.EndBlock -or $lib.ParamBlock -or $lib.BeginBlock -or
    $lib.ProcessBlock -or $lib.DynamicParamBlock -or $lib.EndBlock.Traps){
@@ -290,7 +295,7 @@ $tabSource=[IO.File]::ReadAllText((Join-Path $desktop $tabs))
 if(($viewSource+$tabSource) -match 'DllImport|LibraryImport|NativeLibrary|GetEnvironmentVariable|GingerDesktopSession|GingerDiagnostics\.|GingerBaselineRequest|GingerBaselineStore|GingerBaselineWindows|GingerBaselineCapture|GingerBaselineHost|ProcessStartInfo|\.ps1\b|\b(?:File|Directory|HttpClient|WebClient|Process|Thread|Task|Bitmap|IAccessible|AutomationElement)\s*\.|get_accValue|WriteFile|ReadFile|SendInput|GetDC\('){
     throw 'Only in-memory evidence may be checked in the isolated view and tab validators'
 }
-# The two observation workers each compile the shared channel, the fixed
+# The three observation workers each compile the shared channel, the fixed
 # platform and one provider. No navigation declarations or full reader packet.
 $channelCode=[IO.File]::ReadAllText((Join-Path $scripts $channel))
 $nativePlatform=[IO.File]::ReadAllText((Join-Path $scripts $evidenceWindows))
@@ -299,7 +304,7 @@ if([regex]::Matches($channelCode,'Console\.OpenStandardInput\(').Count -ne 1 -or
    ($channelCode+$nativePlatform) -match 'get_acc|AccessibleChildren|GingerGridSource|GingerDocumentSource'){
     throw 'The shared code may not read control contents or activate a provider'
 }
-foreach($part in 'document','grid'){
+foreach($part in 'document','grid','tabs'){
     $worker="ginger-$part-host.ps1"
     $provider="ginger-$part-source.cs"
     $tree=[Management.Automation.Language.Parser]::ParseFile((Join-Path $scripts $worker),[ref]$tokens,[ref]$errors)
@@ -308,10 +313,23 @@ foreach($part in 'document','grid'){
     }
     $workerCode=$tree.Extent.Text
     $native=[IO.File]::ReadAllText((Join-Path $scripts $provider))
-    $readerFile=if($part -eq 'grid'){$grid}else{$document}
+    $readerFile=if($part -eq 'grid'){$grid}elseif($part -eq 'tabs'){$tabsReader}else{$document}
     $parent=[IO.File]::ReadAllText((Join-Path $desktop $readerFile))
     $calls=@($tree.FindAll({param($n) $n -is [Management.Automation.Language.CommandAst]},$true))
-    if(@($calls | Where-Object {$_.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')} ).Count -ne 0 -or
+    $fixedImports=@(foreach($call in $calls){
+        if($call.InvocationOperator -eq 'Dot'){
+            if($part -ne 'tabs' -or $call.CommandElements.Count -ne 1){throw 'Unexpected worker import'}
+            $call.CommandElements[0].Extent.Text -replace '\s+',''
+        }elseif($call.InvocationOperator -ne 'Unknown' -or $call.GetCommandName() -notin @('Set-StrictMode','Join-Path','Add-Type')){
+            throw 'Unexpected command in observation worker'
+        }
+    })
+    if($part -eq 'tabs' -and ($fixedImports.Count -ne 2 -or
+        $fixedImports[0] -cne '(Join-Path$PSScriptRoot''ginger-tab-imaging.ps1'')' -or
+        $fixedImports[1] -cne '(Join-Path$PSScriptRoot''ginger-tab-ocr.ps1'')')){
+        throw 'Only the two fixed imaging libraries can supply tab pixels and OCR'
+    }
+    if(
        $workerCode -notmatch '\$args\.Count -ne 0' -or
        [regex]::Matches($workerCode,'ReadAllText\(').Count -ne 3 -or
        [regex]::Matches($workerCode,'-TypeDefinition \(@\(\$channel,\$wire,\$platform,\$source\) -join \[Environment\]::NewLine\)').Count -ne 1 -or
@@ -327,6 +345,20 @@ foreach($part in 'document','grid'){
            [regex]::Matches($native,'\.get_accValue\(').Count -ne 1 -or
            $native -notmatch 'IsChild\(table, hwnd\)' -or ($native+$workerCode) -match 'AccessibleChildren|GingerGridSource'){
             throw 'Unexpected document field source'
+        }
+    }elseif($part -eq 'tabs'){
+        $fixedCalls=@('GetClassNameW','GetWindowRect','GetParent','GetTopWindow','GetWindow','WindowFromPoint',
+            'GetSystemMetrics','MonitorFromWindow','GetDpiForWindow','GetScaleFactorForMonitor','GetDCEx',
+            'ReleaseDC','WindowFromDC','GetDCOrgEx','GetClipBox','BitBlt')
+        $actualCalls=@([regex]::Matches($native,'\bextern\s+\w+\s+(\w+)\(') | ForEach-Object {$_.Groups[1].Value})
+        if((Compare-Object $actualCalls $fixedCalls) -or [regex]::Matches($native,'DllImport\(').Count -ne $fixedCalls.Count -or
+           ($native+$workerCode+$parent) -match 'OpenClient|BoundSite|AccessibleChildren|GingerDocumentSource|GingerGridSource|EntryPoint|NativeLibrary|LibraryImport|CopyFromScreen|PrintWindow|GetWindowDC|CreateDC|StretchBlt|\.Save\(|Start-Transcript|Out-File|Add-Content|Set-Content|Write-Host|Invoke-Expression|ginger-baseline-window' -or
+           [regex]::Matches($native,'\bBitBlt\(').Count -ne 2 -or [regex]::Matches($native,'\bGetDCEx\(').Count -ne 2 -or
+           $native -notmatch 'GetDCEx\(t.Handle, IntPtr.Zero, 0x1B\)' -or
+           $native -notmatch '(?s)VerifySource\(t, dc\);\s*if \(!BitBlt\(dest, 0, 0, t.Width, t.Height, dc, 0, 0, 0x00CC0020\)\) throw Invalid\(\);\s*VerifySource\(t, dc\);' -or
+           $workerCode -notmatch 'GingerTabImageSource\]::new\(\[GingerTabOcr\]::ReadPng,4096,\$deadline,15000\)' -or
+           $workerCode -notmatch 'GingerObservationQuery.Run\("UNIXGT01", "UNIXGT02", 30, 4000000,'){
+            throw 'The separate tab witness must be restricted to the three verified window surfaces'
         }
     }else{
         if(($native+$workerCode+$parent) -match 'accValue|accSelection|accSelect|accFocus|accDescription|GingerDocumentSource|AccessibleObjectFromWindow' -or
@@ -344,20 +376,29 @@ $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -i
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
-       ($file.Name -ne $view -and $code -match '\bIGingerBaselineViewSource\b') -or
-       ($file.Name -notin @($view,$grid,$gridPacket) -and $code -match '\b(?:IGingerGridSource|GingerGridEvidence)\b') -or
-       ($file.Name -notin @($view,$document) -and $code -match '\b(?:IGingerDocumentSource|GingerDocumentEvidence)\b') -or
+       ($file.Name -notin @($view,$composed) -and $code -match '\bIGingerBaselineViewSource\b') -or
+       ($file.Name -ne $composed -and $code -match '\bGingerBaselineViewSource\b') -or
+       ($file.Name -notin @($view,$grid,$gridPacket,$composed) -and $code -match '\b(?:IGingerGridSource|GingerGridEvidence)\b') -or
+       ($file.Name -notin @($view,$document,$composed) -and $code -match '\b(?:IGingerDocumentSource|GingerDocumentEvidence)\b') -or
        ($file.Name -notin @($view,$document,$gridPacket) -and $code -match '\bGingerBaselineView\b') -or
-       ($file.Name -ne $grid -and $code -match '\b(?:GingerBaselineGrid|GingerGridRequest)\b') -or
+       ($file.Name -notin @($grid,$composed) -and $code -match '\bGingerBaselineGrid\b') -or
+       ($file.Name -ne $grid -and $code -match '\bGingerGridRequest\b') -or
        ($file.Name -notin @($grid,$gridPacket) -and $code -match '\bGingerGridPacket\b') -or
-       ($file.Name -notin @($document,$grid,$observation) -and $code -match '\bGingerObservationRequest\b') -or
+       ($file.Name -notin @($document,$grid,$tabsReader,$observation) -and $code -match '\bGingerObservationRequest\b') -or
+       ($file.Name -notin @($view,$tabsReader) -and $code -match '\bIGingerTabSource\b') -or
+       ($file.Name -notin @($tabsReader,$composed) -and $code -match '\bGingerBaselineTabSource\b') -or
+       ($file.Name -ne $tabsReader -and $code -match '\bGingerTabsRequest\b') -or
+       ($file.Name -notin @($tabsReader,$tabsPacket) -and $code -match '\bGingerTabsPacket\b') -or
+       ($file.Name -notin @($tabsHost,$tabsNative) -and $code -match '\b(?:GingerTabsSource|GingerTabsReply)\b') -or
+       ($file.Name -notin @($launcher,$tabsHost) -and $code -match 'ginger-tabs-(?:host\.ps1|source\.cs)') -or
        ($file.Name -notin @($gridHost,$gridSource) -and $code -match '\b(?:GingerGridSource|GingerGridReply)\b') -or
        ($file.Name -notin @($launcher,$gridHost) -and $code -match 'ginger-grid-(?:host\.ps1|source\.cs)') -or
-       ($file.Name -notin @($launcher,$documentHost,$gridHost) -and $code -match 'ginger-evidence-(?:channel|windows)\.cs') -or
-       ($file.Name -ne $document -and $code -match '\b(?:GingerBaselineDocument|GingerDocumentRequest)\b') -or
+       ($file.Name -notin @($launcher,$documentHost,$gridHost,$tabsHost) -and $code -match 'ginger-evidence-(?:channel|windows)\.cs') -or
+       ($file.Name -notin @($document,$composed) -and $code -match '\bGingerBaselineDocument\b') -or
+       ($file.Name -ne $document -and $code -match '\bGingerDocumentRequest\b') -or
        ($file.Name -notin @($documentHost,$documentSource) -and $code -match '\b(?:GingerDocumentQuery|GingerDocumentSource|GingerDocumentReply)\b') -or
        ($file.Name -notin @($launcher,$documentHost) -and $code -match 'ginger-document-(?:host\.ps1|source\.cs)') -or
-       ($file.Name -notin @($view,$tabs) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
+       ($file.Name -notin @($view,$tabs,$tabsReader,$tabsPacket,$composed) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
        ($file.Name -notin @($observer,$lease) -and $code -match '\b(?:IGingerBaselineProofs|GingerReadLifetime)\b') -or
        ($file.Name -notin @($lease,$fileLock) -and $code -match '\bGingerBaselineFileLock\b') -or
@@ -365,11 +406,18 @@ foreach($file in $sources){
         $code -match '\b(?:GingerBaselineLease|GingerBaselineProofs|IGingerReadAuthority|GingerReadDecision)\b') -or
        ($file.Name -notin @($observer,$platform) -and
         ($code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows)\b' -or
-        ($file.Name -notin @($document,$grid,$observation) -and $code -match '\bIGingerBaselinePlatform\b')))){
+        ($file.Name -notin @($document,$grid,$tabsReader,$observation,$composed) -and $code -match '\bIGingerBaselinePlatform\b')))){
         throw "Unexpected live capture in $($file.Name)"
     }
     if($file.Name -eq $capture){
         $code=$code.Replace('GingerBaselineHost.RunAsync(','').Replace('new GingerBaselineRequest(','')
+    }
+    if($file.Name -eq $composed){
+        $code=$code -replace '(?m)//.*$', ''
+        if($code -match 'GingerDiagnostics|ReadAuthority|GingerProbeBudget|OpenView|Process|\.ps1|DllImport|LibraryImport|GingerBaselineHost|\.Run\(' -or
+            [regex]::Matches($code,'new\(target, platform\)').Count -ne 3){
+            throw 'The combined source must delegate to the three limited readers only'
+        }
     }
     if($file.Name -eq $document){
         $code=$code.Replace('GingerBaselineHost.DocumentStartInfo(','').Replace('GingerBaselineHost.OpenDocumentPackage(','')
@@ -378,6 +426,9 @@ foreach($file in $sources){
     }
     if($file.Name -eq $grid){
         $code=$code.Replace('GingerBaselineHost.GridStartInfo(','').Replace('GingerBaselineHost.OpenGridPackage(','')
+    }
+    if($file.Name -eq $tabsReader){
+        $code=$code.Replace('GingerBaselineHost.TabsStartInfo(','').Replace('GingerBaselineHost.OpenTabsPackage(','')
     }
     if($file.Name -eq $gridPacket){
         $code=$code.Replace('GingerBaselineView.CountRows(','')
@@ -399,7 +450,7 @@ foreach($file in $sources){
        ($file.Name -ne $readerLibrary -and $code -match '\bGingerBaselineInput\b'))){
         throw "Unexpected active baseline input in $($file.Name)"
     }
-    if($file.Name -notin @($name,$library) -and ($code -match 'ginger-(?:tab-ocr|baseline-window)\.ps1|\bGingerTabOcr\b' -or
+    if($file.Name -notin @($name,$library,$tabsHost) -and ($code -match 'ginger-(?:tab-ocr|baseline-window)\.ps1|\bGingerTabOcr\b' -or
        ($file.Name -ne $readerLibrary -and $code -match 'New-GingerBaselineTabSession'))){
         throw "Unexpected live reference to the baseline window or OCR in $($file.Name)"
     }

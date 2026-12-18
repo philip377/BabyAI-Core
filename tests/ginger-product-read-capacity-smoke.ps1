@@ -119,3 +119,4 @@ Add-Type -TypeDefinition $code
 # Run the independent grid algorithm in the same architecture without loading
 # either the COM declaration or the native window implementation.
 & (Join-Path $PSScriptRoot 'ginger-grid-structure-smoke.ps1')
+& (Join-Path $PSScriptRoot 'ginger-tabs-surface-smoke.ps1')

@@ -39,11 +39,13 @@ internal interface IGingerGridSource
     GingerGridEvidence? ReadGrid(GingerProbe challenge);
 }
 
-// Neither source alone can stand in for the full view or either tab proof.
-internal interface IGingerBaselineViewSource : IGingerDocumentSource, IGingerGridSource
+internal interface IGingerTabSource
 {
     GingerTabEvidence? ReadTabs(GingerProbe challenge);
 }
+
+// Each type of evidence is required, with separate one-shot challenges.
+internal interface IGingerBaselineViewSource : IGingerDocumentSource, IGingerGridSource, IGingerTabSource { }
 
 // One instance per attempted capture. All checks use already bounded,
 // in-memory evidence. No request values stand in for observed fields.

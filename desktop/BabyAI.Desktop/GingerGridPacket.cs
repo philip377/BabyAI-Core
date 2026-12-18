@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Text;
 
 namespace BabyAI.Desktop;
 
@@ -7,8 +6,6 @@ namespace BabyAI.Desktop;
 // This stream contains only the bounded body, with no row text or permissions.
 internal static class GingerGridPacket
 {
-    private static readonly UTF8Encoding Utf8 = new(false, true);
-
     internal static GingerGridEvidence? Read(BinaryReader reader, GingerProbe probe,
         GingerObservedTarget target, string tableClass)
     {
@@ -35,34 +32,9 @@ internal static class GingerGridPacket
         catch (Exception) { return null; } // Never expose decoder errors or packet bytes.
     }
 
-    private sealed class Body(BinaryReader reader, GingerProbe probe, GingerObservedTarget target, string tableClass)
+    private sealed class Body(BinaryReader input, GingerProbe challenge, GingerObservedTarget owner, string tableClass)
+        : GingerObservationBody(input, challenge, owner, tableClass)
     {
-        private static void Require(bool valid)
-        {
-            if (!valid) throw new InvalidDataException();
-        }
-
-        private void Need(int bytes) =>
-            Require(reader.BaseStream.Length - reader.BaseStream.Position >= bytes);
-
-        private bool Flag() => reader.ReadByte() switch
-        {
-            0 => false, 1 => true, _ => throw new InvalidDataException()
-        };
-
-        private string Text(bool allowEmpty = false)
-        {
-            int size = reader.ReadUInt16();
-            if (allowEmpty && size == 0) return string.Empty;
-            Require(size is > 0 and <= 2048);
-            Need(size);
-            Span<byte> bytes = stackalloc byte[size];
-            reader.BaseStream.ReadExactly(bytes);
-            string value = Utf8.GetString(bytes);
-            Require(GingerEvidenceText.Valid(value));
-            return value;
-        }
-
         private GingerControlSite Site()
         {
             var site = new GingerControlSite(reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt32(), Flag(), Flag());
@@ -92,20 +64,6 @@ internal static class GingerGridPacket
                 columns.Add(new(i, role, text));
             }
             return columns.MoveToImmutable();
-        }
-
-        private GingerGridCheckpoint Checkpoint(int index)
-        {
-            probe.Budget.RequireLease(target);
-            Require(reader.ReadInt32() == index);
-            var process = new GingerProcessSample(reader.ReadInt32(), reader.ReadInt64(), Text(), Flag(), Flag(),
-                reader.ReadInt64());
-            Require(process.VirtualBytes >= 0 && process.Matches(target));
-            var window = new GingerWindowSample(reader.ReadInt64(), reader.ReadInt64(), reader.ReadInt32(),
-                reader.ReadInt32(), reader.ReadInt64(), reader.ReadInt64(), Flag(), Flag(), Flag(), Flag(), Flag(),
-                Flag(), Text());
-            Require(window.Matches(target) && window.TableClass == tableClass);
-            return new(index, process, window);
         }
 
         private GingerGridItem Item(int index, int width)

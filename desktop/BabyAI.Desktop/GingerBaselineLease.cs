@@ -12,7 +12,7 @@ internal interface IGingerReadAuthority
 }
 
 // Each source must provide its own fresh result. There is deliberately no
-// default authority, production view reader or fallback to the child packet.
+// default authority, live route or fallback to the child packet.
 internal sealed class GingerBaselineProofs(GingerBaselineLease lease,
     Func<GingerProbe, GingerViewSample?> readView) : IGingerBaselineProofs
 {

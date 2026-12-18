@@ -55,7 +55,8 @@ internal sealed class GingerProbeBudget
     private readonly long start = Stopwatch.GetTimestamp(), deadline;
     private readonly TimeSpan limit;
     private GingerReadLifetime? lifetime;
-    private int viewThread, documents, grids;
+    private string? tableClass;
+    private int viewThread, documents, grids, tabReads;
     internal CancellationToken Token { get; }
 
     internal bool Bind(GingerReadLifetime owner)
@@ -77,6 +78,7 @@ internal sealed class GingerProbeBudget
     internal TimeSpan Remaining()
     {
         Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref tableClass) == string.Empty) throw new InvalidDataException();
         var owner = Volatile.Read(ref lifetime);
         if (owner is { Active: false })
             throw new InvalidDataException("Сеанс чтения Ginger завершён.");
@@ -84,6 +86,19 @@ internal sealed class GingerProbeBudget
             limit.Ticks - Stopwatch.GetElapsedTime(start).Ticks);
         if (owner is not null) left = Math.Min(left, owner.RemainingTicks);
         return left > 0 ? TimeSpan.FromTicks(left) : throw new TimeoutException();
+    }
+
+    // Pin the class across all five child requests, not only across the
+    // before/after pair inside each one. An A -> B -> A transition must fail.
+    internal void RequireTableClass(string value)
+    {
+        Remaining();
+        if (!GingerEvidenceText.Valid(value) ||
+            (Interlocked.CompareExchange(ref tableClass, value, null) is { } first && first != value))
+        {
+            Interlocked.Exchange(ref tableClass, string.Empty);
+            throw new InvalidDataException();
+        }
     }
 
     // One target and one synchronous view callback. The two field probes
@@ -110,6 +125,13 @@ internal sealed class GingerProbeBudget
         RequireLease(target);
         if (Volatile.Read(ref viewThread) != Environment.CurrentManagedThreadId ||
             Interlocked.Exchange(ref grids, 1) != 0) throw new InvalidDataException();
+    }
+
+    internal void ClaimTabs(GingerObservedTarget target)
+    {
+        RequireLease(target);
+        if (Volatile.Read(ref viewThread) != Environment.CurrentManagedThreadId ||
+            Interlocked.Increment(ref tabReads) > 2) throw new InvalidDataException();
     }
 
     internal CancellationToken RequireLease(GingerObservedTarget target)
@@ -150,8 +172,8 @@ internal interface IGingerBaselineProofs
     GingerViewSample? ReadView(GingerProbe probe);
 }
 
-// One observer per attempt. No production source of view/lease proofs is wired
-// yet. No fallback to the request, reader packet, cached files or UI commands.
+// One observer per attempt. No live authority is wired. No fallback to the
+// request, reader packet, cached files or UI commands.
 internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGingerBaselinePlatform platform,
     IGingerBaselineProofs proofs)
 {
@@ -176,6 +198,7 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         var window = platform.WindowSample(process, target.Table, budget);
         CheckActive(budget);
         if (window is null || !window.Matches(target)) return null;
+        budget.RequireTableClass(window.TableClass);
         return new(new(process.ProcessId, process.Started, window.Main, window.Table, process.Is32Bit),
             window.TableClass, window.HasFocus, process.HasReadCapacity);
     }

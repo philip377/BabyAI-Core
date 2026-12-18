@@ -137,12 +137,7 @@ public sealed class GingerGridReply : IDisposable
     {
         Require(begun && !complete && !sampled && count < advertised && count % 16 == 0);
         sampled = true;
-        items.Write(s.Index); items.Write(s.ProcessId); items.Write(s.Started);
-        Text(items, s.ImageName); items.Write(s.Running); items.Write(s.Is32Bit); items.Write(s.VirtualBytes);
-        items.Write(s.Main); items.Write(s.Table); items.Write(s.MainPid); items.Write(s.TablePid);
-        items.Write(s.Foreground); items.Write(s.Popup); items.Write(s.MainVisible); items.Write(s.MainEnabled);
-        items.Write(s.Minimized); items.Write(s.Child); items.Write(s.TableVisible); items.Write(s.TableEnabled);
-        Text(items, s.TableClass);
+        s.WriteTo(items);
         Limit();
     }
 

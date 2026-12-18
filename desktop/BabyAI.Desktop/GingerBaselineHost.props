@@ -11,7 +11,7 @@
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-reader.ps1" />
     <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tab-imaging.ps1" />
-    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tab-ocr.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tabs-host.ps1" />
     <EmbeddedResource Include="@(_BaselinePackage)" WithCulture="false" LogicalName="UNIX.Ginger.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

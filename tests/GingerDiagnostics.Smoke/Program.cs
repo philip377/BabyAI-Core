@@ -134,6 +134,7 @@ BaselineGridTests.Run();
 BaselineViewTests.Run();
 await BaselineDocumentWireTests.Run();
 await BaselineGridWireTests.Run();
+await BaselineTabWireTests.Run();
 if (OperatingSystem.IsWindows())
 {
     await BaselineLeaseTests.Run();

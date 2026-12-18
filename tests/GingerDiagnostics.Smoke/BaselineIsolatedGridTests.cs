@@ -67,6 +67,20 @@ internal static class BaselineIsolatedGridTests
         if (platform.Processes != 0 || platform.Windows != 0)
             throw new Exception("Grid measured without an active grant");
 
+        var changedClass = new Platform(target);
+        var shared = Probe(target, active.Token);
+        try
+        {
+            shared.Budget.RequireTableClass("Grid");
+            changedClass.Window = changedClass.Window with { TableClass = "Replacement" };
+            if (new GingerBaselineTabSource(target, changedClass).ReadTabs(shared) is not null ||
+                changedClass.Windows != 1) throw new Exception("Class change reached tab worker");
+            changedClass.Window = changedClass.Window with { TableClass = "Grid" };
+            Reject(new(target, changedClass), new(shared.Budget), "class restored after mismatch");
+            if (changedClass.Windows != 1) throw new Exception("Rejected view authorized another worker");
+        }
+        finally { shared.Budget.CloseView(); }
+
         var changed = new Platform(target);
         changed.Process = changed.Process with { Started = target.Started + 1 };
         Reject(new(target, changed), Probe(target, active.Token), "process changed");
@@ -132,74 +146,136 @@ internal static class BaselineIsolatedGridTests
         }
     }
 
-    private static async Task Interrupt(GingerObservedTarget target, string mode)
+    private static void ReadTabs(GingerObservedTarget target)
+    {
+        using var active = new CancellationTokenSource();
+        var platform = new Platform(target);
+        var source = new GingerBaselineTabSource(target, platform);
+        var other = Probe(target with { Table = 44 }, active.Token);
+        try
+        {
+            if (source.ReadTabs(other) is not null || source.ReadTabs(new(new(Limit, default))) is not null ||
+                platform.Processes != 0 || platform.Windows != 0)
+                throw new Exception("Tab worker accepted a missing grant or another target");
+        }
+        finally { other.Budget.CloseView(); }
+
+        var first = Probe(target, active.Token, limit: Limit + Limit);
+        try
+        {
+            var verifier = new GingerBaselineTabs();
+            var firstResult = source.ReadTabs(first);
+            if (firstResult is null || !verifier.Verify(firstResult, first, target) ||
+                firstResult.Before.Frames[0].Lines is not ["First"] ||
+                firstResult.Before.Frames[1].Lines is not ["Сопоставление - новые"] ||
+                firstResult.Before.Frames[2].Lines is not ["Last"] ||
+                firstResult.After.Frames.Any(frame => frame.Lines is not null))
+                throw new Exception("Independent tab evidence or synthetic OCR was incomplete");
+            int measured = platform.Processes;
+            if (source.ReadTabs(first) is not null || platform.Processes != measured)
+                throw new Exception("Repeated tab challenge reached the platform");
+            var second = new GingerProbe(first.Budget);
+            var nextResult = source.ReadTabs(second);
+            if (nextResult is null || nextResult.Before.Serial <= firstResult.After.Serial ||
+                !verifier.Verify(nextResult, second, target) || platform.Processes <= measured)
+                throw new Exception("Second independent tab worker did not provide fresh frames");
+            measured = platform.Processes;
+            if (new GingerBaselineTabSource(target, platform).ReadTabs(new(first.Budget)) is not null ||
+                platform.Processes != measured)
+                throw new Exception("Third tab request escaped the view budget");
+        }
+        finally { first.Budget.CloseView(); }
+
+        foreach (var (table, fault) in new[] {
+            (61, "last pixel changed"), (62, "missing second set"), (63, "foreign parent"),
+            (64, "different text on selected tab"), (65, "lost x86 capacity"),
+            (66, "lost focus on final sample"), (67, "late failure")
+        })
+        {
+            if (table == 65 && !target.Is32Bit) continue;
+            var scenario = target with { Table = table };
+            var request = Probe(scenario, active.Token);
+            try
+            {
+                var invalid = new GingerBaselineTabSource(scenario, new Platform(scenario));
+                if (invalid.ReadTabs(request) is not null)
+                    throw new Exception("Unexpected tab evidence: " + fault);
+            }
+            finally { request.Budget.CloseView(); }
+        }
+    }
+
+    private static async Task Interrupt(GingerObservedTarget target, string mode, bool tabs)
     {
         // The worker has to reach the blocked checkpoint before we cancel. Only
         // its PID crosses this local signal channel. No user process is queried.
         var blocked = target with { Table = 50, Started = DateTime.UtcNow.Ticks };
-        string key = @"Local\unix-test-grid-" + blocked.Started.ToString(CultureInfo.InvariantCulture);
+        string worker = tabs ? "tabs" : "grid";
+        string key = $@"Local\unix-test-{worker}-" + blocked.Started.ToString(CultureInfo.InvariantCulture);
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, key + "-ready", out bool created);
-        if (!created) throw new Exception("Grid test signal already in use");
+        if (!created) throw new Exception($"{worker} test signal already in use");
         using var map = MemoryMappedFile.CreateNew(key + "-pid", 4);
         using var view = map.CreateViewAccessor(0, 4);
         using var lease = new CancellationTokenSource();
         using var caller = new CancellationTokenSource();
         var lifetime = new GingerReadLifetime(lease.Token, DateTimeOffset.UtcNow.Add(Limit + Limit), blocked);
-        var source = new GingerBaselineGrid(blocked, new Platform(blocked));
-        var read = Task.Factory.StartNew(() =>
+        var platform = new Platform(blocked);
+        var read = Task.Factory.StartNew<object?>(() =>
         {
             var budget = new GingerProbeBudget(Limit, caller.Token);
-            if (!budget.Bind(lifetime)) throw new Exception("Grid lifetime was not bound");
+            if (!budget.Bind(lifetime)) throw new Exception($"{worker} lifetime was not bound");
             budget.OpenView();
-            try { return source.ReadGrid(new(budget)); }
+            try
+            {
+                return tabs ? new GingerBaselineTabSource(blocked, platform).ReadTabs(new(budget))
+                            : new GingerBaselineGrid(blocked, platform).ReadGrid(new(budget));
+            }
             finally { budget.CloseView(); }
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
             if (WaitHandle.WaitAny([ready, ((IAsyncResult)read).AsyncWaitHandle], Limit) != 0)
-                throw new Exception("Grid worker never reached the blocked checkpoint");
+                throw new Exception($"{worker} worker never reached the blocked checkpoint");
             using var child = Process.GetProcessById(view.ReadInt32(0));
             if (child.Id == Environment.ProcessId || child.HasExited || child.SafeHandle.IsInvalid)
-                throw new Exception("Expected a live isolated grid worker");
+                throw new Exception($"Expected a live isolated {worker} worker");
             if (mode == "retire") lifetime.Retire();
             else if (mode == "cancel") caller.Cancel();
             else lease.Cancel();
             try
             {
                 if (await read.WaitAsync(TimeSpan.FromSeconds(5)) is not null || mode == "cancel")
-                    throw new Exception("Aborted grid accepted or caller cancellation lost");
+                    throw new Exception($"Aborted {worker} accepted or caller cancellation lost");
             }
             catch (OperationCanceledException ex) when (mode == "cancel" && ex.CancellationToken == caller.Token) { }
-            if (!child.HasExited) throw new Exception("Aborted grid left a worker running");
+            if (!child.HasExited) throw new Exception($"Aborted {worker} left a worker running");
         }
         finally { lease.Cancel(); }
     }
 
-    // Both workers run through a real temporary lease, with a fake platform
-    // and in-memory tab frames. No complete source exists in the application.
+    // All workers run under one temporary lease with the fake platform,
+    // synthetic bitmaps and an in-memory PNG decoder.
     private sealed class TestView(GingerObservedTarget target, Platform platform) : IGingerBaselineViewSource
     {
-        private readonly GingerBaselineDocument document = new(target, platform);
-        private readonly GingerBaselineGrid grid = new(target, platform);
-        private readonly BaselineViewTests.Source tabs = new(target);
+        private readonly GingerBaselineViewSource source = new(target, platform);
         internal string Steps = "";
 
         public GingerDocumentEvidence? ReadDocument(GingerProbe challenge)
         {
             Steps += "D";
-            return document.ReadDocument(challenge);
+            return source.ReadDocument(challenge);
         }
 
         public GingerTabEvidence? ReadTabs(GingerProbe challenge)
         {
             Steps += "T";
-            return tabs.ReadTabs(challenge);
+            return source.ReadTabs(challenge);
         }
 
         public GingerGridEvidence? ReadGrid(GingerProbe challenge)
         {
             Steps += "G";
-            return grid.ReadGrid(challenge);
+            return source.ReadGrid(challenge);
         }
     }
 
@@ -211,35 +287,48 @@ internal static class BaselineIsolatedGridTests
         var source = new TestView(target, platform);
         var view = new GingerBaselineView(target, source);
         var observer = new GingerBaselineObserver(target, platform, new GingerBaselineProofs(grant.Lease, view.ReadView));
+        var timer = Stopwatch.StartNew();
         var observed = observer.Inspect(TimeSpan.FromSeconds(45), default);
         if (source.Steps != "DTGTD" || grant.Calls != 2 ||
             observed is not { SessionLockHeld: true, CanMatch: false, CanWrite: false, NewMatchingTabSelected: true } ||
             observed.Owner != new GingerBaselineOwner(5, 123, 42, 43, "500", "Тест 🌸", 500))
             throw new Exception("Incomplete independent view or unexpected permissions");
+        Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit composed synthetic view, 5 workers in {timer.ElapsedMilliseconds} ms");
     }
 
     internal static async Task Run()
     {
         using var package = GingerBaselineHost.OpenGridPackage();
         using var fieldPackage = GingerBaselineHost.OpenDocumentPackage();
+        using var tabsPackage = GingerBaselineHost.OpenTabsPackage();
         foreach (var (file, marker) in new[] {
             ("ginger-document-source.cs", "synthetic-document-secret"),
             ("ginger-grid-source.cs", "synthetic-grid-only"),
+            ("ginger-tabs-source.cs", "synthetic-tabs-only"),
+            ("ginger-tab-ocr.ps1", "synthetic-ocr-only"),
             ("ginger-evidence-windows.cs", "synthetic-platform-only")
         })
         {
             string source = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Ginger", file));
             if (!source.Contains(marker, StringComparison.Ordinal) || source.Contains("DllImport") ||
-                source.Contains("Accessibility")) throw new Exception("Only synthetic grid dependencies are allowed");
+                source.Contains("Accessibility") || source.Contains("Windows.Media.Ocr") ||
+                source.Contains("CopyFromScreen") || source.Contains("BitBlt"))
+                throw new Exception("Only synthetic view dependencies are allowed");
         }
         foreach (bool x86 in new[] { false, true })
         {
             var target = new GingerObservedTarget(5, 123, 42, 43, x86);
             Guards(target);
             ReadTable(target);
+            ReadTabs(target);
             Combined(x86);
-            foreach (string mode in new[] { "revoke", "retire", "cancel" }) await Interrupt(target, mode);
+            foreach (string mode in new[] { "revoke", "retire", "cancel" })
+            {
+                await Interrupt(target, mode, tabs: false);
+                await Interrupt(target, mode, tabs: true);
+            }
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit isolated grid, 503 slots, 500 rows, temporary lease, field/grid/field, synthetic tabs, strict checkpoints and blocked worker termination");
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit isolated tabs, two fresh sets per request, synthetic PNG recognition, field/tab/grid/tab/field and blocked worker termination");
         }
     }
 }

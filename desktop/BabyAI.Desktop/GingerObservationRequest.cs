@@ -62,7 +62,9 @@ internal abstract class GingerObservationRequest<T> : GingerReadFrame where T : 
         if (process?.Matches(target) != true) throw new InvalidDataException();
         var window = platform.WindowSample(process, target.Table, budget);
         budget.Remaining();
-        return window?.Matches(target) == true ? window.TableClass : throw new InvalidDataException();
+        if (window?.Matches(target) != true) throw new InvalidDataException();
+        budget.RequireTableClass(window.TableClass);
+        return window.TableClass;
     }
 
     private async Task<T?> Collect(IGingerBaselinePlatform platform)
