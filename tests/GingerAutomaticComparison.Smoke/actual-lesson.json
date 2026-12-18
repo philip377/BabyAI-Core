@@ -1,0 +1,94 @@
+{
+  "request": {
+    "supplier": "Fixture supplier",
+    "source": "Acme Bloom EDP 50ml",
+    "candidates": [
+      "Acme BLOOM edp 50ml"
+    ],
+    "lesson": "Capitalization does not change the fragrance."
+  },
+  "result": {
+    "candidate": "Acme BLOOM edp 50ml",
+    "understanding": "Rule understood.",
+    "explanation": "The independent checks follow.",
+    "lesson_evidence": {
+      "attributes": {
+        "identity": "match",
+        "volume": "match",
+        "concentration": "match",
+        "tester": "match",
+        "variant": "match"
+      },
+      "can_match": false,
+      "identity_evidence": {
+        "source": "Acme Bloom EDP 50ml",
+        "source_fields": {
+          "brand": "Acme",
+          "fragrance": "Bloom"
+        },
+        "candidates": [
+          {
+            "candidate": "Acme BLOOM edp 50ml",
+            "candidate_fields": {
+              "brand": "Acme",
+              "fragrance": "BLOOM"
+            },
+            "identity": "match",
+            "reason": "Independent identity comparison"
+          }
+        ],
+        "can_match": false
+      },
+      "marking_evidence": {
+        "source": {
+          "concentration": {
+            "value": "edp",
+            "evidence": "EDP"
+          },
+          "tester": {
+            "value": "regular",
+            "evidence": null
+          }
+        },
+        "candidate": {
+          "concentration": {
+            "value": "edp",
+            "evidence": "edp"
+          },
+          "tester": {
+            "value": "regular",
+            "evidence": null
+          }
+        },
+        "attributes": {
+          "concentration": "match",
+          "tester": "match"
+        },
+        "can_match": false,
+        "lesson_evidence": {
+          "rules": [],
+          "can_match": false
+        }
+      }
+    },
+    "identity_evidence": {
+      "source": "Acme Bloom EDP 50ml",
+      "source_fields": {
+        "brand": "Acme",
+        "fragrance": "Bloom"
+      },
+      "candidates": [
+        {
+          "candidate": "Acme BLOOM edp 50ml",
+          "candidate_fields": {
+            "brand": "Acme",
+            "fragrance": "BLOOM"
+          },
+          "identity": "match",
+          "reason": "Independent identity comparison"
+        }
+      ],
+      "can_match": false
+    }
+  }
+}

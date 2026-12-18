@@ -1,0 +1,107 @@
+{
+  "request": {
+    "supplier": "Fixture supplier",
+    "source": "Acme Bloom EDP 50ml",
+    "candidates": [
+      "Acme BLOOM edp 50ml",
+      "Acme BLOOM NIGHT edp 50ml"
+    ],
+    "lesson": ""
+  },
+  "result": {
+    "understanding": "Каждый кандидат сравнен отдельно по пяти характеристикам.",
+    "candidate": "Acme BLOOM edp 50ml",
+    "explanation": "Найден один соответствующий кандидат; остальные имеют различия.",
+    "comparisons": [
+      {
+        "index": 0,
+        "candidate": "Acme BLOOM edp 50ml",
+        "attributes": {
+          "identity": "match",
+          "volume": "match",
+          "concentration": "match",
+          "tester": "match",
+          "variant": "match"
+        },
+        "status": "match"
+      },
+      {
+        "index": 1,
+        "candidate": "Acme BLOOM NIGHT edp 50ml",
+        "attributes": {
+          "identity": "conflict",
+          "volume": "match",
+          "concentration": "match",
+          "tester": "match",
+          "variant": "match"
+        },
+        "status": "conflict"
+      }
+    ],
+    "identity_evidence": {
+      "source": "Acme Bloom EDP 50ml",
+      "source_fields": {
+        "brand": "Acme",
+        "fragrance": "Bloom"
+      },
+      "candidates": [
+        {
+          "candidate": "Acme BLOOM edp 50ml",
+          "candidate_fields": {
+            "brand": "Acme",
+            "fragrance": "BLOOM"
+          },
+          "identity": "match",
+          "reason": "Independent identity comparison"
+        },
+        {
+          "candidate": "Acme BLOOM NIGHT edp 50ml",
+          "candidate_fields": {
+            "brand": "Acme",
+            "fragrance": "BLOOM NIGHT"
+          },
+          "identity": "conflict",
+          "reason": "Independent identity comparison"
+        }
+      ],
+      "can_match": false
+    },
+    "volume_evidence": {
+      "source": "Acme Bloom EDP 50ml",
+      "source_measure": {
+        "evidence": [
+          "50ml"
+        ],
+        "millilitres": "50",
+        "reason": "Прочитан один явный объём; мл и л приведены к одной единице."
+      },
+      "candidates": [
+        {
+          "candidate": "Acme BLOOM edp 50ml",
+          "measure": {
+            "evidence": [
+              "50ml"
+            ],
+            "millilitres": "50",
+            "reason": "Прочитан один явный объём; мл и л приведены к одной единице."
+          },
+          "volume": "match",
+          "reason": "Явно указанные объёмы совпадают."
+        },
+        {
+          "candidate": "Acme BLOOM NIGHT edp 50ml",
+          "measure": {
+            "evidence": [
+              "50ml"
+            ],
+            "millilitres": "50",
+            "reason": "Прочитан один явный объём; мл и л приведены к одной единице."
+          },
+          "volume": "match",
+          "reason": "Явно указанные объёмы совпадают."
+        }
+      ],
+      "can_match": false
+    }
+  }
+}

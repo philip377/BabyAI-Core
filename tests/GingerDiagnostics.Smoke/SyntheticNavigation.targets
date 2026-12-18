@@ -1,0 +1,95 @@
+<Project>
+  <!-- Build only the smoke package. Read the source as text, never invoke or
+       package the navigation command. The fixture supplies every platform call. -->
+  <UsingTask TaskName="BuildSyntheticGingerNavigation" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Navigation ParameterType="System.String" Required="true" />
+      <Template ParameterType="System.String" Required="true" />
+      <OutputFile ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var utf8 = new UTF8Encoding(false, true);
+        string source = File.ReadAllText(Navigation, utf8).Replace("\r\n", "\n");
+        string template = File.ReadAllText(Template, utf8).Replace("\r\n", "\n");
+        Converter<string, string> extract = signature => {
+            int start = source.IndexOf(signature, StringComparison.Ordinal);
+            if (start < 0 || start != source.LastIndexOf(signature, StringComparison.Ordinal))
+                throw new InvalidDataException("Missing or repeated read declaration: " + signature);
+            int open = source.IndexOf('{', start);
+            if (open < 0) throw new InvalidDataException("Missing read body.");
+            int depth = 1, end = open + 1;
+            for (; end < source.Length && depth != 0; ++end) {
+                if (source[end] == '{') ++depth;
+                if (source[end] == '}') --depth;
+            }
+            if (depth != 0) throw new InvalidDataException("Incomplete read body.");
+            return source.Substring(start, end - start);
+        };
+        string types = string.Join("\n", Array.ConvertAll(new[] {
+            "public sealed class GingerProductReadStoppedException ",
+            "public sealed class GingerSelectionEvidence ",
+            "public sealed class GingerProductRow ",
+            "public sealed class GingerProductBaseline ",
+            "public sealed class GingerSelectedProduct ",
+            "public sealed class GingerPriceDocument "
+        }, extract));
+        string methods = string.Join("\n", Array.ConvertAll(new[] {
+            "public static string Normalize(",
+            "private static void RequireReadOwner(",
+            "private static int CheckAccessibilityResult(",
+            "private static int RequireAccessibleState(",
+            "private static object[] FirstChildren(",
+            "private static object[] ExactChildren(",
+            "public static string[] TableHeaders(",
+            "private static int Column(",
+            "private static string CellValue(",
+            "private static GingerSelectedProduct ReadSelectedProductOnce(",
+            "private static GingerSelectedProduct ReadProductSnapshot(",
+            "public static void RequireSameSelectedProduct(",
+            "private static GingerProductRow[] ReadProductRowsOnce(",
+            "public static void RequireSameProductRows(",
+            "private sealed class ProductReadBinding ",
+            "private static GingerProductRow[] ReadProductValuesWithProgress(",
+            "public static GingerProductBaseline ReadProductBaseline(",
+            "public sealed class BaselineReader ",
+            "private static GingerProductRow[] ReadStableProductRows("
+        }, extract));
+        string encoder = extract("function Read-GingerBaselinePacket(");
+        // No source change (including a hidden native dependency or an altered
+        // extraction boundary) may reach the child before a fresh isolation review.
+        using (var sha = SHA256.Create()) {
+            string digest = Convert.ToBase64String(sha.ComputeHash(utf8.GetBytes(types + "\n" + methods + "\n" + encoder)));
+            if (digest != "+Qvdc+6Dn7d98m+YUcxawXb8arep2VAMtuldfBIFasg=")
+                throw new InvalidDataException("Review synthetic reader isolation before updating its digest: " + digest);
+        }
+        foreach (var marker in new[] { "// INSERT_TYPES", "// INSERT_METHODS", "# INSERT_ENCODER" }) {
+            if (template.IndexOf(marker, StringComparison.Ordinal) < 0 ||
+                template.IndexOf(marker, StringComparison.Ordinal) != template.LastIndexOf(marker, StringComparison.Ordinal))
+                throw new InvalidDataException("Unexpected synthetic template.");
+        }
+        // Keep the existing blanket ban on the native assembly name. Only
+        // these two local helper identifiers need a different spelling.
+        string result = template.Replace("// INSERT_TYPES", types).Replace("// INSERT_METHODS", methods)
+            .Replace("# INSERT_ENCODER", encoder.Substring(encoder.IndexOf('{') + 1).TrimEnd('}'))
+            .Replace("CheckAccessibilityResult", "CheckFixtureResult").Replace("AccessibilityFailure", "FixtureFailure");
+        foreach (string forbidden in new[] { "DllImport", "Accessibility", "user32", "oleacc", "CopyFromScreen",
+            "BitBlt", "Windows.Media.Ocr", "SendInput", "accSelect", "accDoDefaultAction", "Get-Process", "Start-Process" })
+            if (result.Contains(forbidden)) throw new InvalidDataException("Unexpected platform dependency.");
+        Directory.CreateDirectory(Path.GetDirectoryName(OutputFile));
+        File.WriteAllText(OutputFile, result, utf8);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <Target Name="PrepareSyntheticGingerNavigation" BeforeTargets="AssignTargetPaths">
+    <BuildSyntheticGingerNavigation Navigation="$(MSBuildProjectDirectory)/../../scripts/windows/ginger-navigation.ps1"
+        Template="$(MSBuildProjectDirectory)/fixtures/ginger-navigation.ps1" OutputFile="$(_SyntheticNavigation)" />
+    <ItemGroup>
+      <FileWrites Include="$(_SyntheticNavigation)" />
+    </ItemGroup>
+  </Target>
+</Project>

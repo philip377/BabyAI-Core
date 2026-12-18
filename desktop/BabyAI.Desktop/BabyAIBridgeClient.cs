@@ -103,7 +103,136 @@ public sealed class BabyAIBridgeClient : IDisposable
         return await ExecuteStreamingAsync("chat", payload, onEvent, cancellationToken);
     }
 
+    public async Task<JsonElement> PreviewGingerIntentAsync(string message, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync("ginger.intent.preview", JsonSerializer.Serialize(new { message }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> ResearchGingerBottleAsync(string query, string sourceUrl, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync("ginger.bottle.research", JsonSerializer.Serialize(new {
+            query, source_url = sourceUrl, allow_public_web = true
+        }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> ResearchGingerProductAsync(string query, string sourceUrl,
+        CancellationToken cancellationToken, bool allowPublicWeb = false)
+    {
+        var json = await ExecuteAsync("ginger.product.research", JsonSerializer.Serialize(new {
+            query, source_url = sourceUrl, allow_public_web = allowPublicWeb
+        }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> SearchSettingsAsync(string command, string? mode = null,
+        string? apiKey = null, bool clearKey = false, CancellationToken cancellationToken = default)
+    {
+        if (command is not ("web.search.status" or "web.search.configure" or "web.search.check"))
+            throw new ArgumentException("Неизвестная команда настроек поиска.", nameof(command));
+        // Credentials travel only through the private worker pipe, never chat/history/logs.
+        var payload = JsonSerializer.Serialize(new {
+            mode, api_key = apiKey, clear_key = clearKey, allow_public_web = command == "web.search.check"
+        });
+        var json = await ExecuteAsync(command, payload, cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> PreviewGingerLessonAsync(string supplier, string source,
+        string lesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync(string.IsNullOrWhiteSpace(lesson) ? "ginger.recognize.preview" : "ginger.teach.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, candidates }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> CompareGingerCandidatesAsync(string supplier, string source,
+        string lesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync(string.IsNullOrWhiteSpace(lesson) ? "ginger.recognize.preview" : "ginger.teach.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, candidates, identity_first = true }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> ReadSavedGingerVolumesAsync(string source, string[] candidates, CancellationToken token)
+    {
+        var json = await ExecuteAsync("ginger.snapshot.volumes", JsonSerializer.Serialize(new { source, candidates }), token);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> ReviewSavedGingerCandidatesAsync(string requestId, string supplier, string source, string[] candidates,
+        string lesson, CancellationToken token)
+    {
+        var json = await ExecuteAsync("ginger.snapshot.compare", JsonSerializer.Serialize(new
+            { request_id = requestId, supplier, source, candidates, lesson }), token,
+            RequestTimeout + TimeSpan.FromSeconds(30 * candidates.Distinct(StringComparer.Ordinal).Count()));
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    internal async Task<JsonElement> PreviewGingerSearchWordAsync(JsonElement request, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync("ginger.search.word.preview", request.GetRawText(), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> PreviewGingerSourceLessonAsync(string supplier, string source,
+        string lesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        if (candidates.Any())
+            throw new InvalidDataException("Разбор сохранённого названия не принимает кандидатов.");
+        var json = await ExecuteAsync("ginger.teach.source.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> PreviewFocusedGingerSourceLessonAsync(string supplier, string source,
+        string lesson, string focusLesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        if (candidates.Any())
+            throw new InvalidDataException("Разбор сохранённого названия не принимает кандидатов.");
+        var json = await ExecuteAsync("ginger.teach.source.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, focus_lesson = focusLesson }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
+    public async Task<JsonElement> PreviewFocusedGingerLessonAsync(string supplier, string source,
+        string lesson, string focusLesson, IEnumerable<string> candidates, CancellationToken cancellationToken)
+    {
+        var json = await ExecuteAsync("ginger.teach.preview",
+            JsonSerializer.Serialize(new { supplier, source, lesson, focus_lesson = focusLesson, candidates }), cancellationToken);
+        using var document = JsonDocument.Parse(json);
+        return document.RootElement.Clone();
+    }
+
     public Task ApproveLessonAsync() => ExecuteAsync("lesson.approve", "{}");
+
+    public async Task<string> RateGingerAnswerAsync(JsonElement report, int points, string feedback) =>
+        (await RateGingerAnswerReviewAsync(report, points, feedback)).AnswerId;
+
+    internal async Task<GingerAnswerRatingReceipt> RateGingerAnswerReviewAsync(JsonElement report, int points, string feedback)
+    {
+        var json = await ExecuteAsync("ginger.answer.rate", JsonSerializer.Serialize(new { report, points, feedback }));
+        using var document = JsonDocument.Parse(json);
+        return new(document.RootElement.GetProperty("answer_id").GetString()!,
+            document.RootElement.GetProperty("rating_active").GetBoolean());
+    }
+
+    public Task RevokeGingerAnswerAsync(string answerId, string feedback) =>
+        ExecuteAsync("ginger.answer.revoke", JsonSerializer.Serialize(new { answer_id = answerId, feedback }));
 
     public Task RejectLessonAsync() => ExecuteAsync("lesson.reject", "{}");
 
@@ -129,6 +258,26 @@ public sealed class BabyAIBridgeClient : IDisposable
 
     public Task SetHistoryEnabledAsync(bool enabled) =>
         ExecuteAsync("history.set_enabled", JsonSerializer.Serialize(new { enabled }));
+
+    internal async Task<string> PreviewReminderAsync(string text, DateTimeOffset now, CancellationToken token)
+    {
+        var id = Guid.NewGuid().ToString("N");
+        var json = await ExecuteAsync("control.reminder.preview",
+            JsonSerializer.Serialize(new { request_id = id, text, now }), token);
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (!root.GetProperty("ok").GetBoolean() ||
+            root.GetProperty("command").GetString() != "control.reminder.preview" ||
+            root.GetProperty("request_id").GetString() != id)
+            throw new InvalidDataException("Не удалось проверить ответ на запрос напоминания.");
+        return root.GetProperty("phrase").GetString() ?? "";
+    }
+
+    internal Task RecordControlChatAsync(string chatId, string message, string result) =>
+        ExecuteAsync("control.chat.record", JsonSerializer.Serialize(new { chat_id = chatId, message, result }));
+
+    public Task RecordGingerChatAsync(string chatId, string message, string result) =>
+        ExecuteAsync("ginger.chat.record", JsonSerializer.Serialize(new { chat_id = chatId, message, result }));
 
     public Task ClearHistoryAsync(string? project = null) =>
         ExecuteAsync("history.clear", JsonSerializer.Serialize(new { project }));
@@ -163,14 +312,15 @@ public sealed class BabyAIBridgeClient : IDisposable
     private async Task<string> ExecuteAsync(
         string command,
         string payload,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? requestTimeout = null)
     {
         await _requestGate.WaitAsync(cancellationToken);
         var requestWatch = Stopwatch.StartNew();
         try
         {
             ThrowIfDisposed();
-            using var timeout = new CancellationTokenSource(RequestTimeout);
+            using var timeout = new CancellationTokenSource(requestTimeout ?? RequestTimeout);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             var worker = EnsureWorker();
             var requestId = Interlocked.Increment(ref _nextRequestId);
@@ -200,7 +350,8 @@ public sealed class BabyAIBridgeClient : IDisposable
                     $"Bridge request cancelled: id={requestId}; command={command}; elapsed_ms={requestWatch.ElapsedMilliseconds}; timeout={timeout.IsCancellationRequested}");
                 ResetWorker();
                 if (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-                    throw new TimeoutException("BabyAI response timed out after 3 minutes. See native-runtime.log for the last native stage.");
+                    throw new TimeoutException(requestTimeout.HasValue ? "Истекло время разбора сохранённого снимка."
+                        : "BabyAI response timed out after 3 minutes. See native-runtime.log for the last native stage.");
                 throw;
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException)

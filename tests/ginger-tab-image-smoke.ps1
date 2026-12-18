@@ -1,10 +1,6 @@
 ﻿# Synthetic bitmaps only: no screen capture, OCR language dependency or UI input.
 $ErrorActionPreference='Stop'
-Add-Type -AssemblyName System.Drawing
-$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../scripts/windows/ginger-new-matching-tab.ps1'))
-$code=[regex]::Match($source,"(?s)using System.Drawing;.*?(?=\r?\n'@)").Value
-if(-not $code){throw 'Tab image implementation missing'}
-Add-Type -ReferencedAssemblies @([Drawing.Bitmap].Assembly.Location) -TypeDefinition $code
+. (Join-Path $PSScriptRoot '../scripts/windows/ginger-tab-imaging.ps1')
 $bmp=[Drawing.Bitmap]::new(1900,60)
 $g=[Drawing.Graphics]::FromImage($bmp)
 try {
@@ -30,3 +26,6 @@ try {
     } finally {$contrast.Dispose()}
 } finally {$g.Dispose();$bmp.Dispose()}
 Write-Output 'Tab image smoke checks passed'
+& (Join-Path $PSScriptRoot 'ginger-tab-rgb-smoke.ps1')
+& (Join-Path $PSScriptRoot 'ginger-tab-source-smoke.ps1')
+& (Join-Path $PSScriptRoot 'ginger-tab-ocr-smoke.ps1')

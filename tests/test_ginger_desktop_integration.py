@@ -82,6 +82,26 @@ def test_ginger_bridge_refuses_reports_outside_fixed_downloads_subfolder(
         commands.execute("ginger.preview", {"report_path": str(moved)})
 
 
+def test_agent_dialog_checks_exclusions_before_search_and_uses_verified_count():
+    desktop = Path(__file__).resolve().parents[1] / "desktop" / "BabyAI.Desktop"
+    ui = (desktop / "MainWindow.GingerMatching.cs").read_text(encoding="utf-8")
+    session = (desktop / "GingerDesktopSession.cs").read_text(encoding="utf-8")
+    run = ui[ui.index("run.Click +="):ui.index("stop.Click +=")]
+    assert run.index("pass.Visit(observation)") < run.index("if (mark is not null)") < run.index("HasPriorAttempt")
+    assert run.index("HasPriorAttempt") < run.index("PrepareFiltersAsync") < run.index("AssessAutomatic")
+    assert run.index("currentPosition >= pass.LastPosition") < run.index("await Next(token)")
+    assert "permit.IsChecked = false" in ui[ui.index("async Task<GingerNotificationKind?> Execute"):ui.index("async Task Next")]
+    assert "mark is null ? observation.Candidates : null" in ui
+    preview = ui[ui.index("askTeacher.Click +="):ui.index("rateAnswer.Click +=")]
+    assert preview.index("SupplierExclusion") < preview.index("PrepareFiltersAsync") < preview.index("PreviewGingerLessonAsync")
+    match = ui[ui.index("async Task<GingerDesktopObservation> MatchWithoutOverlay"):ui.index("async Task ReadCurrentPrice")]
+    assert match.index("session!.MatchAsync") < match.index("onVerified?.Invoke") < match.index("ReadAfterMatchAsync")
+    assert run.count("verified++") == 1 and "decision.Candidate, token, () => verified++" in run
+    writer = session[session.index("ReceiptDirectory)> MatchAsync"):]
+    assert writer.index("SupplierExclusion") < writer.index("ginger-match-once.ps1")
+    assert writer.index("IsDeferredMark") < writer.index("ginger-match-once.ps1")
+
+
 def test_native_ui_has_explicit_button_and_human_readable_local_logs():
     root = Path(__file__).resolve().parents[1]
     xaml = (root / "desktop/BabyAI.Desktop/MainWindow.xaml").read_text(encoding="utf-8")
@@ -90,9 +110,15 @@ def test_native_ui_has_explicit_button_and_human_readable_local_logs():
     csproj = (root / "desktop/BabyAI.Desktop/BabyAI.Desktop.csproj").read_text(encoding="utf-8")
     adaptive = (root / "desktop/BabyAI.Desktop/MainWindow.AdaptiveUi.cs").read_text(encoding="utf-8")
     assert 'x:Name="GingerNavigationButton"' in xaml
-    assert 'Click="GingerNavigationButton_Click"' in xaml
+    assert 'Click="AgentsNavigationButton_Click"' in xaml
+    agents = (root / "desktop/BabyAI.Desktop/MainWindow.Agents.cs").read_text(encoding="utf-8")
+    assert "GingerNavigationButton_Click(sender, e)" in agents
     assert 'GingerNavigationLabel.Visibility = labelVisibility' in adaptive
-    assert "private async void GingerNavigationButton_Click" in cs
+    assert "private async void GingerDiagnosticsNavigationButton_Click" in cs
+    matching = (root / "desktop/BabyAI.Desktop/MainWindow.GingerMatching.cs").read_text(encoding="utf-8")
+    assert "private async void GingerNavigationButton_Click" in matching
+    assert "permit.IsChecked != true" in matching
+    assert "approve.IsChecked != true" in matching
     assert "Проверить выделенный товар" in cs
     assert "Журнал действий" in cs or "журнал действий" in cs
     assert "ginger-actions.log" in cs

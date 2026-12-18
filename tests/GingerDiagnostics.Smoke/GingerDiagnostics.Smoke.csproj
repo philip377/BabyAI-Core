@@ -4,11 +4,49 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <_SyntheticNavigation>$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/fixture/ginger-navigation.ps1</_SyntheticNavigation>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineCapture.cs" Link="GingerBaselineCapture.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerReadFailure.cs" Link="GingerReadFailure.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineOperation.cs" Link="GingerBaselineOperation.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineObserver.cs" Link="GingerBaselineObserver.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineView.cs" Link="GingerBaselineView.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineViewSource.cs" Link="GingerBaselineViewSource.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineDocument.cs" Link="GingerBaselineDocument.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineGrid.cs" Link="GingerBaselineGrid.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerGridPacket.cs" Link="GingerGridPacket.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerObservationBody.cs" Link="GingerObservationBody.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerTabsPacket.cs" Link="GingerTabsPacket.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineTabSource.cs" Link="GingerBaselineTabSource.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerObservationRequest.cs" Link="GingerObservationRequest.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineTabs.cs" Link="GingerBaselineTabs.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineFileLock.cs" Link="GingerBaselineFileLock.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineLease.cs" Link="GingerBaselineLease.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineWindows.cs" Link="GingerBaselineWindows.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerProcessImage.cs" Link="GingerProcessImage.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineHost.cs" Link="GingerBaselineHost.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineStore.cs" Link="GingerBaselineStore.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineRequest.cs" Link="GingerBaselineRequest.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerCandidateReader.cs" Link="GingerCandidateReader.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerDiagnostics.cs" Link="GingerDiagnostics.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerProductReadTimeout.cs" Link="GingerProductReadTimeout.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerReadiness.cs" Link="GingerReadiness.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerNativeSelection.cs" Link="GingerNativeSelection.cs" />
+  </ItemGroup>
+  <!-- The child can only see the inert fixture in this assembly and directory. -->
+  <ItemGroup>
+    <_BaselinePackage Include="$(_SyntheticNavigation)" />
+    <Compile Remove="fixtures/ginger-document-source.cs" />
+    <_BaselinePackage Include="fixtures/ginger-document-source.cs" />
+    <Compile Remove="fixtures/ginger-tabs-source.cs" />
+    <_BaselinePackage Include="fixtures/ginger-tabs-source.cs;fixtures/ginger-tab-ocr.ps1" />
+    <Compile Remove="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
+    <_BaselinePackage Include="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
+  </ItemGroup>
+  <Import Project="SyntheticNavigation.targets" />
+  <Import Project="../../desktop/BabyAI.Desktop/GingerBaselineHost.props" />
+  <ItemGroup>
+    <Content Include="@(_BaselinePackage)" Link="Ginger/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
   </ItemGroup>
 </Project>

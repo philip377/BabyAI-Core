@@ -5,9 +5,10 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>BabyAI.Desktop</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\Unix.ico</ApplicationIcon>
     <Platforms>x64;ARM64</Platforms>
     <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
-    <PublishProfile>win-$(Platform).pubxml</PublishProfile>
+    <PublishProfile Condition="Exists('Properties\PublishProfiles\win-$(Platform).pubxml')">win-$(Platform).pubxml</PublishProfile>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
@@ -19,13 +20,22 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
     <PackageReference Include="H.NotifyIcon.WinUI" Version="2.4.1" />
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="1.13.5" />
   </ItemGroup>
 
-  <!-- Bundle the previously validated read-only CPU OCR probe with the
-       desktop application. It is launched only by the explicit Ginger UI
-       button, never on startup or from untrusted model-generated commands. -->
+  <Import Project="WindowsAppRuntimeInsights.targets" />
+
   <ItemGroup>
-    <Content Include="..\..\scripts\windows\ginger-navigation.ps1;..\..\scripts\windows\ginger-uia-probe.ps1;..\..\scripts\windows\ginger-msaa-probe.ps1;..\..\scripts\windows\ginger-listview-probe.ps1"
+    <Content Include="Assets\Unix.ico;Assets\Unix.png"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Bundle Ginger observation/navigation helpers and the read-only CPU OCR
+       probe for explicit Ginger workflows, never startup or arbitrary
+       model-generated commands. -->
+  <ItemGroup>
+    <Content Include="..\..\scripts\windows\ginger-navigation.ps1;..\..\scripts\windows\ginger-new-matching-tab.ps1;..\..\scripts\windows\ginger-tab-imaging.ps1;..\..\scripts\windows\ginger-tab-ocr.ps1;..\..\scripts\windows\ginger-baseline-window.ps1;..\..\scripts\windows\ginger-baseline-input.ps1;..\..\scripts\windows\ginger-baseline-reader.ps1;..\..\scripts\windows\ginger-baseline-host.ps1;..\..\scripts\windows\ginger-windows-ocr.ps1;..\..\scripts\windows\ginger-desktop-step.ps1;..\..\scripts\windows\ginger-desktop-plan.py;..\..\scripts\windows\ginger-match-once.ps1;..\..\scripts\windows\ginger-uia-probe.ps1;..\..\scripts\windows\ginger-msaa-probe.ps1;..\..\scripts\windows\ginger-listview-probe.ps1"
              Link="Ginger\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
@@ -34,6 +44,26 @@
              CopyToOutputDirectory="PreserveNewest"
              CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <ItemGroup>
+    <_BaselinePackage Include="..\..\scripts\windows\ginger-navigation.ps1" />
+    <_BaselinePackage Include="..\..\scripts\windows\ginger-document-source.cs" />
+    <_BaselinePackage Include="..\..\scripts\windows\ginger-tabs-source.cs;..\..\scripts\windows\ginger-tab-ocr.ps1" />
+    <Content Include="..\..\scripts\windows\ginger-tabs-host.cs;..\..\scripts\windows\ginger-tabs-source.cs"
+             Link="Ginger\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <_BaselinePackage Include="..\..\scripts\windows\ginger-grid-source.cs;..\..\scripts\windows\ginger-evidence-windows.cs" />
+    <Content Include="..\..\scripts\windows\ginger-grid-host.cs;..\..\scripts\windows\ginger-grid-source.cs;..\..\scripts\windows\ginger-evidence-channel.cs;..\..\scripts\windows\ginger-evidence-windows.cs"
+             Link="Ginger\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\scripts\windows\ginger-document-host.cs;..\..\scripts\windows\ginger-document-source.cs"
+             Link="Ginger\%(Filename)%(Extension)"
+             CopyToOutputDirectory="PreserveNewest"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="GingerBaselineHost.props" />
 
   <Target Name="CopyLooseXamlResourcesAfterPublish"
           AfterTargets="Publish"

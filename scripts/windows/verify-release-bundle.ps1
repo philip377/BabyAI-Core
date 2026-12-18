@@ -10,6 +10,45 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# Read metadata and hashes only. Never load or execute a reader.
+function Test-GingerReaderPackage([string]$PackageRoot, [switch]$VerifyManifest) {
+    if ($VerifyManifest) {
+        $sums = Get-Content -LiteralPath (Join-Path $PackageRoot 'SHA256SUMS.txt') -ErrorAction Stop
+    }
+    foreach ($part in 'Document', 'Grid', 'Tabs') {
+        $relative = "app/Ginger/$part"
+        $folder = Get-Item -LiteralPath (Join-Path $PackageRoot $relative) -Force -ErrorAction Stop
+        if (-not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unexpected reader directory: $part"
+        }
+        $files = @(Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop)
+        if ($files.Count -ne 4 -or ($files | Where-Object {
+            $_.PSIsContainer -or ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $_.Length -le 0
+        })) {
+            throw "Unexpected reader package: $part"
+        }
+        foreach ($arch in 'x86', 'x64') {
+            $identity = "Ginger$part.$arch"
+            foreach ($name in "$identity.exe", "$identity.exe.config") {
+                if ($files.Name -cnotcontains $name) { throw "Missing reader file: $name" }
+                $path = Join-Path $folder.FullName $name
+                if ($name.EndsWith('.exe') -and [Reflection.AssemblyName]::GetAssemblyName($path).Name -cne $identity) {
+                    throw "Mismatched reader image: $name"
+                }
+                $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash
+                if ($VerifyManifest) {
+                    $entries = @($sums | Where-Object { $_.EndsWith("  $relative/$name", [StringComparison]::Ordinal) })
+                    if ($entries.Count -ne 1 -or $entries[0] -cne "$($hash.ToLowerInvariant())  $relative/$name") {
+                        throw "Reader checksum mismatch: $name"
+                    }
+                }
+                $hash
+            }
+        }
+    }
+}
+
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
 $zipPath = Join-Path $OutputDir "BabyAI-$Version-windows-x64.zip"
 if (-not (Test-Path $zipPath -PathType Leaf)) {
@@ -24,6 +63,7 @@ New-Item -ItemType Directory -Force $expanded | Out-Null
 try {
     Expand-Archive $zipPath $expanded -Force
     $root = Join-Path $expanded "BabyAI-$Version-windows-x64"
+    $readerHashes = @(Test-GingerReaderPackage $root -VerifyManifest)
     foreach ($required in @(
         "release.json",
         "model.json",
@@ -34,6 +74,9 @@ try {
         "app/App.xbf",
         "app/MainWindow.xbf",
         "app/BabyAI.Desktop.pri",
+        "app/stt/sherpa-onnx-whisper-tiny/tiny-encoder.int8.onnx",
+        "app/stt/sherpa-onnx-whisper-tiny/tiny-decoder.int8.onnx",
+        "app/stt/sherpa-onnx-whisper-tiny/tiny-tokens.txt",
         "runtime/cpu/babyai_native.dll",
         "runtime/cpu-avx/babyai_native.dll",
         "runtime/cpu-avx2/babyai_native.dll",
@@ -41,6 +84,13 @@ try {
     )) {
         if (-not (Test-Path (Join-Path $root $required) -PathType Leaf)) {
             throw "Release bundle is missing $required"
+        }
+    }
+
+    foreach ($nativeName in @("sherpa-onnx-c-api.dll", "onnxruntime.dll")) {
+        $native = Get-ChildItem (Join-Path $root "app") -Filter $nativeName -File -Recurse | Select-Object -First 1
+        if (-not $native) {
+            throw "Release bundle is missing the sherpa-onnx native runtime dependency: $nativeName"
         }
     }
 
@@ -85,6 +135,9 @@ try {
 
     $current = Get-Content (Join-Path $installRoot "current.json") -Raw | ConvertFrom-Json
     $installed = [string]$current.path
+    if (($readerHashes -join ',') -cne (@(Test-GingerReaderPackage $installed) -join ',')) {
+        throw 'Ginger reader files changed during installation.'
+    }
     if (-not (Test-Path (Join-Path $installed "app\BabyAI.Desktop.exe") -PathType Leaf)) {
         throw "Installed desktop executable is missing."
     }
@@ -96,10 +149,20 @@ try {
         "runtime\cpu\babyai_native.dll",
         "runtime\cpu-avx\babyai_native.dll",
         "runtime\cpu-avx2\babyai_native.dll",
-        "runtime\vulkan\babyai_native.dll"
+        "runtime\vulkan\babyai_native.dll",
+        "app\stt\sherpa-onnx-whisper-tiny\tiny-encoder.int8.onnx",
+        "app\stt\sherpa-onnx-whisper-tiny\tiny-decoder.int8.onnx",
+        "app\stt\sherpa-onnx-whisper-tiny\tiny-tokens.txt"
     )) {
         if (-not (Test-Path (Join-Path $installed $required) -PathType Leaf)) {
             throw "Installed release is missing $required"
+        }
+    }
+
+    foreach ($nativeName in @("sherpa-onnx-c-api.dll", "onnxruntime.dll")) {
+        $native = Get-ChildItem (Join-Path $installed "app") -Filter $nativeName -File -Recurse | Select-Object -First 1
+        if (-not $native) {
+            throw "Installed release is missing the sherpa-onnx native runtime dependency: $nativeName"
         }
     }
 
@@ -119,6 +182,7 @@ try {
     Write-Host "Self-contained Python: $([bool]$manifest.python_included)"
     Write-Host "Production model manifest: $([string]$model.display_name)"
     Write-Host "CPU runtime tiers verified: portable, AVX, AVX2"
+    Write-Host "Local STT verified: sherpa-onnx + multilingual Whisper Tiny int8"
 }
 finally {
     if (Test-Path $workRoot) {

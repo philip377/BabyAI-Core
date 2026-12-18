@@ -123,6 +123,15 @@ def serve(
                     raise DesktopCommandError("Desktop worker command is required")
                 command = command_value.strip()
 
+                if command == "ginger.search.word.preview":
+                    from .ginger_search_teacher import load_search_json
+                    request = load_search_json(line)
+                elif command == "ginger.teach.source.preview":
+                    # The new source-only contract rejects duplicate keys before
+                    # they can disappear in the ordinary transport dictionary.
+                    from .ginger_source_teacher import load_source_json
+                    request = load_source_json(line)
+
                 payload = request.get("payload", {})
                 if not isinstance(payload, dict):
                     raise DesktopCommandError(
@@ -180,6 +189,22 @@ def serve(
                     elapsed_ms=round((time.monotonic() - started) * 1000),
                 )
             except (json.JSONDecodeError, DesktopCommandError, ValueError) as exc:
+                if command in {"ginger.teach.source.preview", "ginger.teach.preview"}:
+                    from .ginger_source_teacher import SourceLessonError
+                    if isinstance(exc, SourceLessonError):
+                        # Same opt-in journal as citation failures. Include both
+                        # rejected replies and the exact validated lesson, not
+                        # a guessed interpretation of the generic error text.
+                        trace("ginger.lesson.source.failure", request_id=request_id,
+                              command=command, evidence=json.dumps(exc.diagnostic, ensure_ascii=True))
+                if command in {"ginger.search.word.preview", "ginger.teach.preview"}:
+                    from .ginger_lesson_citations import LessonCitationError
+                    if isinstance(exc, LessonCitationError):
+                        # Opt-in local diagnostics only. Preserve the bounded
+                        # failed definitions so a later investigation need not
+                        # guess which quote failed; never put them in chat.
+                        trace("ginger.lesson.citation.failure", request_id=request_id,
+                              command=command, evidence=json.dumps(exc.diagnostic, ensure_ascii=True))
                 trace(
                     "worker.command.error",
                     request_id=request_id,

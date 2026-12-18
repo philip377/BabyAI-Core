@@ -1,0 +1,93 @@
+<Project>
+  <!-- Each project supplies its own navigation declaration. The smoke project
+       supplies a synthetic one with no native calls. Keep exact build bytes,
+       including the checkout's encoding and line endings, in the assembly. -->
+  <ItemGroup>
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-host.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-document-host.cs" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-grid-host.cs" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-evidence-channel.cs" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-input.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-window.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-baseline-reader.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tab-imaging.ps1" />
+    <_BaselinePackage Include="$(MSBuildThisFileDirectory)../../scripts/windows/ginger-tabs-host.cs" />
+    <EmbeddedResource Include="@(_BaselinePackage)" WithCulture="false" LogicalName="UNIX.Ginger.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <!-- The baseline script and the isolated reader must use the exact same
+       image processing and OCR code. Extract the single literal C# block
+       without evaluating PowerShell or loading Windows Runtime. -->
+  <UsingTask TaskName="ExtractGingerTabCode" TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Script ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Text" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var utf8 = new UTF8Encoding(false, true);
+        string text = File.ReadAllText(Script, utf8).Replace("\r\n", "\n");
+        int start = text.IndexOf("@'\n", StringComparison.Ordinal);
+        int end = text.IndexOf("\n'@", StringComparison.Ordinal);
+        if (start < 0 || end <= start + 3 ||
+            text.LastIndexOf("@'\n", StringComparison.Ordinal) != start ||
+            text.LastIndexOf("\n'@", StringComparison.Ordinal) != end ||
+            (end + 3 != text.Length && text[end + 3] != '\n'))
+            throw new InvalidDataException("Expected a single literal tab source.");
+        File.WriteAllText(Destination, text.Substring(start + 3, end - start - 3), utf8);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <!-- A fixed entry point and provider per probe and architecture. The smoke
+       project supplies only synthetic sources and never references Accessibility.
+       Non-Windows builds run the portable tests only. -->
+  <Target Name="BuildGingerObservationReaders" BeforeTargets="AssignTargetPaths"
+          Condition="'$(OS)' == 'Windows_NT' and '$(DesignTimeBuild)' != 'true'">
+    <PropertyGroup>
+      <_ReaderOut>$(IntermediateOutputPath)GingerReaders\</_ReaderOut>
+      <_ReaderFramework>$([System.Environment]::GetFolderPath(SpecialFolder.Windows))\Microsoft.NET\Framework\v4.0.30319\</_ReaderFramework>
+      <_WinMetadata>$([System.Environment]::SystemDirectory)\WinMetadata\</_WinMetadata>
+      <_ReaderRoot>$(MSBuildThisFileDirectory)..\..\scripts\windows\</_ReaderRoot>
+      <_ReaderProvider Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'">$(_ReaderRoot)</_ReaderProvider>
+      <_ReaderProvider Condition="'$(MSBuildProjectName)' == 'GingerDiagnostics.Smoke'">fixtures\</_ReaderProvider>
+    </PropertyGroup>
+    <Error Condition="'$(MSBuildProjectName)' != 'BabyAI.Desktop' and '$(MSBuildProjectName)' != 'GingerDiagnostics.Smoke'"
+           Text="Unknown observation provider." />
+    <MakeDir Directories="$(_ReaderOut)" />
+    <ExtractGingerTabCode Script="$(_ReaderRoot)ginger-tab-imaging.ps1" Destination="$(_ReaderOut)Imaging.cs" />
+    <ExtractGingerTabCode Script="$(_ReaderProvider)ginger-tab-ocr.ps1" Destination="$(_ReaderOut)Ocr.cs" />
+    <ItemGroup>
+      <_TabCode Include="$(_ReaderOut)Imaging.cs;$(_ReaderOut)Ocr.cs" />
+      <FileWrites Include="@(_TabCode)" />
+      <_TabReference Include="$(_ReaderFramework)System.Drawing.dll" />
+      <_TabReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'"
+                     Include="$(_ReaderFramework)System.Collections.dll;$(_ReaderFramework)System.IO.dll;$(_ReaderFramework)System.Runtime.dll;$(_ReaderFramework)System.Threading.dll;$(_ReaderFramework)System.Threading.Tasks.dll;$(_ReaderFramework)System.Runtime.WindowsRuntime.dll;$(_ReaderFramework)System.Runtime.InteropServices.WindowsRuntime.dll" />
+      <_TabReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'"
+                     Include="$(_WinMetadata)Windows.Foundation.winmd;$(_WinMetadata)Windows.Storage.winmd;$(_WinMetadata)Windows.Graphics.winmd;$(_WinMetadata)Windows.Media.winmd;$(_WinMetadata)Windows.Globalization.winmd" />
+      <_ReaderTarget Include="x86;x64" Kind="Document" Stem="document" />
+      <_ReaderTarget Include="x86;x64" Kind="Grid" Stem="grid" />
+      <_ReaderTarget Include="x86;x64" Kind="Tabs" Stem="tabs" TabCode="@(_TabCode)" TabReferences="@(_TabReference)" />
+      <_ReaderCommon Include="$(_ReaderRoot)ginger-evidence-channel.cs;$(_ReaderProvider)ginger-evidence-windows.cs" />
+      <_ReaderReference Include="$(_ReaderFramework)mscorlib.dll;$(_ReaderFramework)System.dll;$(_ReaderFramework)System.Core.dll" />
+      <_ReaderReference Condition="'$(MSBuildProjectName)' == 'BabyAI.Desktop'" Include="$(_ReaderFramework)Accessibility.dll" />
+    </ItemGroup>
+    <Csc Sources="@(_ReaderCommon);$(_ReaderRoot)ginger-%(_ReaderTarget.Stem)-host.cs;$(_ReaderProvider)ginger-%(_ReaderTarget.Stem)-source.cs;%(_ReaderTarget.TabCode)"
+         References="@(_ReaderReference);%(_ReaderTarget.TabReferences)" TargetType="exe" Platform="%(_ReaderTarget.Identity)"
+         OutputAssembly="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe"
+         MainEntryPoint="Ginger%(_ReaderTarget.Kind)Worker" NoConfig="true" NoStandardLib="true" Deterministic="true"
+         Optimize="true" EmitDebugInformation="false" TreatWarningsAsErrors="true" />
+    <Copy SourceFiles="$(_ReaderRoot)ginger-observation.config"
+          DestinationFiles="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe.config" />
+    <ItemGroup>
+      <_ReaderArtifact Include="$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe;$(_ReaderOut)Ginger%(_ReaderTarget.Kind).%(_ReaderTarget.Identity).exe.config"
+                       Kind="%(_ReaderTarget.Kind)" />
+      <FileWrites Include="@(_ReaderArtifact)" />
+      <EmbeddedResource Include="@(_ReaderArtifact)" WithCulture="false"
+                        LogicalName="UNIX.Ginger.%(_ReaderArtifact.Kind).%(Filename)%(Extension)" />
+      <Content Include="@(_ReaderArtifact)" Link="Ginger\%(_ReaderArtifact.Kind)\%(Filename)%(Extension)"
+               CopyToOutputDirectory="Always" CopyToPublishDirectory="Always" />
+    </ItemGroup>
+  </Target>
+</Project>
