@@ -29,7 +29,7 @@ internal sealed class GingerBaselineOperation(string root, string lockDirectory,
                 var view = new GingerBaselineView(target, new GingerBaselineViewSource(target, platform));
                 observer = new GingerBaselineObserver(target, platform, new GingerBaselineProofs(lease, view.ReadView));
             }
-            var result = observer!.Inspect(budget.Remaining(), budget.Token);
+            var result = observer!.Inspect(budget.Remaining(), budget.Token, budget);
             return result is not null && lease.BindCapture(budget) ? result : null;
         }
 

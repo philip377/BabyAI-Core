@@ -87,6 +87,8 @@ internal static class BaselineInputTests
         }
         catch (Exception ex) when (ex is T)
         {
+            if (ex is GingerBaselineRequest.RpcRefusal)
+                throw new Exception("An unverified worker supplied a diagnostic code");
             Redacted(ex);
             if (timer.Elapsed > TimeSpan.FromSeconds(12)) throw new Exception("Unbounded stdin shutdown");
             await CheckSpent(request);
@@ -127,6 +129,7 @@ internal static class BaselineInputTests
             await Reject<OperationCanceledException>(Child(system, "Unicode"), New(), token: new(true));
             await Reject<InvalidOperationException>(Child(system, "Error"), New());
             await Reject<InvalidOperationException>(Child(system, "Whitespace"), New());
+            await Reject<InvalidOperationException>(Child(system, "UnverifiedExit"), New());
             // A broken pipe or a completed write followed by a failed process are both fatal.
             var early = New();
             try { await Reject<InvalidOperationException>(Child(system, "EarlyExit"), early); }

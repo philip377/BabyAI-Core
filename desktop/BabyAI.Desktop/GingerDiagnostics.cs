@@ -108,7 +108,8 @@ internal static class GingerDiagnostics
                 // Process constructs an auto-flushing StreamWriter even for BaseStream.
                 info.StandardInputEncoding = StrictUtf8;
             }
-            var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true, request).ConfigureAwait(false);
+            var text = await RunCoreAsync(info, timeout, token, failureDirectory: null, baseline: true, request,
+                verifiedMain: package is not null && request is GingerBaselineRequest).ConfigureAwait(false);
             var packet = StrictUtf8.GetBytes(text);
             token.ThrowIfCancellationRequested();
             request?.Remaining();
@@ -118,7 +119,7 @@ internal static class GingerDiagnostics
     }
 
     private static async Task<string> RunCoreAsync(ProcessStartInfo info, TimeSpan timeout, CancellationToken token,
-        string? failureDirectory, bool baseline, GingerReadFrame? request = null)
+        string? failureDirectory, bool baseline, GingerReadFrame? request = null, bool verifiedMain = false)
     {
         token.ThrowIfCancellationRequested();
         using var timeoutCancellation = new CancellationTokenSource(timeout);
@@ -159,6 +160,12 @@ internal static class GingerDiagnostics
             if (baseline)
             {
                 deadline.Token.ThrowIfCancellationRequested();
+                if (verifiedMain && process.ExitCode == GingerBaselineRequest.RpcExit &&
+                    (await stdout).Length == 0 && (await stderr).Length == 0)
+                {
+                    request!.Remaining();
+                    throw new GingerBaselineRequest.RpcRefusal();
+                }
                 // A PowerShell error can be non-terminating and still leave a zero exit code.
                 if (process.ExitCode != 0 || (request is not null ? (await stderr).Length != 0 : !string.IsNullOrWhiteSpace(await stderr)))
                     throw new InvalidOperationException("Считыватель Ginger сообщил об ошибке. Снимок отклонён.");

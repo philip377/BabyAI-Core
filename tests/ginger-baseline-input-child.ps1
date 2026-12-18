@@ -1,5 +1,5 @@
 # Windows PowerShell test child. No production navigation or desktop entry points.
-param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','Whitespace','EarlyExit','Parser','Guards')]
+param([Parameter(Mandatory)][ValidateSet('Read','Switch','Unicode','Stall','Partial','Error','Whitespace','EarlyExit','Parser','Guards','UnverifiedExit')]
       [string]$Scenario,[Parameter(Mandatory)][ValidateSet(32,64)][int]$ExpectedBits)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -30,6 +30,7 @@ try {
     $rejected=$false
     try {$null=[GingerBaselineInput]::Read([IO.Stream]::Null)}catch{$rejected=$true}
     if(!$rejected){throw 'Reused process'}
+    if($Scenario -eq 'UnverifiedExit'){exit 42}
     if($Scenario -eq 'Partial'){[Console]::Out.Write('partial');Start-Sleep -Seconds 30;exit 5}
     if($Scenario -eq 'Whitespace'){
         [Console]::Error.Write(' ')

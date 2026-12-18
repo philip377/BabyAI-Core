@@ -21,9 +21,20 @@ foreach($call in $ast.FindAll({param($n)$n -is [Management.Automation.Language.C
     }
 }
 $allowedTypes=@('IO.Stream','GingerBaselineInput','Diagnostics.Stopwatch','DateTime',
-    'GingerMenuAccess+BaselineTabSession','object','string')
+    'GingerMenuAccess+BaselineTabSession','object','string','Management.Automation.MethodInvocationException',
+    'Runtime.InteropServices.COMException','type')
 $allowedCalls=@('Read','StartNew','ReferenceEquals','Dispose','VerifyRequest','VerifyResponse')
+$rpcThrows=0
 foreach($node in $ast.FindAll({param($n)$true},$true)){
+    if($node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $node.Static -and
+       $node.Extent.Text -ceq "[Runtime.InteropServices.COMException]::new('Ginger baseline read failed',0x80010100)"){
+        $parent=$node.Parent
+        while($parent -is [Management.Automation.Language.CommandExpressionAst] -or
+              $parent -is [Management.Automation.Language.PipelineAst]){$parent=$parent.Parent}
+        if($parent -isnot [Management.Automation.Language.ThrowStatementAst]){throw 'Unexpected numeric refusal'}
+        $rpcThrows++
+        continue
+    }
     if((($node -is [Management.Automation.Language.TypeExpressionAst] -or
          $node -is [Management.Automation.Language.TypeConstraintAst]) -and $node.TypeName.FullName -notin $allowedTypes) -or
        ($node -is [Management.Automation.Language.InvokeMemberExpressionAst] -and
@@ -33,6 +44,7 @@ foreach($node in $ast.FindAll({param($n)$true},$true)){
         throw 'Unexpected type, invocation or redirection in reader'
     }
 }
+if($rpcThrows -ne 1){throw 'Expected only one numeric refusal'}
 # Run the exact AST that was inspected, without reopening the script.
 . ($ast.GetScriptBlock())
 
@@ -68,7 +80,11 @@ public sealed class GingerBaselineInput {
     public static GingerBaselineInput Read(Stream source){
         if(++Inputs!=1 || !Object.ReferenceEquals(source,Expected) || Mode=="bad-input")
             throw new InvalidDataException("synthetic-secret");
+        if(Mode=="rpc-input")throw Rpc();
         return Current;
+    }
+    public static System.Runtime.InteropServices.COMException Rpc(){
+        return new System.Runtime.InteropServices.COMException("synthetic-secret",unchecked((int)0x80010100));
     }
     public static void Check(Guid id,string root,uint pid,long started,long main,long table,
                              string document,string supplier,int rows,long deadline){
@@ -95,6 +111,18 @@ public static class GingerMenuAccess {
         }
         public void BeginRead(){
             if(++GingerBaselineInput.Reads!=1 || !verified || disposed)throw new InvalidDataException("synthetic-secret");
+            switch(GingerBaselineInput.Mode){
+                case "rpc": case "rpc-noise": case "rpc-after-packet": case "rpc-and-cleanup":
+                    throw GingerBaselineInput.Rpc();
+                case "rpc-wrong-code":
+                    throw new System.Runtime.InteropServices.COMException("0x80010100 synthetic-secret",unchecked((int)0x80010101));
+                case "rpc-wrong-type":
+                    throw new System.Runtime.InteropServices.ExternalException("synthetic-secret",unchecked((int)0x80010100));
+                case "rpc-nested":
+                    throw new InvalidOperationException("synthetic-secret",GingerBaselineInput.Rpc());
+                case "rpc-text":
+                    throw new InvalidOperationException("Ginger accessibility call failed (0x80010100)");
+            }
         }
         public void VerifyResponse(string packet,Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
             long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks){
@@ -110,6 +138,8 @@ public static class GingerMenuAccess {
             disposed=true;
             if(GingerBaselineInput.Mode=="expiry-dispose")Thread.Sleep(400);
             if(GingerBaselineInput.Mode=="bad-dispose")throw new InvalidDataException("synthetic-secret");
+            if(GingerBaselineInput.Mode=="rpc-dispose")throw GingerBaselineInput.Rpc();
+            if(GingerBaselineInput.Mode=="rpc-and-cleanup")throw new InvalidDataException("synthetic-secret");
         }
     }
 }
@@ -139,6 +169,8 @@ function New-GingerBaselineTabSession {
     }
 }
 function Read-GingerBaselinePacket([GingerMenuAccess+BaselineTabSession]$Session){
+    if([GingerBaselineInput]::Mode -eq 'rpc-noise'){17}
+    if([GingerBaselineInput]::Mode -eq 'rpc-after-packet'){'{"ok":true}'}
     $Session.BeginRead()
     switch([GingerBaselineInput]::Mode){
         'missing-packet' {return}
@@ -179,7 +211,13 @@ function Test-Bridge([string]$Mode,[int]$Sessions,[int]$Reads,[int]$Responses){
              $failure.ToString().Contains('synthetic-secret') -or $outcome.Count){
         throw "Unprotected response or exception in case $Mode"
     }
-    $factories=if($Mode -eq 'bad-input'){0}else{1}
+    if($failure){
+        $numeric=$failure -is [Runtime.InteropServices.COMException] -and $failure.HResult -eq 0x80010100
+        if($numeric -ne ($Mode -eq 'rpc') -or ($numeric -and $null -ne $failure.InnerException)){
+            throw "Incorrect numeric refusal in case $Mode"
+        }
+    }
+    $factories=if($Mode -in 'bad-input','rpc-input'){0}else{1}
     $requests=if($Mode -in 'bad-request','expiry-request'){1}else{$Reads}
     if([GingerBaselineInput]::Inputs -ne 1 -or [GingerBaselineInput]::Factories -ne $factories -or
        [GingerBaselineInput]::Sessions -ne $Sessions -or [GingerBaselineInput]::Disposals -ne $Sessions -or
@@ -187,15 +225,16 @@ function Test-Bridge([string]$Mode,[int]$Sessions,[int]$Reads,[int]$Responses){
        [GingerBaselineInput]::Responses -ne $Responses){throw "Unexpected calls or disposal in case $Mode"}
 }
 Test-Bridge 'success' 1 1 1
-foreach($mode in 'bad-input','missing-session','wrong-session'){Test-Bridge $mode 0 0 0}
+foreach($mode in 'bad-input','rpc-input','missing-session','wrong-session'){Test-Bridge $mode 0 0 0}
 foreach($mode in 'factory-throw','factory-noise','factory-warning','factory-info','repeated-session',
         'bad-request','expiry-factory','expiry-request'){
     Test-Bridge $mode 1 0 0
 }
 Test-Bridge 'two-sessions' 2 0 0
 foreach($mode in 'missing-packet','empty-packet','wrong-packet','packet-throw','packet-noise','packet-warning',
+        'rpc','rpc-noise','rpc-after-packet','rpc-and-cleanup','rpc-wrong-code','rpc-wrong-type','rpc-nested','rpc-text',
         'packet-info','two-packets','expiry-read','array-packet','control-packet','long-packet'){
     Test-Bridge $mode 1 1 0
 }
-foreach($mode in 'bad-response','bad-dispose','expiry-dispose'){Test-Bridge $mode 1 1 1}
+foreach($mode in 'bad-response','bad-dispose','expiry-dispose','rpc-dispose'){Test-Bridge $mode 1 1 1}
 Write-Output "PASS: $cases synthetic reader, cleanup and no-output-on-failure cases ($([IntPtr]::Size*8)-bit)"

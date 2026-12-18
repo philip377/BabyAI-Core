@@ -83,10 +83,24 @@ internal static class BaselineOperationTests
         }
     }
 
-    private static async Task Reject(Scenario scenario, int calls, int windows, int bindings = 1)
+    internal static void VerifyReason(Exception error, GingerReadFailure expected)
+    {
+        var code = error.Data[nameof(GingerReadFailure)];
+        if (error.InnerException is not null || error.Data.Count != (expected == GingerReadFailure.Unknown ? 0 : 1) ||
+            (code ?? GingerReadFailure.Unknown) is not GingerReadFailure reason || reason != expected ||
+            error.Message != GingerReadFailures.Rejected(expected).Message ||
+            error.Message.Contains("0x80010100") != (expected == GingerReadFailure.AccessibilityRpc))
+            throw new Exception($"Missing or misclassified read failure: {expected}");
+    }
+
+    private static async Task Reject(Scenario scenario, int calls, int windows, int bindings = 1,
+        GingerReadFailure reason = GingerReadFailure.Unknown)
     {
         try { await scenario.Operation.RunAsync(Limit, default); throw new Exception("Refused operation succeeded"); }
-        catch (InvalidDataException ex) when (ex.InnerException is null && !ex.Message.Contains("private")) { }
+        catch (InvalidDataException ex) when (ex.InnerException is null && !ex.Message.Contains("private"))
+        {
+            VerifyReason(ex, reason);
+        }
         await scenario.RefuseReplay();
         if (scenario.Bindings != bindings || scenario.Calls != calls || scenario.Platform.Windows != windows ||
             File.Exists(Path.Combine(scenario.Root.FullName, "bounds.local.json")))
@@ -113,17 +127,30 @@ internal static class BaselineOperationTests
             using var held = File.Open(s.LockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
             await Reject(s, 0, 0, 0);
         }
-        using (var s = new Scenario(true))
+        foreach (long mib in new long[] { 1977, 1792, 0, -1 })
         {
-            s.Platform.Process = s.Platform.Process with { VirtualBytes = 1977L * 1024 * 1024 };
-            await Reject(s, 0, 0);
+            using var s = new Scenario(true);
+            s.Platform.Process = s.Platform.Process with { VirtualBytes = mib * 1024 * 1024 };
+            await Reject(s, 0, 0, reason: mib <= 0 ? GingerReadFailure.MetricsUnavailable : GingerReadFailure.AddressSpace);
             if (s.Platform.Processes != 1 || s.Root.EnumerateFileSystemInfos().Any())
                 throw new Exception("High memory did not stop at the first process sample");
         }
+        foreach (bool x86 in new[] { true, false })
+        {
+            using var s = new Scenario(x86);
+            s.Platform.Process = s.Platform.Process with { Started = 124, VirtualBytes = 1977L * 1024 * 1024 };
+            await Reject(s, 0, 0, reason: GingerReadFailure.ProcessChanged);
+        }
+        using (var s = new Scenario(true))
+        {
+            s.Platform.Process = s.Platform.Process with { ImageName = "unknown", VirtualBytes = 0 };
+            await Reject(s, 0, 0);
+        }
         using (var s = new Scenario(false))
         {
-            s.Platform.Process = s.Platform.Process with { Started = 124 };
-            await Reject(s, 0, 0);
+            s.Platform.Process = s.Platform.Process with { VirtualBytes = 0 };
+            s.Decide = _ => throw new System.Runtime.InteropServices.COMException("private", unchecked((int)0x80010100));
+            await Reject(s, 1, 1); // Not an exception from the main reader.
         }
         foreach (var deny in new Func<GingerReadDecision, GingerReadDecision?>[] {
             _ => null, d => d with { CanRead = false }, d => d with { CanWrite = true },
@@ -167,9 +194,18 @@ internal static class BaselineOperationTests
                 if (s.Calls == 2) s.Platform.Process = s.Platform.Process with { Started = 124 };
                 return decision;
             };
-            await Reject(s, 2, 17);
+            await Reject(s, 2, 17, reason: GingerReadFailure.ProcessChanged);
             if (s.Platform.Processes != 18) throw new Exception("Replacement process reached a window");
         }
+        var outer = new GingerProbeBudget(Limit, default);
+        var inner = new GingerProbeBudget(Limit, default, outer);
+        inner.Report(GingerReadFailure.Unknown);
+        inner.Report((GingerReadFailure)999);
+        inner.Report(GingerReadFailure.MetricsUnavailable);
+        outer.Report(GingerReadFailure.ProcessChanged);
+        if (outer.Failure != GingerReadFailure.MetricsUnavailable || inner.Failure != outer.Failure)
+            throw new Exception("Confirmed cause was replaced");
+        Console.WriteLine("PASS: first confirmed failure, process identity before x86 capacity, missing metrics and unknown causes");
         Console.WriteLine("PASS: spent roots, lock contention, x86 1977 MiB before window access, process swap, " +
             "denied grants, shared deadline, cancellation and no replay");
     }

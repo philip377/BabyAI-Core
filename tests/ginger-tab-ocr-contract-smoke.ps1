@@ -300,12 +300,23 @@ foreach($required in 'New-GingerBaselineTabSession','Read-GingerBaselinePacket')
 }
 $methods=@($reader.FindAll({param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst]},$true))
 $allowedMethods=@('Read','StartNew','VerifyRequest','VerifyResponse','ReferenceEquals','Dispose','GetByteCount')
+$rpcThrows=0
 foreach($method in $methods){
+    if($method.Static -and
+       $method.Extent.Text -ceq "[Runtime.InteropServices.COMException]::new('Ginger baseline read failed',0x80010100)"){
+        $parent=$method.Parent
+        while($parent -is [Management.Automation.Language.CommandExpressionAst] -or
+              $parent -is [Management.Automation.Language.PipelineAst]){$parent=$parent.Parent}
+        if($parent -isnot [Management.Automation.Language.ThrowStatementAst]){throw 'Unexpected numeric refusal'}
+        $rpcThrows++
+        continue
+    }
     if($method.Member -isnot [Management.Automation.Language.StringConstantExpressionAst] -or
        $method.Member.Value -notin $allowedMethods){
         throw 'Unexpected method or dynamic invocation in baseline reader'
     }
 }
+if($rpcThrows -ne 1){throw 'Expected one fixed numeric refusal without an inner exception'}
 foreach($required in 'Read','VerifyRequest','VerifyResponse'){
     if(@($methods | Where-Object { $_.Member.Value -eq $required }).Count -ne 1){
         throw "Expected one baseline reader method call to $required"
@@ -440,7 +451,7 @@ foreach($contract in @(
         'varbudget=newGingerProbeBudget(timeout,stop.Token);',
         'TimeSpanRemaining()=>budget.Remaining();',
         'varstate=inspect(budget);',
-        'budget.Revoked.UnsafeRegister(staticsource=>((CancellationTokenSource)source!).Cancel(),stop)',
+        'budget.Revoked.UnsafeRegister(_=>{budget.Report(GingerReadFailure.PermissionRevoked);stop.Cancel();},null)',
         'newGingerBaselineRequest(session,root,expected,budget.DeadlineUtcTicks)',
         'GingerBaselineHost.RunAsync(request,use32Bit,Remaining(),stop.Token)',
         'store.CheckReadingAllowed();Remaining();returnresult;',
@@ -570,6 +581,20 @@ $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -i
 if(@($sources | Where-Object FullName -ceq $operationPath).Count -ne 1){throw 'Missing isolated read operation'}
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
+    if($file.FullName -ceq [IO.Path]::GetFullPath((Join-Path $desktop 'GingerDiagnostics.cs'))){
+        # A marker exception is not a request. Only the verified, silent
+        # primary reader can signal it, after checking the remaining budget.
+        $transport=($code -replace '(?m)^\s*//.*$','') -replace '\s+',''
+        foreach($part in @(
+            'verifiedMain:packageisnotnull&&requestisGingerBaselineRequest',
+            'if(verifiedMain&&process.ExitCode==GingerBaselineRequest.RpcExit&&(awaitstdout).Length==0&&(awaitstderr).Length==0){request!.Remaining();thrownewGingerBaselineRequest.RpcRefusal();}',
+            'newGingerBaselineRequest.RpcRefusal(')){
+            if([regex]::Matches($transport,[regex]::Escape($part)).Count -ne 1){
+                throw 'Unexpected reader refusal protocol'
+            }
+        }
+        $code=$code.Replace('throw new GingerBaselineRequest.RpcRefusal();','')
+    }
     if($file.FullName -ceq $operationPath){
         # Limit the coordinator to the verified composition. Count calls
         # independently of local variable names or the layout of its source.
@@ -584,6 +609,7 @@ foreach($file in $sources){
            $code -match 'GingerBaselineWindows|GingerReadDecision|\b(?:catch|extern|unsafe|dynamic|while|for|foreach|goto)\b|\[|#|\.ps1\b' -or
            $code -notmatch 'Interlocked\.Exchange\(ref attempted, 1\) != 0' -or
            $code -notmatch 'GingerBaselineLease\.Acquire\(lockDirectory, operation, target, bind, budget\)' -or
+           $code -notmatch 'observer!\.Inspect\(budget\.Remaining\(\), budget\.Token, budget\)' -or
            $code -notmatch 'result is not null && lease\.BindCapture\(budget\)' -or
            $code -notmatch '(?s)return await capture\.RunAsync\(timeout, token\)\.ConfigureAwait\(false\);\s*}\s*finally\s*{\s*lease\?\.Dispose\(\);'){
             throw 'Unexpected call, fallback or live dependency in isolated read operation'

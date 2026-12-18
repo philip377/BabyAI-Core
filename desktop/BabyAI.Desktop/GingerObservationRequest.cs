@@ -59,7 +59,7 @@ internal abstract class GingerObservationRequest<T> : GingerReadFrame where T : 
         budget.RequireLease(target);
         var process = platform.ProcessSample(target.ProcessId, budget);
         budget.Remaining();
-        if (process?.Matches(target) != true) throw new InvalidDataException();
+        if (process?.Matches(target, budget) != true) throw new InvalidDataException();
         var window = platform.WindowSample(process, target.Table, budget);
         budget.Remaining();
         if (window?.Matches(target) != true) throw new InvalidDataException();

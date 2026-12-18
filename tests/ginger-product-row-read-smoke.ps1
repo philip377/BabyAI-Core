@@ -602,7 +602,12 @@ public static class Fixture {
     }
     static void MustStop(Action read,string reason) {
         try {read();}
-        catch(GingerProductReadStoppedException ex){Check(ex.Message.Contains(reason),"Wrong capacity refusal");return;}
+        catch(GingerProductReadStoppedException ex){
+            Check(ex.Message.Contains(reason),"Wrong capacity refusal");
+            Check(ex.HResult==(reason=="0x80010100" ? unchecked((int)0x80010100) : new InvalidOperationException().HResult),
+                "Unexpected typed read failure");
+            return;
+        }
         throw new Exception("Missing read stop: "+reason);
     }
     static void CheckTableOwnership(){

@@ -14,6 +14,20 @@ internal sealed record GingerProcessSample(int ProcessId, long Started, string I
     internal bool Matches(GingerObservedTarget target) => HasReadCapacity && ProcessId == target.ProcessId &&
         Started == target.Started && Is32Bit == target.Is32Bit &&
         string.Equals(ImageName, "Ginger4.exe", StringComparison.OrdinalIgnoreCase);
+
+    // Attribute failures only to a fresh platform measurement. A malformed
+    // child packet, absent process or unknown image is not such evidence.
+    internal bool Matches(GingerObservedTarget target, GingerProbeBudget budget)
+    {
+        if (Matches(target)) return true;
+        if (!Running || ProcessId <= 0 || Started <= 0 ||
+            !string.Equals(ImageName, "Ginger4.exe", StringComparison.OrdinalIgnoreCase)) return false;
+        if (ProcessId != target.ProcessId || Started != target.Started)
+            budget.Report(GingerReadFailure.ProcessChanged);
+        else if (Is32Bit && target.Is32Bit)
+            budget.Report(VirtualBytes <= 0 ? GingerReadFailure.MetricsUnavailable : GingerReadFailure.AddressSpace);
+        return false;
+    }
 }
 internal sealed record GingerWindowSample(long Main, long Table, int MainPid, int TablePid, long Foreground,
     long Popup, bool MainVisible, bool MainEnabled, bool Minimized, bool Child, bool TableVisible,
@@ -52,6 +66,10 @@ internal sealed class GingerReadLifetime(CancellationToken revoked, DateTimeOffs
 
 internal sealed class GingerProbeBudget
 {
+    // Only the first confirmed failure crosses observation boundaries.
+    // Every observation retains its own claims, thread ownership and timer.
+    private sealed class FailureSlot { internal int Code; }
+    private readonly FailureSlot failure;
     private readonly long start = Stopwatch.GetTimestamp(), deadline;
     private readonly TimeSpan limit;
     private GingerReadLifetime? lifetime;
@@ -61,6 +79,13 @@ internal sealed class GingerProbeBudget
     internal CancellationToken Revoked => Volatile.Read(ref lifetime)?.Revoked ?? default;
     internal long DeadlineUtcTicks => Math.Min(deadline,
         Volatile.Read(ref lifetime)?.Expires.UtcTicks ?? long.MaxValue);
+    internal GingerReadFailure Failure => (GingerReadFailure)Volatile.Read(ref failure.Code);
+
+    internal void Report(GingerReadFailure reason)
+    {
+        if (reason != GingerReadFailure.Unknown && Enum.IsDefined(reason))
+            Interlocked.CompareExchange(ref failure.Code, (int)reason, (int)GingerReadFailure.Unknown);
+    }
 
     internal bool Bind(GingerReadLifetime owner)
     {
@@ -68,7 +93,7 @@ internal sealed class GingerProbeBudget
         return (existing is null || existing == owner) && owner.Active;
     }
 
-    internal GingerProbeBudget(TimeSpan remaining, CancellationToken token)
+    internal GingerProbeBudget(TimeSpan remaining, CancellationToken token, GingerProbeBudget? operation = null)
     {
         token.ThrowIfCancellationRequested();
         if (remaining <= TimeSpan.Zero || remaining.TotalMilliseconds > uint.MaxValue - 1)
@@ -76,15 +101,21 @@ internal sealed class GingerProbeBudget
         limit = remaining;
         deadline = DateTime.UtcNow.Ticks + remaining.Ticks;
         Token = token;
+        failure = operation?.failure ?? new FailureSlot();
     }
 
     internal TimeSpan Remaining()
     {
-        Token.ThrowIfCancellationRequested();
-        if (Volatile.Read(ref tableClass) == string.Empty) throw new InvalidDataException();
         var owner = Volatile.Read(ref lifetime);
         if (owner is { Active: false })
+        {
+            // Retirement, expiry and cancellation by the caller are not revocation.
+            if (owner.Revoked.IsCancellationRequested) Report(GingerReadFailure.PermissionRevoked);
+            Token.ThrowIfCancellationRequested();
             throw new InvalidDataException("Сеанс чтения Ginger завершён.");
+        }
+        Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref tableClass) == string.Empty) throw new InvalidDataException();
         var left = Math.Min(deadline - DateTime.UtcNow.Ticks,
             limit.Ticks - Stopwatch.GetElapsedTime(start).Ticks);
         if (owner is not null) left = Math.Min(left, owner.RemainingTicks);
@@ -196,7 +227,7 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         CheckActive(budget);
         var process = platform.ProcessSample(target.ProcessId, budget);
         CheckActive(budget);
-        if (process is null || !process.Matches(target)) return null;
+        if (process is null || !process.Matches(target, budget)) return null;
 
         var window = platform.WindowSample(process, target.Table, budget);
         CheckActive(budget);
@@ -245,7 +276,8 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
             access.CanMatch!.Value, access.CanWrite!.Value);
     }
 
-    internal GingerBaselineObservation? Inspect(TimeSpan remaining, CancellationToken token)
+    internal GingerBaselineObservation? Inspect(TimeSpan remaining, CancellationToken token,
+        GingerProbeBudget? operation = null)
     {
         if (Interlocked.CompareExchange(ref state, Inspecting, Available) != Available)
         {
@@ -255,7 +287,7 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         bool success = false;
         try
         {
-            var budget = new GingerProbeBudget(remaining, token);
+            var budget = new GingerProbeBudget(remaining, token, operation);
             var result = Check(budget);
             budget.Remaining();
             success = result is not null && Interlocked.CompareExchange(ref state, Available, Inspecting) == Inspecting;

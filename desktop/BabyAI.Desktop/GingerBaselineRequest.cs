@@ -9,6 +9,11 @@ namespace BabyAI.Desktop;
 // authority: the child still needs the controller's exclusive reservation.
 internal sealed class GingerBaselineRequest : GingerReadFrame
 {
+    // The pinned PowerShell host reserves this exit for a numeric HRESULT.
+    // It must finish the exchange with *both* response streams empty.
+    internal const int RpcExit = 42;
+    internal sealed class RpcRefusal() : InvalidOperationException("Считыватель Ginger отклонил запрос.");
+
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private const int MaxFrame = 64 + 6 + 4096 + 2048 + 2048 + 32;
     internal GingerBaselineRequest(Guid session, string root, GingerBaselineOwner owner, long deadlineUtcTicks)

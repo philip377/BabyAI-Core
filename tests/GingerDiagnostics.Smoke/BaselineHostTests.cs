@@ -26,6 +26,8 @@ internal static class BaselineHostTests
         try { await GingerBaselineHost.RunAsync(request, x86, timeout ?? Limit, token); }
         catch (T ex) when (!ex.ToString().Contains(Label) && !ex.ToString().Contains("synthetic-secret"))
         {
+            if ((ex is GingerBaselineRequest.RpcRefusal) != (typeof(T) == typeof(GingerBaselineRequest.RpcRefusal)))
+                throw new Exception("Unconfirmed numeric rejection");
             Spent(request);
             return;
         }
@@ -61,9 +63,10 @@ internal static class BaselineHostTests
             }
             await Task.WhenAll(output, errors, child.WaitForExitAsync(stop.Token)).WaitAsync(stop.Token);
             bool success = mode == "ok";
-            if (child.ExitCode != (success ? 0 : 1) ||
+            bool rpc = mode is "rpc" or "rpc-status";
+            if (child.ExitCode != (success ? 0 : rpc ? GingerBaselineRequest.RpcExit : 1) ||
                 !stdout.ToArray().SequenceEqual(success ? Expected : Array.Empty<byte>()) ||
-                !stderr.ToArray().SequenceEqual(success ? Array.Empty<byte>() : Failure))
+                !stderr.ToArray().SequenceEqual(success || rpc ? Array.Empty<byte>() : Failure))
                 throw new Exception($"Host framing failed for {mode}, x86={x86}, exit={child.ExitCode}, " +
                     $"stdout={stdout.Length}, stderr={stderr.Length}");
         }
@@ -149,7 +152,8 @@ internal static class BaselineHostTests
         catch (TimeoutException) { Spent(shortBudget); }
         foreach (bool x86 in new[] { false, true })
         {
-            foreach (var mode in new[] { "ok", "args", "empty", "noise", "warning", "failed", "dispose", "unicode" })
+            foreach (var mode in new[] { "ok", "args", "empty", "noise", "warning", "failed", "dispose", "unicode",
+                "rpc", "rpc-status", "rpc-text" })
                 await ReadPipes(x86, mode);
             var request = New("ok");
             var result = await GingerBaselineHost.RunAsync(request, x86, Limit, default);
@@ -157,6 +161,10 @@ internal static class BaselineHostTests
             await Reject<InvalidDataException>(request, x86);
             await Reject<OperationCanceledException>(New("ok"), x86, token: new(true));
             await Reject<InvalidOperationException>(New("failed"), x86);
+            await Reject<GingerBaselineRequest.RpcRefusal>(New("rpc-status"), x86);
+            await Reject<InvalidOperationException>(New("rpc-stdout"), x86);
+            await Reject<InvalidOperationException>(New("rpc-stderr"), x86);
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit numeric HRESULT and native status, text and contaminated pipes rejected");
             await Reject<TimeoutException>(New("stall"), x86, TimeSpan.FromSeconds(3));
             Console.WriteLine($"PASS: isolated {(x86 ? 32 : 64)}-bit host, verified scripts, synthetic declarations, exact pipes, disposal, cancellation and timeout");
         }

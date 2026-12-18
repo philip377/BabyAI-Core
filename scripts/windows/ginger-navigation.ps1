@@ -27,6 +27,11 @@ public sealed class GingerUiBusyException : InvalidOperationException {
 }
 public sealed class GingerProductReadStoppedException : InvalidOperationException {
     public GingerProductReadStoppedException(string message) : base(message) { }
+    internal static GingerProductReadStoppedException AccessibilityFailure() {
+        return new GingerProductReadStoppedException("Ginger accessibility call failed (0x80010100)") {
+            HResult=unchecked((int)0x80010100)
+        };
+    }
     public static bool IsTerminal(Exception cause) {
         return cause is GingerProductReadStoppedException || cause.HResult==unchecked((int)0x80010100);
     }
@@ -227,7 +232,7 @@ public static class GingerMenuAccess {
     // COMException. Never turn this failure into a missing window or empty list.
     private static int CheckAccessibilityResult(int hr) {
         if(hr==unchecked((int)0x80010100))
-            throw new GingerProductReadStoppedException("Ginger accessibility call failed (0x80010100)");
+            throw GingerProductReadStoppedException.AccessibilityFailure();
         return hr;
     }
     // MSAA exposes state as a bit mask. Convert.ToInt32(null) would mean a

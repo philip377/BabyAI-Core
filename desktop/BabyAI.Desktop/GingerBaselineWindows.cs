@@ -35,10 +35,19 @@ internal sealed class GingerBaselineWindows : IGingerBaselinePlatform
         {
             // Process caches counters. Never reuse an earlier sample for the x86 limit.
             budget.Remaining();
-            using var target = Process.GetProcessById(pid);
-            budget.Remaining();
-            virtualBytes = target.VirtualMemorySize64;
-            if (virtualBytes <= 0) return null;
+            try
+            {
+                using var target = Process.GetProcessById(pid);
+                budget.Remaining();
+                virtualBytes = target.VirtualMemorySize64;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or
+                System.ComponentModel.Win32Exception)
+            {
+                // Zero rejects x86 reads. Attribute it to unavailable metrics
+                // only if the original process is still confirmed below.
+                virtualBytes = 0;
+            }
         }
 
         // Bracket the PID-based counter query with checks on the original handle.
@@ -60,10 +69,14 @@ internal sealed class GingerBaselineWindows : IGingerBaselinePlatform
     {
         budget.Remaining();
         int pid = process.ProcessId;
-        if (pid <= 0 || table <= 0 || (IntPtr.Size == 4 && table > int.MaxValue)) return null;
+        if (!process.HasReadCapacity || pid <= 0 || table <= 0 || (IntPtr.Size == 4 && table > int.MaxValue)) return null;
         using var handle = OpenProcess(QueryLimitedInformation, false, (uint)pid);
-        if (handle.IsInvalid || !LiveProcess(handle, pid, out long creation) ||
-            DateTime.FromFileTimeUtc(creation).Ticks != process.Started) return null;
+        if (handle.IsInvalid || !LiveProcess(handle, pid, out long creation)) return null;
+        if (DateTime.FromFileTimeUtc(creation).Ticks != process.Started)
+        {
+            budget.Report(GingerReadFailure.ProcessChanged);
+            return null;
+        }
         budget.Remaining();
         using var target = Process.GetProcessById(pid);
         budget.Remaining();

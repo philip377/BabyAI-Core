@@ -12,6 +12,7 @@ try {
     }
     $utf8=[Text.UTF8Encoding]::new($false,$true)
     $response=$null
+    $status=@{RpcFailure=$false}
     & {
         # Never dot-source the navigation command or run a prefix of that file.
         # Extract one literal C# declaration and one top-level function by name.
@@ -53,10 +54,19 @@ try {
         . (Join-Path $PSScriptRoot 'ginger-baseline-window.ps1')
         . (Join-Path $PSScriptRoot 'ginger-baseline-reader.ps1')
         $stream=[Console]::OpenStandardInput()
-        try {Invoke-GingerBaselineRead -Source $stream} finally {$stream.Dispose()}
+        try {Invoke-GingerBaselineRead -Source $stream}
+        catch {
+            if($_.Exception -isnot [Runtime.InteropServices.COMException] -or
+               $_.Exception.HResult -ne 0x80010100 -or $null -ne $_.Exception.InnerException){throw}
+            $status.RpcFailure=$true
+        } finally {$stream.Dispose()}
     } *>&1 | ForEach-Object {
         if($null -ne $response -or $_ -isnot [string]){throw 'Extra output'}
         $response=$_
+    }
+    if($status.RpcFailure){
+        if($null -ne $response){throw 'Unexpected packet'}
+        exit 42
     }
     if([string]::IsNullOrEmpty($response)){throw 'Missing packet'}
     # Validate the entire string before writing any bytes. Avoid the shell's

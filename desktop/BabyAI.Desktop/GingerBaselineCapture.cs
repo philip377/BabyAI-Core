@@ -37,17 +37,29 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
             // The one immutable grant also cancels a blocked main process
             // between observations, independently of the caller and STOP.
             if (state is not null && !revocation.Token.CanBeCanceled && budget.Revoked.CanBeCanceled)
-                revocation = budget.Revoked.UnsafeRegister(static source => ((CancellationTokenSource)source!).Cancel(), stop);
+                revocation = budget.Revoked.UnsafeRegister(_ =>
+                {
+                    budget.Report(GingerReadFailure.PermissionRevoked);
+                    stop.Cancel();
+                }, null);
             Remaining();
             return state is { Foreground: true, NewMatchingTabSelected: true, SessionLockHeld: true,
                 HasReadCapacity: true, CanMatch: false, CanWrite: false } ? state.Owner : null;
         }
 
-        Task<byte[]> ReadAsync(Guid session)
+        async Task<byte[]> ReadAsync(Guid session)
         {
             Remaining();
             var request = new GingerBaselineRequest(session, root, expected, budget.DeadlineUtcTicks);
-            return GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token);
+            try
+            {
+                return await GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token).ConfigureAwait(false);
+            }
+            catch (GingerBaselineRequest.RpcRefusal)
+            {
+                budget.Report(GingerReadFailure.AccessibilityRpc);
+                throw;
+            }
         }
 
         // Watch only local state. The first independent probe precedes the
@@ -104,6 +116,10 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
         {
             throw new OperationCanceledException(token);
         }
+        catch (Exception) when (budget.Failure != GingerReadFailure.Unknown)
+        {
+            throw GingerReadFailures.Rejected(budget.Failure);
+        }
         catch (TimeoutException)
         {
             throw new TimeoutException("Время чтения Ginger истекло.");
@@ -114,7 +130,7 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
         }
         catch (Exception)
         {
-            throw new InvalidDataException("Проверка начального снимка Ginger прервана.");
+            throw GingerReadFailures.Rejected(GingerReadFailure.Unknown);
         }
         finally { revocation.Dispose(); }
     }

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO.MemoryMappedFiles;
 using System.Runtime.Versioning;
+using BabyAI.Desktop;
 
 [SupportedOSPlatform("windows")]
 internal static class BaselineOperationFaultTests
@@ -41,6 +42,8 @@ internal static class BaselineOperationFaultTests
             }
             catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
             {
+                BaselineOperationTests.VerifyReason(ex, revoke
+                    ? GingerReadFailure.PermissionRevoked : GingerReadFailure.AccessibilityRpc);
                 if (ex.InnerException != null || ex.ToString().Contains("synthetic-secret") ||
                     ex.ToString().Contains(scenario.Root.FullName))
                     throw new Exception("Main worker failure exposed private data");
@@ -72,6 +75,7 @@ internal static class BaselineOperationFaultTests
         {
             await Interrupt(x86, revoke: true);
             await Interrupt(x86, revoke: false);
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit distinct revocation and numeric RPC causes in the complete operation");
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit main reader at synthetic row 325, grant revoked while blocked and 0x80010100, no retry or publication");
         }
     }

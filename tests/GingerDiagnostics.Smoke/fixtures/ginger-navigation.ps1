@@ -4,6 +4,13 @@ throw 'fixture trap'
 Add-Type -TypeDefinition @'
 using System;
 
+// Mirrors only the typed HRESULT produced by the native return-code guard.
+public sealed class GingerProductReadStoppedException : InvalidOperationException {
+    public GingerProductReadStoppedException() : base("synthetic-secret") {
+        HResult=unchecked((int)0x80010100);
+    }
+}
+
 public static class GingerMenuAccess {
     public static bool IsFixture { get { return true; } }
     public sealed class BaselineTabSession : IDisposable {
@@ -25,6 +32,7 @@ public static class GingerMenuAccess {
             switch (documentNumber) {
                 case "ok": case "noise": case "warning": case "failed":
                 case "dispose": case "unicode": case "stall": break;
+                case "rpc": case "rpc-status": case "rpc-text": case "rpc-stdout": case "rpc-stderr": break;
                 case "500": case "changed": case "switched": tableMode = true; break;
                 default: throw new InvalidOperationException();
             }
@@ -103,6 +111,12 @@ public static class GingerMenuAccess {
         public string Read(Func<object,string> encode) {
             if (!verified || issued || disposed) throw new InvalidOperationException();
             issued = true;
+            if (DocumentNumber == "rpc-status") throw new GingerProductReadStoppedException();
+            if (DocumentNumber == "rpc-text") throw new InvalidOperationException("0x80010100 synthetic-secret");
+            if (DocumentNumber == "rpc-stdout") Console.OpenStandardOutput().WriteByte(32);
+            if (DocumentNumber == "rpc-stderr") Console.OpenStandardError().WriteByte(32);
+            if (DocumentNumber.StartsWith("rpc", StringComparison.Ordinal))
+                throw new System.Runtime.InteropServices.COMException("synthetic-secret", unchecked((int)0x80010100));
             if (DocumentNumber == "stall") System.Threading.Thread.Sleep(60000);
             if (!tableMode)
                 return packet = "{\"ok\":\"" + (DocumentNumber == "unicode" ? "\uD800" : Label) + "\"}";
