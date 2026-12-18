@@ -128,6 +128,7 @@ if (args.Length == 1 && args[0] == "--live-candidates")
 }
 
 CandidateReaderTests.Run();
+BaselineObserverTests.Run();
 if (OperatingSystem.IsWindows())
 {
     await BaselineHostTests.Run();

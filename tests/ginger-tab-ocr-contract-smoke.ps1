@@ -10,6 +10,8 @@ $readerLibrary='ginger-baseline-reader.ps1'
 $hostScript='ginger-baseline-host.ps1'
 $launcher='GingerBaselineHost.cs'
 $capture='GingerBaselineCapture.cs'
+$observer='GingerBaselineObserver.cs'
+$platform='GingerBaselineWindows.cs'
 $bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
 $path=Join-Path $scripts $name
 $tokens=$null
@@ -241,11 +243,30 @@ foreach($required in @('GingerBaselineHost\.RunAsync\(', 'new\s+GingerBaselineRe
 if($captureSource -match '\.GetAwaiter\(|\.Result\b|\.Wait\(|\.ps1\b|ProcessStartInfo|DllImport|GingerDiagnostics\.|GingerBaselineHost\.(?!RunAsync\()'){
     throw 'The async capture must use only the fixed host without synchronous waits or native calls'
 }
+$observerSource=[IO.File]::ReadAllText((Join-Path $desktop $observer))
+$platformSource=[IO.File]::ReadAllText((Join-Path $desktop $platform))
+if($observerSource -match 'DllImport|LibraryImport|GingerBaselineWindows|GingerBaselineRequest|GingerBaselineStore' -or
+   ($observerSource+$platformSource) -match 'SendMessage|PostMessage|SendInput|SetForeground|ReadProcessMemory|GetDC\(|GingerDesktopSession|ProcessStartInfo|\.ps1\b|GingerDiagnostics\.'){
+    throw 'The observer may use only independent metadata and evidence'
+}
+$approved=@('OpenProcess','GetProcessId','GetProcessTimes','GetExitCodeProcess','IsWow64Process',
+    'QueryFullProcessImageNameW','GetWindowThreadProcessId','GetAncestor','GetClassNameW','GetLastActivePopup',
+    'GetForegroundWindow','IsWindowVisible','IsWindowEnabled','IsIconic','IsChild')
+$imports=@([regex]::Matches($platformSource,'\bextern\s+\w+\s+(\w+)\(') | ForEach-Object {$_.Groups[1].Value})
+if((Compare-Object $approved $imports) -or $platformSource -match 'EntryPoint|LibraryImport|NativeLibrary' -or
+   [regex]::Matches($platformSource,'DllImport\(').Count -ne $approved.Count -or
+   $platformSource -notmatch 'QueryLimitedInformation = 0x1000;' -or
+   [regex]::Matches($platformSource,'OpenProcess\(QueryLimitedInformation, false,').Count -ne 2){
+    throw 'Unexpected process rights or native functions in read-only observation'
+}
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
-    if($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b|\bGingerBaselineObservation\b'){
+    if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
+       ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
+       ($file.Name -notin @($observer,$platform) -and
+        $code -match '\b(?:GingerBaselineObserver|GingerBaselineWindows|IGingerBaselineProofs|IGingerBaselinePlatform)\b')){
         throw "Unexpected live capture in $($file.Name)"
     }
     if($file.Name -eq $capture){

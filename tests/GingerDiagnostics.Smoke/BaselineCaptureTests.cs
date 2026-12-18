@@ -18,7 +18,7 @@ internal static class BaselineCaptureTests
         internal string Pending => Path.Combine(root.FullName, "bounds.pending");
         internal string Stop => Path.Combine(root.FullName, "STOP");
 
-        internal Attempt(bool x86 = false, string mode = "500")
+        internal Attempt(bool x86 = false, string mode = "500", GingerBaselineObserver? observer = null)
         {
             var expected = Owner with { Document = mode, Total = mode == "stall" ? 1 : 500 };
             Inspect = _ => Ready with { Owner = expected };
@@ -26,7 +26,8 @@ internal static class BaselineCaptureTests
             {
                 if (remaining <= TimeSpan.Zero || remaining > Limit || token.IsCancellationRequested)
                     throw new Exception("Invalid inspection budget");
-                return Inspect(Interlocked.Increment(ref Calls));
+                int call = Interlocked.Increment(ref Calls);
+                return observer is null ? Inspect(call) : observer.Inspect(remaining, token);
             });
         }
 
@@ -55,6 +56,19 @@ internal static class BaselineCaptureTests
 
     private static async Task InitialChecks()
     {
+        // All observed fields are individually valid. A different document,
+        // supplier or count must still disagree with the controller's request.
+        foreach (var change in new Func<GingerViewSample, GingerViewSample>[] {
+            v => v with { Document = "Other" }, v => v with { Supplier = "Other" }, v => v with { Total = 499 }
+        })
+        {
+            var source = new BaselineObserverTests.Source(false) { View = change };
+            using var mismatch = new Attempt(observer: source.Create());
+            await Reject<InvalidDataException>(() => mismatch.Capture.RunAsync(Limit, default));
+            if (source.Steps != "PWAVPWA") throw new Exception("Missed the independent view");
+            mismatch.Unreserved();
+            await mismatch.Spent();
+        }
         foreach (var observation in new GingerBaselineObservation?[]
         {
             null, Ready with { Foreground = false }, Ready with { NewMatchingTabSelected = false },
@@ -201,7 +215,8 @@ internal static class BaselineCaptureTests
 
     private static async Task HostRoundTrip(bool x86)
     {
-        using (var a = new Attempt(x86))
+        var source = new BaselineObserverTests.Source(x86);
+        using (var a = new Attempt(x86, observer: source.Create()))
         {
             var (before, baseline) = await a.Capture.RunAsync(Limit, default);
             var actual = before.GetProperty("rows");
@@ -211,7 +226,8 @@ internal static class BaselineCaptureTests
                     row.GetProperty("Observation").GetProperty("Title").GetString() != $"Тест 🌸-{i + 1}" ||
                     row.GetProperty("Selected").GetBoolean() != (i == 250)).Any())
                 throw new Exception("Async host changed the snapshot or selection");
-            if (a.Calls != 7) throw new Exception("Missed an inspection or readback");
+            if (a.Calls != 7 || source.Steps != string.Concat(Enumerable.Repeat("PWAVPWA", 7)))
+                throw new Exception("Missed an independent inspection or readback");
             await a.Spent();
         }
         foreach (var mode in new[] { "changed", "switched", "stall" })
