@@ -69,6 +69,41 @@ internal static class BaselineOperationFaultTests
         }
     }
 
+    private static async Task RejectSecondRead(bool x86, int mode)
+    {
+        using var s = new BaselineOperationTests.Scenario(x86, "unix-op-packet-" + Guid.NewGuid().ToString("N") + "-");
+        using var map = s.CreatePacketTrace();
+        using var trace = map.CreateViewAccessor(0, 40);
+        trace.Write(0, mode);
+        try
+        {
+            await s.Operation.RunAsync(TimeSpan.FromMinutes(3), default);
+            throw new Exception($"Accepted second snapshot after packet fault {mode}");
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+        {
+            if (mode == 1) BaselineOperationTests.VerifyReason(ex, GingerReadFailure.AccessibilityRpc);
+            else if (ex is not InvalidOperationException || ex.Data.Count != 0 ||
+                ex.Message != "Считыватель Ginger не подтвердил снимок.")
+                throw new Exception("Incorrect refusal for spare slot or changed selection");
+            string error = ex.ToString();
+            if (ex.InnerException != null || error.Contains("synthetic-secret") ||
+                error.Contains(s.Root.FullName) || error.Contains("Тест 🌸"))
+                throw new Exception("Packet failure disclosed private details");
+        }
+        await s.RefuseReplay();
+        s.VerifyPacketTrace(trace, x86, mode);
+        string pending = Path.Combine(s.Root.FullName, "bounds.pending");
+        if (s.Bindings != 1 || s.Calls != 4 || s.Revocation.IsCancellationRequested ||
+            s.Platform.Processes != 34 || s.Platform.Windows != 34 ||
+            s.Root.EnumerateFiles().Single().FullName != pending ||
+            s.Root.EnumerateDirectories().Single().EnumerateFileSystemInfos().Any())
+            throw new Exception("Rejected second read advanced or published data");
+        s.Unlocked();
+        using var reservation = File.Open(pending, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        if (reservation.Length != 0) throw new Exception("Rejected second read filled its reservation");
+    }
+
     internal static async Task Run()
     {
         foreach (bool x86 in new[] { false, true })
@@ -77,6 +112,10 @@ internal static class BaselineOperationFaultTests
             await Interrupt(x86, revoke: false);
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit distinct revocation and numeric RPC causes in the complete operation");
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit main reader at synthetic row 325, grant revoked while blocked and 0x80010100, no retry or publication");
+            await RejectSecondRead(x86, 1); // Numeric RPC failure at row 325.
+            await RejectSecondRead(x86, 2); // Occupied spare slot despite the reported count.
+            await RejectSecondRead(x86, 3); // Complete second read with a different selection.
+            Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit production packet algorithm");
         }
     }
 }

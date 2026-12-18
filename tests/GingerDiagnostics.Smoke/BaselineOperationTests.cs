@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO.MemoryMappedFiles;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using BabyAI.Desktop;
@@ -73,6 +75,29 @@ internal static class BaselineOperationTests
         internal void Unlocked()
         {
             using var next = File.Open(LockPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+
+        internal MemoryMappedFile CreatePacketTrace() =>
+            MemoryMappedFile.CreateNew(@"Local\" + Root.Name + "-trace", 40);
+
+        internal void VerifyPacketTrace(MemoryMappedViewAccessor trace, bool x86, int mode)
+        {
+            // Mode, opens, child PID, bitness, passes, last row, value reads,
+            // encode, disposal and release. A failed second pass issues nothing.
+            int pid = trace.ReadInt32(8);
+            bool interrupted = mode is 1 or 2;
+            int issued = mode == 0 ? 1 : 0;
+            if (trace.ReadInt32(0) != mode || trace.ReadInt32(4) != 1 || pid <= 0 || pid == Environment.ProcessId ||
+                trace.ReadInt32(12) != (x86 ? 32 : 64) || trace.ReadInt32(16) != 2 ||
+                trace.ReadInt32(20) != (interrupted ? 325 : 500) ||
+                trace.ReadInt32(24) != (interrupted ? (500 + 324) * 3 : 500 * 6) ||
+                trace.ReadInt32(28) != issued || trace.ReadInt32(32) != 1 || trace.ReadInt32(36) != issued)
+                throw new Exception($"Unexpected packet reader trace for mode {mode}");
+            Process child;
+            try { child = Process.GetProcessById(pid); }
+            catch (ArgumentException) { return; } // Already removed from the process list.
+            using (child)
+                if (!child.HasExited) throw new Exception("Packet reader still running after operation");
         }
 
         public void Dispose()
@@ -215,7 +240,10 @@ internal static class BaselineOperationTests
         await Guards();
         foreach (bool x86 in new[] { false, true })
         {
-            using var s = new Scenario(x86);
+            using var s = new Scenario(x86, "unix-op-packet-" + Guid.NewGuid().ToString("N") + "-");
+            using var map = s.CreatePacketTrace();
+            using var trace = map.CreateViewAccessor(0, 40);
+            trace.Write(0, 0);
             var pending = s.Operation.RunAsync(Limit, default);
             // The first task can advance while this concurrent call is rejected.
             try { await s.Operation.RunAsync(Limit, default); throw new Exception("Concurrent read"); }
@@ -224,12 +252,14 @@ internal static class BaselineOperationTests
             var rows = table.GetProperty("rows");
             if (s.Calls != 14 || s.Bindings != 1 || rows.GetArrayLength() != 500 ||
                 baseline.GetProperty("row_count").GetInt32() != 500 ||
+                !rows[250].GetProperty("Selected").GetBoolean() ||
                 !JsonElement.DeepEquals(rows[250].GetProperty("Observation"), baseline.GetProperty("source")) ||
                 !File.Exists(Path.Combine(s.Root.FullName, "bounds.local.json")) ||
                 File.Exists(Path.Combine(s.Root.FullName, "bounds.pending")))
                 throw new Exception("Incomplete operation");
-            s.Unlocked();
             await s.RefuseReplay();
+            s.VerifyPacketTrace(trace, x86, 0);
+            s.Unlocked();
             Console.WriteLine($"PASS: {(x86 ? 32 : 64)}-bit read operation, one binding, 7 observations, " +
                 "35 workers, 14 fresh checks, 500 verified rows and exclusive lifetime");
         }

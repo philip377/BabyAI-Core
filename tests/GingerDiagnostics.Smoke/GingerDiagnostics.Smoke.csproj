@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <_SyntheticNavigation>$(BaseIntermediateOutputPath)$(Configuration)/$(TargetFramework)/fixture/ginger-navigation.ps1</_SyntheticNavigation>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineCapture.cs" Link="GingerBaselineCapture.cs" />
@@ -34,7 +35,7 @@
   </ItemGroup>
   <!-- The child can only see the inert fixture in this assembly and directory. -->
   <ItemGroup>
-    <_BaselinePackage Include="fixtures/ginger-navigation.ps1" />
+    <_BaselinePackage Include="$(_SyntheticNavigation)" />
     <Compile Remove="fixtures/ginger-document-source.cs" />
     <_BaselinePackage Include="fixtures/ginger-document-source.cs" />
     <Compile Remove="fixtures/ginger-tabs-source.cs" />
@@ -42,6 +43,7 @@
     <Compile Remove="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
     <_BaselinePackage Include="fixtures/ginger-grid-source.cs;fixtures/ginger-evidence-windows.cs" />
   </ItemGroup>
+  <Import Project="SyntheticNavigation.targets" />
   <Import Project="../../desktop/BabyAI.Desktop/GingerBaselineHost.props" />
   <ItemGroup>
     <Content Include="@(_BaselinePackage)" Link="Ginger/%(Filename)%(Extension)" CopyToOutputDirectory="Always" />
