@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text.Json;
 
 namespace BabyAI.Desktop;
@@ -12,33 +11,33 @@ internal sealed record GingerBaselineObservation(GingerBaselineOwner Owner, bool
 // A single read-only operation. No recovery, navigation, input or write path.
 // The observer must be bounded and safe to call from a worker thread.
 internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner expected, bool use32Bit,
-    Func<TimeSpan, CancellationToken, GingerBaselineObservation?> inspect)
+    Func<GingerProbeBudget, GingerBaselineObservation?> inspect)
 {
     private int attempted;
+
+    internal GingerBaselineCapture(string root, GingerBaselineOwner expected, bool use32Bit,
+        Func<TimeSpan, CancellationToken, GingerBaselineObservation?> inspect)
+        : this(root, expected, use32Bit, budget => inspect(budget.Remaining(), budget.Token)) { }
 
     internal async Task<(JsonElement Before, JsonElement Baseline)> RunAsync(TimeSpan timeout, CancellationToken token)
     {
         if (Interlocked.Exchange(ref attempted, 1) != 0)
             throw new InvalidDataException("Повторное чтение в этой попытке запрещено.");
         token.ThrowIfCancellationRequested();
-        long started = Stopwatch.GetTimestamp();
-        if (timeout <= TimeSpan.Zero || timeout.TotalMilliseconds > uint.MaxValue - 1)
-            throw new TimeoutException("Недопустимый срок чтения Ginger.");
-        long deadline = DateTime.UtcNow.Ticks + timeout.Ticks;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var budget = new GingerProbeBudget(timeout, stop.Token);
+        CancellationTokenRegistration revocation = default;
 
-        TimeSpan Remaining()
-        {
-            stop.Token.ThrowIfCancellationRequested();
-            long ticks = Math.Min(deadline - DateTime.UtcNow.Ticks,
-                timeout.Ticks - Stopwatch.GetElapsedTime(started).Ticks);
-            if (ticks <= 0) throw new TimeoutException("Время чтения Ginger истекло.");
-            return TimeSpan.FromTicks(ticks);
-        }
+        TimeSpan Remaining() => budget.Remaining();
 
         GingerBaselineOwner? Observe()
         {
-            var state = inspect(Remaining(), stop.Token);
+            Remaining();
+            var state = inspect(budget);
+            // The one immutable grant also cancels a blocked main process
+            // between observations, independently of the caller and STOP.
+            if (state is not null && !revocation.Token.CanBeCanceled && budget.Revoked.CanBeCanceled)
+                revocation = budget.Revoked.UnsafeRegister(static source => ((CancellationTokenSource)source!).Cancel(), stop);
             Remaining();
             return state is { Foreground: true, NewMatchingTabSelected: true, SessionLockHeld: true,
                 HasReadCapacity: true, CanMatch: false, CanWrite: false } ? state.Owner : null;
@@ -47,7 +46,7 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
         Task<byte[]> ReadAsync(Guid session)
         {
             Remaining();
-            var request = new GingerBaselineRequest(session, root, expected, deadline);
+            var request = new GingerBaselineRequest(session, root, expected, budget.DeadlineUtcTicks);
             return GingerBaselineHost.RunAsync(request, use32Bit, Remaining(), stop.Token);
         }
 
@@ -117,5 +116,6 @@ internal sealed class GingerBaselineCapture(string root, GingerBaselineOwner exp
         {
             throw new InvalidDataException("Проверка начального снимка Ginger прервана.");
         }
+        finally { revocation.Dispose(); }
     }
 }

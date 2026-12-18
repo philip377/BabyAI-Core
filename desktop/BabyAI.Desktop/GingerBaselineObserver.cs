@@ -58,6 +58,9 @@ internal sealed class GingerProbeBudget
     private string? tableClass;
     private int viewThread, documents, grids, tabReads;
     internal CancellationToken Token { get; }
+    internal CancellationToken Revoked => Volatile.Read(ref lifetime)?.Revoked ?? default;
+    internal long DeadlineUtcTicks => Math.Min(deadline,
+        Volatile.Read(ref lifetime)?.Expires.UtcTicks ?? long.MaxValue);
 
     internal bool Bind(GingerReadLifetime owner)
     {

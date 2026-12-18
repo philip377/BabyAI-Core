@@ -380,6 +380,8 @@ internal static class BaselineIsolatedGridTests
                 source.Contains("CopyFromScreen") || source.Contains("BitBlt"))
                 throw new Exception("Only synthetic view dependencies are allowed");
         }
+        await BaselineOperationTests.Run();
+        await BaselineOperationFaultTests.Run();
         await BaselineStopWorkerTests.Run();
         foreach (bool x86 in new[] { false, true })
         {

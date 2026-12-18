@@ -127,6 +127,10 @@ internal sealed class GingerBaselineStore
     private async Task<Receipt> PublishOnceAsync(Func<Guid, Task<byte[]>> readSnapshot, Action checkBudget)
     {
         checkBudget();
+        // Never start even the first independent probe for a spent directory.
+        // Repeat the emptiness check after probing to catch a concurrent owner.
+        CheckReadingAllowed();
+        if (Directory.EnumerateFileSystemEntries(root).Any()) throw Invalid();
         CheckSession();
         if (Directory.EnumerateFileSystemEntries(root).Any()) throw Invalid();
         var pending = Path.Combine(root, "bounds.pending");

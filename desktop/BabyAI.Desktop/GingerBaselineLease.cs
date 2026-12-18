@@ -36,19 +36,21 @@ internal sealed class GingerBaselineLease : IDisposable
     internal Guid Id { get; } = Guid.NewGuid();
 
     private GingerBaselineLease(GingerBaselineFileLock file, Guid operation, GingerObservedTarget target,
-        IGingerReadAuthority authority)
+        Func<Guid, IGingerReadAuthority?> bind)
     {
         this.file = file;
         this.operation = operation;
         this.target = target;
-        this.authority = authority;
+        // Only the controller sees the newly acquired lock identity. It must
+        // independently authorize the operation, target and every challenge.
+        authority = bind(Id) ?? throw new InvalidDataException("Нет источника разрешений Ginger.");
     }
 
     internal static GingerBaselineLease Acquire(string directory, Guid operation, GingerObservedTarget target,
-        IGingerReadAuthority authority, GingerProbeBudget budget)
+        Func<Guid, IGingerReadAuthority?> bind, GingerProbeBudget budget)
     {
         budget.Remaining();
-        if (operation == Guid.Empty || authority is null || target is null || target.ProcessId <= 0 ||
+        if (operation == Guid.Empty || bind is null || target is null || target.ProcessId <= 0 ||
             target.Started <= 0 || target.Started > DateTime.UtcNow.Ticks ||
             target.Main <= 0 || target.Table <= 0 || target.Main == target.Table)
             throw new InvalidDataException("Сеанс чтения Ginger не подтверждён.");
@@ -56,7 +58,9 @@ internal sealed class GingerBaselineLease : IDisposable
         try
         {
             budget.Remaining();
-            return new(handle, operation, target, authority);
+            var lease = new GingerBaselineLease(handle, operation, target, bind);
+            budget.Remaining();
+            return lease;
         }
         catch
         {
@@ -68,6 +72,14 @@ internal sealed class GingerBaselineLease : IDisposable
     private bool Active()
     {
         lock (sync) return !stopped && (lifetime is null || lifetime.Active);
+    }
+
+    // Extend the same revocation and expiry fence to the main reader and
+    // verified readback. This is not a new authorization or a new lifetime.
+    internal bool BindCapture(GingerProbeBudget budget)
+    {
+        lock (sync)
+            return !stopped && !checking && !viewAvailable && lifetime is not null && budget.Bind(lifetime);
     }
 
     internal GingerAccessSample? ReadAccess(GingerProbe probe) => Guard<GingerAccessSample>(probe, held =>

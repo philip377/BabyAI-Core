@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineCapture.cs" Link="GingerBaselineCapture.cs" />
+    <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineOperation.cs" Link="GingerBaselineOperation.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineObserver.cs" Link="GingerBaselineObserver.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineView.cs" Link="GingerBaselineView.cs" />
     <Compile Include="../../desktop/BabyAI.Desktop/GingerBaselineViewSource.cs" Link="GingerBaselineViewSource.cs" />

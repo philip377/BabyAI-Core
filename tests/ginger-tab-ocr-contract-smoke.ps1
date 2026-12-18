@@ -10,6 +10,7 @@ $readerLibrary='ginger-baseline-reader.ps1'
 $hostScript='ginger-baseline-host.ps1'
 $launcher='GingerBaselineHost.cs'
 $capture='GingerBaselineCapture.cs'
+$operationPath=[IO.Path]::GetFullPath((Join-Path $desktop 'GingerBaselineOperation.cs'))
 $observer='GingerBaselineObserver.cs'
 $platform='GingerBaselineWindows.cs'
 $lease='GingerBaselineLease.cs'
@@ -383,6 +384,25 @@ if($fileReads.Count -ne 1 -or ($fileReads[0].Extent.Text -replace '\s+','') -ine
    @($hostMethods | Where-Object { $_.Member.Extent.Text -eq 'OpenStandardInput' }).Count -ne 1){
     throw 'The host must read only the packaged navigation source and a single stdin stream'
 }
+# The coordinator may compose the isolated readers, but nothing in the
+# application, packaging or scripts may activate the coordinator itself.
+function Test-OperationIsolation([string]$folder){
+    foreach($item in Get-ChildItem -LiteralPath $folder -Force){
+        if($item.PSIsContainer){
+            if($item.Name -notin @('bin','obj','__pycache__') -and
+               !($item.Attributes -band [IO.FileAttributes]::ReparsePoint)){
+                Test-OperationIsolation $item.FullName
+            }
+        }elseif($item.FullName -cne $operationPath -and
+                $item.Extension -in @('.cs','.csproj','.props','.targets','.xaml','.ps1','.psm1','.py','.js','.mjs','.cmd','.bat') -and
+                [IO.File]::ReadAllText($item.FullName) -match 'GingerBaselineOperation'){
+            throw "Unexpected reference to the isolated read operation in $($item.Name)"
+        }
+    }
+}
+foreach($folder in 'desktop','scripts','installer'){
+    Test-OperationIsolation (Join-Path $PSScriptRoot "../$folder")
+}
 # The single-use capture may call the fixed host. No live command, agent or
 # desktop route may instantiate the capture, use the launcher or run the child.
 $captureSource=[IO.File]::ReadAllText((Join-Path $desktop $capture))
@@ -413,6 +433,36 @@ if((Compare-Object $approved $imports) -or $platformSource -match 'EntryPoint|Li
 }
 $leaseSource=[IO.File]::ReadAllText((Join-Path $desktop $lease))
 $lockSource=[IO.File]::ReadAllText((Join-Path $desktop $fileLock))
+# A blocked main reader must observe the same expiry and revocation as the
+# independent probes. The final budget check follows verified readback.
+foreach($contract in @(
+    @{Source=$captureSource; Required=@(
+        'varbudget=newGingerProbeBudget(timeout,stop.Token);',
+        'TimeSpanRemaining()=>budget.Remaining();',
+        'varstate=inspect(budget);',
+        'budget.Revoked.UnsafeRegister(staticsource=>((CancellationTokenSource)source!).Cancel(),stop)',
+        'newGingerBaselineRequest(session,root,expected,budget.DeadlineUtcTicks)',
+        'GingerBaselineHost.RunAsync(request,use32Bit,Remaining(),stop.Token)',
+        'store.CheckReadingAllowed();Remaining();returnresult;',
+        'finally{revocation.Dispose();}')},
+    @{Source=$leaseSource; Required=@(
+        'authority=bind(Id)??throw',
+        'decision.LeaseId!=Id||decision.OperationId!=operation',
+        'decision.Revoked!=lifetime.Revoked||decision.ExpiresUtc!=lifetime.Expires',
+        'return!stopped&&!checking&&!viewAvailable&&lifetimeisnotnull&&budget.Bind(lifetime);')},
+    @{Source=$observerSource; Required=@(
+        'Revoked=>Volatile.Read(reflifetime)?.Revoked??default;',
+        'DeadlineUtcTicks=>Math.Min(deadline,Volatile.Read(reflifetime)?.Expires.UtcTicks??long.MaxValue);',
+        'Interlocked.CompareExchange(reflifetime,owner,null)',
+        'left=Math.Min(left,owner.RemainingTicks);')}
+)){
+    $body=($contract.Source -replace '(?m)^\s*//.*$','') -replace '\s+',''
+    foreach($binding in $contract.Required){
+        if([regex]::Matches($body,[regex]::Escape($binding)).Count -ne 1){
+            throw "Missing or duplicated read lifetime binding: $binding"
+        }
+    }
+}
 if(($leaseSource+$lockSource) -match 'LocalApplicationData|GetFolderPath|GetEnvironmentVariable|GingerDesktopSession|GingerBaselineRequest|GingerBaselineStore|GingerBaselineCapture|GingerDiagnostics\.|ProcessStartInfo|\.ps1\b|user32|WriteFile|ReadFile|DeleteFile|File\.(?:Write|Read|Delete)' -or
    $leaseSource -match 'DllImport|LibraryImport|NativeLibrary' -or
    $lockSource -match 'LibraryImport|NativeLibrary' -or
@@ -517,8 +567,31 @@ foreach($part in 'document','grid','tabs'){
 }
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py','.cs'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
+if(@($sources | Where-Object FullName -ceq $operationPath).Count -ne 1){throw 'Missing isolated read operation'}
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
+    if($file.FullName -ceq $operationPath){
+        # Limit the coordinator to the verified composition. Count calls
+        # independently of local variable names or the layout of its source.
+        $code=$code -replace '(?m)^\s*//.*$',''
+        $allowed=@('GingerBaselineOperation','RunAsync','RunAsync','Exchange','InvalidDataException',
+            'Inspect','GingerObservedTarget','Acquire','GingerBaselineView','GingerBaselineViewSource',
+            'GingerBaselineObserver','GingerBaselineProofs','Inspect','Remaining','BindCapture',
+            'GingerBaselineCapture','ConfigureAwait','Dispose')
+        $calls=@([regex]::Matches($code,'\b(\w+)\s*\(') | ForEach-Object {$_.Groups[1].Value} |
+            Where-Object {$_ -cnotin @('if','return')})
+        if((Compare-Object $allowed $calls -CaseSensitive) -or
+           $code -match 'GingerBaselineWindows|GingerReadDecision|\b(?:catch|extern|unsafe|dynamic|while|for|foreach|goto)\b|\[|#|\.ps1\b' -or
+           $code -notmatch 'Interlocked\.Exchange\(ref attempted, 1\) != 0' -or
+           $code -notmatch 'GingerBaselineLease\.Acquire\(lockDirectory, operation, target, bind, budget\)' -or
+           $code -notmatch 'result is not null && lease\.BindCapture\(budget\)' -or
+           $code -notmatch '(?s)return await capture\.RunAsync\(timeout, token\)\.ConfigureAwait\(false\);\s*}\s*finally\s*{\s*lease\?\.Dispose\(\);'){
+            throw 'Unexpected call, fallback or live dependency in isolated read operation'
+        }
+        # Exempt only the required internal types, then apply every other
+        # host, script and native access restriction to this file as well.
+        $code=$code -creplace '\b(?:GingerBaseline(?:Capture|ViewSource|View|Observation|Lease|Proofs|Observer)|IGingerReadAuthority|IGingerBaselinePlatform)\b',''
+    }
     if($file.Name -eq $launcher){
         # Pin fixed package paths only. The launcher cannot acquire or inspect
         # the controller's session lock, or use any other lease operation.

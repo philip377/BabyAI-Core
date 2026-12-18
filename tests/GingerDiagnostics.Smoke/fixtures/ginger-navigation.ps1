@@ -54,6 +54,33 @@ public static class GingerMenuAccess {
 
         private string packet;
 
+        // Only the operation fault tests use this random temporary root.
+        // Keep the normal synthetic owner and both independent views intact.
+        private void FirstReadCheckpoint(int position) {
+            string leaf = System.IO.Path.GetFileName(root);
+            if (!leaf.StartsWith("unix-op-fault-", StringComparison.Ordinal)) return;
+            string key = @"Local\" + leaf;
+            using (var map = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(key + "-state"))
+            using (var state = map.CreateViewAccessor(0, 24))
+            using (var ready = System.Threading.EventWaitHandle.OpenExisting(key + "-ready"))
+            using (var release = System.Threading.EventWaitHandle.OpenExisting(key + "-release"))
+            using (var self = System.Diagnostics.Process.GetCurrentProcess()) {
+                state.Write(4, state.ReadInt32(4) + 1);
+                state.Write(8, self.Id);
+                state.Write(12, position);
+                state.Write(16, 8 * IntPtr.Size);
+                ready.Set();
+                // Ignore cancellation inside this simulated external call. The
+                // parent must retire the worker, even if the call never returns.
+                if (!release.WaitOne(30000) || state.ReadInt32(0) != 1)
+                    throw new TimeoutException("blocked synthetic baseline");
+                var failure = new System.Runtime.InteropServices.COMException(
+                    "synthetic-secret", unchecked((int)0x80010100));
+                state.Write(20, failure.HResult);
+                throw failure;
+            }
+        }
+
         private object[] ReadRows(bool second, out object source) {
             var rows = new object[500];
             int selected = second && DocumentNumber == "switched" ? 252 : 251;
@@ -68,6 +95,7 @@ public static class GingerMenuAccess {
                 };
                 if (position == selected) source = row;
                 rows[position - 1] = new { Observation = row, Selected = position == selected };
+                if (!second && position == 325) FirstReadCheckpoint(position);
             }
             return rows;
         }
