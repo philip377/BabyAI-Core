@@ -19,3 +19,4 @@ foreach ($name in @('ginger-desktop-step','ginger-match-once','ginger-search-obs
     if (-not $wrapper.Contains('& ([scriptblock]::Create($source.Substring')) { throw "Missing isolated import in $name" }
 }
 Write-Output 'PASS: driver types loaded; granted and absent confirmations preserved; all wrappers isolated'
+& (Join-Path $PSScriptRoot 'ginger-baseline-window-smoke.ps1')

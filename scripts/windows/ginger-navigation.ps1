@@ -9,11 +9,12 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 Add-Type -AssemblyName Accessibility
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName Microsoft.VisualBasic
 # Resolve framework references absolutely: the installed self-contained .NET app
 # contains System*.dll facades incompatible with the Windows PowerShell compiler.
 $frameworkDirectory = [Runtime.InteropServices.RuntimeEnvironment]::GetRuntimeDirectory()
-Add-Type -ReferencedAssemblies @((Join-Path $frameworkDirectory 'System.dll'), (Join-Path $frameworkDirectory 'System.Core.dll'), [Accessibility.IAccessible].Assembly.Location, [Microsoft.VisualBasic.Interaction].Assembly.Location) -TypeDefinition @'
+Add-Type -ReferencedAssemblies @((Join-Path $frameworkDirectory 'System.dll'), (Join-Path $frameworkDirectory 'System.Core.dll'), [Accessibility.IAccessible].Assembly.Location, [Microsoft.VisualBasic.Interaction].Assembly.Location, [Drawing.Bitmap].Assembly.Location) -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -1227,15 +1228,32 @@ public static class GingerMenuAccess {
             return json;
         }
     }
-    // Read-only. The controller supplies a live RGB24 source and local OCR, never
-    // a status string, a saved image or a path to a navigation command.
+    [DllImport("user32.dll")] private static extern IntPtr GetTopWindow(IntPtr parent);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd,uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetDCEx(IntPtr hwnd,IntPtr region,uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromDC(IntPtr dc);
+    [DllImport("gdi32.dll")] private static extern int GetClipBox(IntPtr dc,out Rectangle bounds);
+    [DllImport("gdi32.dll")] private static extern bool GetDCOrgEx(IntPtr dc,out Point origin);
+    [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr dest,int x,int y,int width,int height,
+        IntPtr source,int sourceX,int sourceY,uint operation);
+    private static bool CopyTabBits(System.Drawing.Bitmap image,IntPtr dc) {
+        int width=image.Width,height=image.Height;
+        using(var g=System.Drawing.Graphics.FromImage(image)) {
+            var dest=g.GetHdc();
+            try { return BitBlt(dest,0,0,width,height,dc,0,0,0x00CC0020); } // SRCCOPY
+            finally { g.ReleaseHdc(dest); }
+        }
+    }
+
+    // Read-only. Only a verified child window can supply pixels. The image
+    // converter and local recognizer never receive handles or desktop coordinates.
     public sealed class BaselineTabSession : IDisposable {
         private readonly Guid id;
         private readonly uint process;
         private readonly long started,table;
         private readonly IntPtr root;
         private readonly string document,supplier,folder,stop,reservation;
-        private readonly Func<int,int,int,int,byte[]> sample;
+        private readonly Func<System.Drawing.Bitmap,byte[]> sample;
         private readonly Func<byte[],int,int,bool,object[]> recognize;
         private readonly System.IO.FileStream lease;
         private GingerTabCandidate[] tabs;
@@ -1244,7 +1262,7 @@ public static class GingerMenuAccess {
 
         public BaselineTabSession(Guid sessionId,string sessionRoot,uint processId,long startedUtcTicks,
             long mainHandle,long tableHandle,string documentNumber,string supplierName,int rowCount,long deadlineUtcTicks,
-            Func<int,int,int,int,byte[]> readPixels,Func<byte[],int,int,bool,object[]> readLabel) {
+            Func<System.Drawing.Bitmap,byte[]> readPixels,Func<byte[],int,int,bool,object[]> readLabel) {
             if(readPixels==null || readLabel==null || String.IsNullOrWhiteSpace(sessionRoot) ||
                !System.Text.RegularExpressions.Regex.IsMatch(sessionRoot,@"^[A-Za-z]:[\\/]")) throw Invalid();
             string path=System.IO.Path.GetFullPath(sessionRoot);
@@ -1329,9 +1347,15 @@ public static class GingerMenuAccess {
             for(int i=0;i<3;i++) {
                 var a=tabs[i]; var b=live[i];
                 if(a.Handle<=0 || a.Parent<=0 || a.Parent!=tabs[0].Parent ||
+                   a.Handle==root.ToInt64() || a.Handle==table || a.Handle==a.Parent || a.Parent==table ||
+                   a.Y!=tabs[0].Y || a.Height!=tabs[0].Height || Math.Abs((long)a.Width-tabs[0].Width)>4 ||
                    a.Width<150 || a.Width>4096 || a.Height<16 || a.Height>40 ||
                    a.Handle!=b.Handle || a.Parent!=b.Parent || a.X!=b.X || a.Y!=b.Y ||
                    a.Width!=b.Width || a.Height!=b.Height) throw Invalid();
+                if(i>0) {
+                    long gap=(long)a.X-tabs[i-1].X-tabs[i-1].Width;
+                    if(gap<0 || gap>4) throw Invalid();
+                }
                 for(int j=0;j<i;j++) if(tabs[j].Handle==a.Handle) throw Invalid();
             }
         }
@@ -1343,9 +1367,71 @@ public static class GingerMenuAccess {
             RequireReadOwner(root,process,handle);
             Rectangle rect;
             if(GetParent(handle).ToInt64()!=t.Parent || !GetWindowRect(handle,out rect) ||
-               rect.Left!=t.X || rect.Top!=t.Y || rect.Right-rect.Left!=t.Width || rect.Bottom-rect.Top!=t.Height)
+               rect.Left!=t.X || rect.Top!=t.Y || (long)rect.Right-rect.Left!=t.Width || (long)rect.Bottom-rect.Top!=t.Height)
                 throw Invalid();
             RequireTabSurface(t,true);
+        }
+        // A narrow overlay can miss all five sample points. Walk the z-order
+        // up to the exact child at each level, including the foreground form.
+        // A changing list, an unreadable rectangle or a cycle ends the read.
+        private void CheckCoverage(IntPtr child,IntPtr tabParent,GingerTabCandidate t) {
+            if(GetTopWindow(child)!=IntPtr.Zero) throw Invalid();
+            long right=(long)t.X+t.Width,bottom=(long)t.Y+t.Height;
+            for(int depth=0;depth<32;depth++) {
+                var parent=child==root ? IntPtr.Zero : GetParent(child);
+                if(depth==0 && parent!=tabParent) throw Invalid();
+                Rectangle rect;
+                if(child!=root) {
+                    RequireReadOwner(root,process,parent);
+                    if(!GetWindowRect(parent,out rect) || rect.Left>t.X || rect.Top>t.Y ||
+                       rect.Right<right || rect.Bottom<bottom) throw Invalid();
+                }
+                var above=GetTopWindow(parent);
+                for(int n=0;above!=child;n++) {
+                    if(above==IntPtr.Zero || n>=512) throw Invalid();
+                    if(IsWindowVisible(above)) {
+                        if(!GetWindowRect(above,out rect) || rect.Right<rect.Left || rect.Bottom<rect.Top)
+                            throw Invalid();
+                        if(rect.Left<right && rect.Right>t.X && rect.Top<bottom && rect.Bottom>t.Y)
+                            throw Invalid();
+                    }
+                    above=GetWindow(above,2); // GW_HWNDNEXT
+                }
+                if(child==root) return;
+                child=parent;
+            }
+            throw Invalid();
+        }
+        private void CheckSource(GingerTabCandidate t,IntPtr hwnd,IntPtr dc) {
+            CheckSurface(t);
+            CheckCoverage(hwnd,new IntPtr(t.Parent),t);
+            // BitBlt clips only the destination. Require a single entire source
+            // rectangle at the observed window origin on both sides of the copy.
+            Rectangle clip; Point origin;
+            if(WindowFromDC(dc)!=hwnd || !GetDCOrgEx(dc,out origin) || origin.X!=t.X || origin.Y!=t.Y ||
+               GetClipBox(dc,out clip)!=2 || clip.Left!=0 || clip.Top!=0 ||
+               clip.Right!=t.Width || clip.Bottom!=t.Height) throw Invalid();
+            CheckSurface(t);
+        }
+        private byte[] ReadTab(GingerTabCandidate t) {
+            CheckOwner();
+            CheckSurface(t);
+            var hwnd=new IntPtr(t.Handle);
+            if(hwnd==IntPtr.Zero || hwnd==root) throw Invalid();
+            using(var image=new System.Drawing.Bitmap(t.Width,t.Height,System.Drawing.Imaging.PixelFormat.Format24bppRgb)) {
+                // DCX_WINDOW | DCX_CACHE | DCX_CLIPCHILDREN | DCX_CLIPSIBLINGS.
+                var dc=GetDCEx(hwnd,IntPtr.Zero,0x1B);
+                if(dc==IntPtr.Zero) throw Invalid();
+                try {
+                    CheckSource(t,hwnd,dc);
+                    if(!CopyTabBits(image,dc)) throw Invalid();
+                    CheckOwner();
+                    CheckSource(t,hwnd,dc);
+                } finally {
+                    if(ReleaseDC(hwnd,dc)!=1) throw Invalid();
+                }
+                return sample(image);
+            }
         }
         private static double BlueRatio(byte[] rgb,int width,int height) {
             int blue=0,total=0;
@@ -1362,8 +1448,7 @@ public static class GingerMenuAccess {
             double[] ratios=new double[3];
             for(int i=0;i<3;i++) {
                 var t=tabs[i];
-                CheckSurface(t);
-                var bytes=sample(t.X,t.Y,t.Width,t.Height);
+                var bytes=ReadTab(t);
                 CheckSurface(t);
                 if(bytes==null || bytes.Length!=3*t.Width*t.Height) throw Invalid();
                 if(first) {

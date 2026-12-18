@@ -25,8 +25,9 @@ $other=New-TabPixels 0 $true
 $inactive=New-TabPixels 1 $false
 $caption=-join ([char[]]@(1057,1086,1087,1086,1089,1090,1072,1074,1083,1077,1085,1080,1077,32,8212,32,1085,1086,1074,1099,1077))
 $started=[DateTime]::FromFileTimeUtc(123).Ticks
+$invalidGroup=@('table-handle','root-handle','self-parent','overlap','gap','width','height','outside')
 
-function Test-TabSession([string]$Fault,[switch]$UseImages) {
+function Test-TabSession([string]$Fault,[switch]$UseImages,[switch]$BeforeCopy) {
     $temporary=($Fault -and !$RevokeTab) -or !$TestRoot
     $id=if($temporary){[guid]::NewGuid()}else{$SessionId}
     $name='unix-tab-test-'+$id.ToString('N')
@@ -42,12 +43,13 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
         [Fixture]::SetUpWideTable()
         [Fixture]::SetPacketRow()
         $state=@{images=0;ocr=0;injected=$false}
-        $sample=[Func[int,int,int,int,byte[]]]{
-            param($left,$top,$width,$height)
+        $sample=[Func[Drawing.Bitmap,byte[]]]{
+            param($image)
             $state.images++
-            $index=[int](($left-10)/152)
-            if($left -ne 10+152*$index -or $top -ne 20 -or $width -ne 150 -or $height -ne 16){
-                throw 'Unexpected region'
+            $index=[Fixture]::LastTabIndex
+            if($index -notin @(0,1,2) -or $image.Width -ne 150 -or $image.Height -ne 16 -or
+                [Fixture]::DcReleases -ne $state.images){
+                throw 'Unexpected frame or live DC during conversion'
             }
             if($Fault -eq 'changed-after-ocr' -and $state.images -eq 4){
                 $state.injected=$true
@@ -90,22 +92,22 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
         if($UseImages){
             # Only the geometric shape of the synthetic ink identifies a label.
             # Only the Windows in-memory PNG decoder runs. OCR is a C# fake.
-            $bounds=[Func[Drawing.Rectangle]]{return [Drawing.Rectangle]::new(-200,-50,900,400)}
-            $region=[Func[Drawing.Rectangle,Drawing.Bitmap]]{
-                param($area)
+            [Fixture]::DrawTab=[Action[Drawing.Bitmap,int]]{
+                param($image,$index)
                 $state.images++
-                if($area.Y -ne 20 -or $area.Width -ne 150 -or $area.Height -ne 16 -or
-                   $area.X -notin @(10,162,314)){throw 'Invalid requested tab area'}
-                if($state.images -eq 1 -and $Fault -in @('foreign','moved','resize','covered','focus')){
+                if(!$BeforeCopy -and $state.images -eq 1 -and $Fault -and $Fault -ne 'other-active'){
                     $state.injected=$true
-                    if($Fault -eq 'focus'){[Fixture]::FocusLost=$true}else{[Fixture]::TabFault=$Fault}
+                    switch($Fault){
+                        'focus' {[Fixture]::FocusLost=$true}
+                        'stop' {[IO.File]::WriteAllText((Join-Path $root 'STOP'),'test')}
+                        default {[Fixture]::TabFault=$Fault}
+                    }
                 }
-                $selected=$area.X -eq 162
+                $selected=$index -eq 1
                 if($Fault -eq 'other-active' -and [Fixture]::valuesRead -ge 1500){
                     $state.injected=$true
-                    $selected=$area.X -eq 10
+                    $selected=$index -eq 0
                 }
-                $image=[Drawing.Bitmap]::new(150,16,[Drawing.Imaging.PixelFormat]::Format24bppRgb)
                 $g=[Drawing.Graphics]::FromImage($image)
                 try {
                     if($selected){
@@ -116,13 +118,12 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
                         $g.FillRectangle([Drawing.Brushes]::Black,30,5,20,6)
                     }
                 }finally{$g.Dispose()}
-                return $image
             }
             $engine=[SyntheticTabOcr]::new()
             $engine.Caption=$caption
             $engine.Mode='shape'
-            $images=[GingerTabImageSource]::new($bounds,$region,$engine.ReadPng,4096,$deadline,15000)
-            $sample=$images.ReadPixels
+            $images=[GingerTabImageSource]::new($engine.ReadPng,4096,$deadline,15000)
+            $sample=$images.ReadBoundPixels
             $ocr=$images.ReadLabel
         }
         $session=[Fixture+BaselineTabSession]::new($id,$root,5,$started,1,2,'1','S',500,$deadline,$sample,$ocr)
@@ -132,6 +133,14 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
             $second.Dispose()
         }catch [IO.IOException]{$locked=$true}
         if(!$locked){throw 'Lease was not exclusive'}
+        if($BeforeCopy){
+            $state.injected=$true
+            switch($Fault){
+                'focus' {[Fixture]::FocusLost=$true}
+                'stop' {[IO.File]::WriteAllText((Join-Path $root 'STOP'),'test')}
+                default {[Fixture]::TabFault=$Fault}
+            }
+        }
         $result=[Collections.Generic.List[string]]::new()
         $failed=$false
         try {Read-GingerBaselinePacket $session | ForEach-Object {$result.Add($_)}}
@@ -148,6 +157,21 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
         if([Fixture]::Selects -ne 0 -or [Fixture]::Fetches -gt 2 -or $state.ocr -gt 3){
             throw 'Unexpected input, repeat read or repeated OCR'
         }
+        if([Fixture]::DcReleases -ne [Fixture]::DcGranted){
+            throw "A synthetic DC was leaked or released twice: $Fault"
+        }
+        if($BeforeCopy){
+            $requests=if($Fault -in @('focus','stop') -or $Fault -in $invalidGroup){0}else{1}
+            $granted=if($Fault -eq 'no-dc'){0}else{$requests}
+            $copies=if($Fault -in @('copy-failed','copy-threw')){1}else{0}
+            if([Fixture]::DcRequests -ne $requests -or [Fixture]::DcGranted -ne $granted -or
+               [Fixture]::BitCopies -ne $copies -or $state.images -ne 0){
+                throw "Unexpected DC request, copy or retry before drawing: $Fault"
+            }
+        }elseif([Fixture]::DcRequests -ne $state.images -or [Fixture]::DcGranted -ne $state.images -or
+                 [Fixture]::BitCopies -ne $state.images){
+            throw "Copies and synthetic frames do not agree: $Fault"
+        }
         if($Fault){
             if(!$state.injected -or !$failed -or $result.Count -or (Test-Path -LiteralPath (Join-Path $root 'bounds.local.json'))){
                 throw "Tab guard failed: $Fault"
@@ -155,8 +179,8 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
             if($Fault -ne 'document' -and [Fixture]::valuesRead -gt 1500){throw "Read after $Fault"}
             if($Fault -eq 'other-active' -and [Fixture]::valuesRead -ne 1500){throw 'Wrong switch point'}
             if($UseImages -and $Fault -ne 'other-active' -and
-               ($state.images -ne 1 -or $state.ocr -ne 0 -or [Fixture]::valuesRead -ne 0)){
-                throw 'Used pixels after the context changed'
+               ((!$BeforeCopy -and $state.images -ne 1) -or $state.ocr -ne 0 -or [Fixture]::valuesRead -ne 0)){
+                throw "Used pixels after the context changed: $Fault"
             }
             return
         }
@@ -164,6 +188,7 @@ function Test-TabSession([string]$Fault,[switch]$UseImages) {
            [Fixture]::valuesRead -ne 3000 -or [Fixture]::Fetches -ne 2){throw 'Incomplete independent tab verification'}
         return $result[0]
     }finally{
+        [Fixture]::DrawTab=$null
         if($null -ne $session){$session.Dispose()}
         if($null -ne $reservation){$reservation.Dispose()}
         if($temporary){
@@ -187,5 +212,9 @@ foreach($fault in @('changed-after-ocr','two-blue','inactive','short','duplicate
     Test-TabSession $fault
 }
 Test-TabSession 'other-active' -UseImages
-foreach($fault in @('foreign','moved','resize','covered','focus')){Test-TabSession $fault -UseImages}
+$guards=@('stop','focus','foreign-parent','hidden-parent','detached-parent','parent-clip','root-clip','lost-z-order','z-cycle',
+          'tab-overlay','parent-overlay','root-overlay','child-overlay','wrong-dc','wrong-origin',
+          'missing-origin','short-clip','offset-clip','complex-clip')
+foreach($fault in ($guards+$invalidGroup+@('no-dc','copy-failed','copy-threw'))){Test-TabSession $fault -UseImages -BeforeCopy}
+foreach($fault in ($guards+@('foreign','moved','resize','covered','release-failed'))){Test-TabSession $fault -UseImages}
 Test-TabSession '' -UseImages

@@ -92,27 +92,115 @@ public static class Fixture {
     static IAccessible Node(int role,params object[] children){return new IAccessible{Role=role,Children=children};}
     static void Check(bool ok,string message){checks++;if(!ok)throw new Exception(message);}
     static IntPtr[] Windows(IntPtr root,uint p){return new[]{new IntPtr(OtherTable ? 3 : 2)};}
-    static bool IsWindowVisible(IntPtr hwnd){return true;}
+    static bool IsWindowVisible(IntPtr hwnd){return hwnd.ToInt32()!=99 || TabFault!="hidden-parent";}
     static bool IsChild(IntPtr root,IntPtr hwnd){
+        if(root.ToInt32()==1 && hwnd.ToInt32()==99)return true;
         if(root.ToInt32()==1 && hwnd.ToInt32()>=100 && hwnd.ToInt32()<=102)return TabFault!="foreign";
         return root==new IntPtr(1) && (hwnd==new IntPtr(2) || (OtherTable && hwnd==new IntPtr(3))) && windowFault!="detached" &&
             !(windowFault=="during rows" && valuesRead>=15*3) &&
             !(windowFault=="after rows" && documentReads>=2);
     }
     static uint GetWindowThreadProcessId(IntPtr hwnd,out uint owner){
-        owner=windowFault=="foreign" ? 6u : 5u;
+        owner=windowFault=="foreign" || (hwnd.ToInt32()==99 && TabFault=="foreign-parent") ? 6u : 5u;
         return windowFault=="destroyed" ? 0u : 1u;
     }
     static IAccessible Client(IntPtr hwnd){clientReads++;return table;}
     public static string TabFault="";
     private struct Rectangle { public int Left,Top,Right,Bottom; }
+    private struct Point { public int X,Y; }
     static IntPtr GetForegroundWindow(){return new IntPtr(FocusLost?0:1);}
-    static IntPtr GetParent(IntPtr tab){return new IntPtr(TabFault=="parent"?98:99);}
+    static IntPtr GetParent(IntPtr tab){
+        if(tab.ToInt32()==99)return TabFault=="detached-parent" ? IntPtr.Zero : new IntPtr(1);
+        if(tab.ToInt32()>=100 && tab.ToInt32()<=102)return new IntPtr(TabFault=="parent"?98:99);
+        return IntPtr.Zero;
+    }
     static bool GetWindowRect(IntPtr tab,out Rectangle rect){
+        int handle=tab.ToInt32();
+        if(handle==1 || handle==99){
+            bool clipped=handle==1 ? TabFault=="root-clip" : TabFault=="parent-clip";
+            rect=new Rectangle{Left=clipped?11:0,Top=0,Right=600,Bottom=100};
+            return true;
+        }
+        if(handle>=110 && handle<=112){
+            // One pixel inside tab zero, away from the five usual sample points.
+            rect=new Rectangle{Left=27,Top=25,Right=28,Bottom=26};
+            return true;
+        }
         int x=10+(tab.ToInt32()-100)*152;
         if(TabFault=="moved")x++;
         rect=new Rectangle{Left=x,Top=20,Right=x+150,Bottom=TabFault=="resize"?37:36};
         return TabFault!="unreadable";
+    }
+    static IntPtr GetTopWindow(IntPtr parent){
+        switch(parent.ToInt32()){
+            case 0:return new IntPtr(TabFault=="root-overlay"?112:1);
+            case 1:return new IntPtr(TabFault=="parent-overlay"?111:99);
+            case 99:
+                if(TabFault=="lost-z-order")return IntPtr.Zero;
+                if(TabFault=="z-cycle")return new IntPtr(103);
+                return new IntPtr(TabFault=="tab-overlay"?110:100);
+            case 100:if(TabFault=="child-overlay")return new IntPtr(110);break;
+        }
+        return IntPtr.Zero;
+    }
+    static IntPtr GetWindow(IntPtr hwnd,uint command){
+        Check(command==2,"Unexpected window enumeration");
+        switch(hwnd.ToInt32()){
+            case 100:return new IntPtr(101);
+            case 101:return new IntPtr(102);
+            case 103:return new IntPtr(103);
+            case 110:return new IntPtr(100);
+            case 111:return new IntPtr(99);
+            case 112:return new IntPtr(1);
+            default:return IntPtr.Zero;
+        }
+    }
+    // Synthetic handles only. A single lease binds every copy and release to the
+    // exact tab, and identifies the raw test frame without exposing coordinates.
+    public static Action<System.Drawing.Bitmap,int> DrawTab;
+    public static int DcRequests,DcGranted,DcReleases,BitCopies,LastTabIndex;
+    static IntPtr leasedDc,leasedTab;
+    static IntPtr GetDCEx(IntPtr hwnd,IntPtr region,uint flags){
+        int index=hwnd.ToInt32()-100;
+        DcRequests++;
+        Check(index>=0 && index<3 && index==BitCopies%3 && region==IntPtr.Zero && flags==0x1B &&
+            leasedDc==IntPtr.Zero,"Unbound DC request");
+        if(TabFault=="no-dc")return IntPtr.Zero;
+        leasedTab=hwnd;
+        leasedDc=new IntPtr(1000+(++DcGranted));
+        return leasedDc;
+    }
+    static void CheckDc(IntPtr dc){Check(dc!=IntPtr.Zero && dc==leasedDc,"Invalid synthetic DC");}
+    static IntPtr WindowFromDC(IntPtr dc){
+        CheckDc(dc);
+        return TabFault=="wrong-dc"?new IntPtr(99):leasedTab;
+    }
+    static bool GetDCOrgEx(IntPtr dc,out Point origin){
+        CheckDc(dc);
+        origin=new Point{X=10+152*(leasedTab.ToInt32()-100),Y=TabFault=="wrong-origin"?21:20};
+        return TabFault!="missing-origin";
+    }
+    static int GetClipBox(IntPtr dc,out Rectangle rect){
+        CheckDc(dc);
+        rect=new Rectangle{Left=TabFault=="offset-clip"?1:0,Top=0,Right=TabFault=="short-clip"?149:150,Bottom=16};
+        return TabFault=="complex-clip"?3:2;
+    }
+    static bool CopyTabBits(System.Drawing.Bitmap image,IntPtr dc){
+        CheckDc(dc);
+        LastTabIndex=leasedTab.ToInt32()-100;
+        BitCopies++;
+        Check(BitCopies==DcGranted && image.Width==150 && image.Height==16,"Unexpected bitmap copy");
+        if(TabFault=="copy-failed")return false;
+        if(TabFault=="copy-threw")throw new InvalidOperationException("Synthetic copy exception");
+        if(DrawTab!=null)DrawTab(image,LastTabIndex);
+        return true;
+    }
+    static int ReleaseDC(IntPtr hwnd,IntPtr dc){
+        DcReleases++;
+        CheckDc(dc);
+        Check(hwnd==leasedTab,"Released a different tab");
+        leasedTab=leasedDc=IntPtr.Zero;
+        return TabFault=="release-failed"?0:1;
     }
     static void RequireInputScale(IntPtr root){if(TabFault=="scale")throw new Exception("Test scale");}
     static void RequireTabSurface(GingerTabCandidate tab,bool inspectEdges){
@@ -127,6 +215,14 @@ public static class Fixture {
         if(TabFault=="moved")tabs[1].Y++;
         if(TabFault=="parent")tabs[2].Parent++;
         if(TabFault=="duplicate")tabs[0].Handle=101;
+        if(TabFault=="table-handle")tabs[0].Handle=2;
+        if(TabFault=="root-handle")tabs[0].Handle=1;
+        if(TabFault=="self-parent")tabs[0].Handle=99;
+        if(TabFault=="overlap")tabs[1].X=159;
+        if(TabFault=="gap")tabs[2].X+=3;
+        if(TabFault=="width")tabs[2].Width+=5;
+        if(TabFault=="height")tabs[2].Height+=1;
+        if(TabFault=="outside")tabs[2].X=Int32.MaxValue;
         if(TabFault=="missing")Array.Resize(ref tabs,2);
         if(TabFault=="extra")Array.Resize(ref tabs,4);
         return tabs;
@@ -194,6 +290,8 @@ public static class Fixture {
         GingerProductRow.Attached=0;preSelectChange=null;
         foregroundChecks=loseFocusAt=changedDocumentAt=0;
         productSession=new ProductReadSession();BudgetExhausted=OtherTable=FocusLost=false;TabFault="";
+        DcRequests=DcGranted=DcReleases=BitCopies=0;LastTabIndex=-1;
+        leasedTab=leasedDc=IntPtr.Zero;DrawTab=null;
         capacityReads=blockAt=documentReads=valuesRead=0;
         failedMenu=null;lastRows=null;windowFault="";clientReads=0;
         header=Node(28,Node(25),Node(25),Node(25));
@@ -699,7 +797,8 @@ public static class Fixture {
     }
 '@ + ($methods -join "`n") + "`n}"
 if($code -match 'DllImport|SendInput|AccessibleObjectFromWindow|Get-Process'){throw 'Unexpected native access in fixture'}
-Add-Type -TypeDefinition $code
+Add-Type -AssemblyName System.Drawing
+Add-Type -ReferencedAssemblies @([Drawing.Bitmap].Assembly.Location) -TypeDefinition $code
 "PASS: $([Fixture]::Run()) product row enumeration and selection checks; synthetic only"
 
 # Exercise the command's end-of-list report without importing the live driver.

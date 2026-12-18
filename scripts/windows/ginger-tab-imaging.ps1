@@ -59,29 +59,36 @@ public static class GingerTabImage {
         using(var image=readRegion(new Rectangle(x,y,width,height))) {
             if(image==null || image.Width!=width || image.Height!=height)
                 throw new InvalidOperationException("Tab fragment changed");
-            PixelFormat format=image.PixelFormat;
-            bool alpha=format==PixelFormat.Format32bppArgb;
-            if(!alpha && format!=PixelFormat.Format24bppRgb && format!=PixelFormat.Format32bppRgb)
-                throw new InvalidOperationException("Unsupported tab format");
-            int step=format==PixelFormat.Format24bppRgb ? 3 : 4;
-            var data=image.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,format);
-            try {
-                if(data.Scan0==IntPtr.Zero || Math.Abs((long)data.Stride)<width*step)
-                    throw new InvalidOperationException("Invalid tab stride");
-                var row=new byte[step*width];
-                var rgb=new byte[3*width*height];
-                int k=0;
-                for(int line=0;line<height;line++) {
-                    // Scan0 is the first visual row, including when Stride is negative.
-                    Marshal.Copy(IntPtr.Add(data.Scan0,checked(line*data.Stride)),row,0,row.Length);
-                    for(int i=0;i<row.Length;i+=step) {
-                        if(alpha && row[i+3]!=255) throw new InvalidOperationException("Transparent tab pixels");
-                        rgb[k++]=row[i+2]; rgb[k++]=row[i+1]; rgb[k++]=row[i];
-                    }
-                }
-                return rgb;
-            } finally { image.UnlockBits(data); }
+            return ConvertBound(image);
         }
+    }
+
+    // The session owns this bitmap and disposes it as soon as conversion ends.
+    internal static byte[] ConvertBound(Bitmap image) {
+        int width=image.Width,height=image.Height;
+        Dimensions(width,height);
+        PixelFormat format=image.PixelFormat;
+        bool alpha=format==PixelFormat.Format32bppArgb;
+        if(!alpha && format!=PixelFormat.Format24bppRgb && format!=PixelFormat.Format32bppRgb)
+            throw new InvalidOperationException("Unsupported tab format");
+        int step=format==PixelFormat.Format24bppRgb ? 3 : 4;
+        var data=image.LockBits(new Rectangle(0,0,width,height),ImageLockMode.ReadOnly,format);
+        try {
+            if(data.Scan0==IntPtr.Zero || Math.Abs((long)data.Stride)<width*step)
+                throw new InvalidOperationException("Invalid tab stride");
+            var row=new byte[step*width];
+            var rgb=new byte[3*width*height];
+            int k=0;
+            for(int line=0;line<height;line++) {
+                // Scan0 is the first visual row, including when Stride is negative.
+                Marshal.Copy(IntPtr.Add(data.Scan0,checked(line*data.Stride)),row,0,row.Length);
+                for(int i=0;i<row.Length;i+=step) {
+                    if(alpha && row[i+3]!=255) throw new InvalidOperationException("Transparent tab pixels");
+                    rgb[k++]=row[i+2]; rgb[k++]=row[i+1]; rgb[k++]=row[i];
+                }
+            }
+            return rgb;
+        } finally { image.UnlockBits(data); }
     }
 
     // Only the three initial labels take the slower contrast and crop path.
@@ -122,6 +129,7 @@ public static class GingerTabImage {
 // region reader and an asynchronous local recognizer. Neither is started here.
 public sealed class GingerTabImageSource {
     public readonly Func<int,int,int,int,byte[]> ReadPixels;
+    public readonly Func<Bitmap,byte[]> ReadBoundPixels;
     public readonly Func<byte[],int,int,bool,object[]> ReadLabel;
     private readonly Func<Rectangle> bounds;
     private readonly Func<Rectangle,Bitmap> region;
@@ -136,14 +144,20 @@ public sealed class GingerTabImageSource {
 
     public GingerTabImageSource(Func<Rectangle> desktop,Func<Rectangle,Bitmap> readRegion,
         Func<byte[],CancellationToken,Task<string>> readPng,int maximumDimension,
+        long deadlineUtcTicks,int timeoutMilliseconds) : this(readPng,maximumDimension,deadlineUtcTicks,timeoutMilliseconds) {
+        if(desktop==null || readRegion==null) throw new ArgumentException("Invalid imaging context");
+        bounds=desktop; region=readRegion; ReadPixels=Sample;
+    }
+
+    public GingerTabImageSource(Func<byte[],CancellationToken,Task<string>> readPng,int maximumDimension,
         long deadlineUtcTicks,int timeoutMilliseconds) {
         long now=DateTime.UtcNow.Ticks;
-        if(desktop==null || readRegion==null || readPng==null || maximumDimension<1 ||
+        if(readPng==null || maximumDimension<1 ||
            deadlineUtcTicks<=now || deadlineUtcTicks>DateTime.MaxValue.Ticks ||
            timeoutMilliseconds<1 || timeoutMilliseconds>15000) throw new ArgumentException("Invalid imaging context");
-        bounds=desktop; region=readRegion; startRecognition=readPng; maxDimension=maximumDimension;
+        startRecognition=readPng; maxDimension=maximumDimension;
         deadline=deadlineUtcTicks; budget=deadline-now; ocrMilliseconds=timeoutMilliseconds;
-        ReadPixels=Sample; ReadLabel=Recognize;
+        ReadBoundPixels=ConvertBound; ReadLabel=Recognize;
     }
 
     private int Remaining(bool recognizing) {
@@ -151,6 +165,18 @@ public sealed class GingerTabImageSource {
         if(recognizing) ticks=Math.Min(ticks,ocrMilliseconds*TimeSpan.TicksPerMillisecond-ocr.Elapsed.Ticks);
         if(failed || ticks<TimeSpan.TicksPerMillisecond) throw new TimeoutException("Tab inspection stopped");
         return (int)Math.Min(Int32.MaxValue,ticks/TimeSpan.TicksPerMillisecond);
+    }
+
+    private byte[] ConvertBound(Bitmap image) {
+        try {
+            Remaining(false);
+            byte[] rgb=GingerTabImage.ConvertBound(image);
+            Remaining(false);
+            return rgb;
+        } catch {
+            failed=true;
+            throw new InvalidOperationException("Tab sample unavailable");
+        }
     }
 
     private byte[] Sample(int x,int y,int width,int height) {
