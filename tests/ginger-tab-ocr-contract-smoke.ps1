@@ -14,6 +14,8 @@ $observer='GingerBaselineObserver.cs'
 $platform='GingerBaselineWindows.cs'
 $lease='GingerBaselineLease.cs'
 $fileLock='GingerBaselineFileLock.cs'
+$view='GingerBaselineView.cs'
+$tabs='GingerBaselineTabs.cs'
 $bundle=@($hostScript,$inputLibrary,$library,$readerLibrary,'ginger-navigation.ps1','ginger-tab-imaging.ps1',$name)
 $path=Join-Path $scripts $name
 $tokens=$null
@@ -273,13 +275,20 @@ if(($leaseSource+$lockSource) -match 'LocalApplicationData|GetFolderPath|GetEnvi
    [regex]::Matches($lockSource,'Open\(path, ReadWrite, 0, OpenAlways, OpenReparsePoint\)').Count -ne 1){
     throw 'Unexpected authority, profile lookup or file access in the isolated lease'
 }
+$viewSource=[IO.File]::ReadAllText((Join-Path $desktop $view))
+$tabSource=[IO.File]::ReadAllText((Join-Path $desktop $tabs))
+if(($viewSource+$tabSource) -match 'DllImport|LibraryImport|NativeLibrary|GetEnvironmentVariable|GingerDesktopSession|GingerDiagnostics\.|GingerBaselineRequest|GingerBaselineStore|GingerBaselineWindows|GingerBaselineCapture|GingerBaselineHost|ProcessStartInfo|\.ps1\b|\b(?:File|Directory|HttpClient|WebClient|Process|Thread|Task|Bitmap|IAccessible|AutomationElement)\s*\.|get_accValue|WriteFile|ReadFile|SendInput|GetDC\('){
+    throw 'Only in-memory evidence may be checked in the isolated view and tab validators'
+}
 $sources=@(Get-ChildItem -LiteralPath $scripts -File | Where-Object Extension -in @('.ps1','.py'))+
     @(Get-ChildItem -LiteralPath $desktop -File -Filter '*.cs')
 foreach($file in $sources){
     $code=[IO.File]::ReadAllText($file.FullName)
     if(($file.Name -ne $capture -and $code -match '\bGingerBaselineCapture\b') -or
+       ($file.Name -ne $view -and $code -match '\b(?:GingerBaselineView|IGingerBaselineViewSource|GingerGridEvidence|GingerDocumentEvidence)\b') -or
+       ($file.Name -notin @($view,$tabs) -and $code -match '\b(?:GingerBaselineTabs|GingerTabEvidence)\b') -or
        ($file.Name -notin @($capture,$observer) -and $code -match '\bGingerBaselineObservation\b') -or
-       ($file.Name -notin @($observer,$lease) -and $code -match '\bIGingerBaselineProofs\b') -or
+       ($file.Name -notin @($observer,$lease) -and $code -match '\b(?:IGingerBaselineProofs|GingerReadLifetime)\b') -or
        ($file.Name -notin @($lease,$fileLock) -and $code -match '\bGingerBaselineFileLock\b') -or
        ($file.Name -ne $lease -and
         $code -match '\b(?:GingerBaselineLease|GingerBaselineProofs|IGingerReadAuthority|GingerReadDecision)\b') -or

@@ -216,8 +216,11 @@ internal static class BaselineCaptureTests
     private static async Task HostRoundTrip(bool x86)
     {
         var source = new BaselineObserverTests.Source(x86);
+        var readings = new BaselineViewTests.Source(source.Binding);
+        var view = new GingerBaselineView(source.Binding, readings);
         using (var access = new BaselineLeaseTests.Fixture(x86))
-        using (var a = new Attempt(x86, observer: access.Observe(source)))
+        using (var a = new Attempt(x86, observer: new GingerBaselineObserver(source.Binding, source,
+            new GingerBaselineProofs(access.Lease, view.ReadView))))
         {
             var (before, baseline) = await a.Capture.RunAsync(Limit, default);
             var actual = before.GetProperty("rows");
@@ -227,7 +230,9 @@ internal static class BaselineCaptureTests
                     row.GetProperty("Observation").GetProperty("Title").GetString() != $"Тест 🌸-{i + 1}" ||
                     row.GetProperty("Selected").GetBoolean() != (i == 250)).Any())
                 throw new Exception("Async host changed the snapshot or selection");
-            if (a.Calls != 7 || access.Calls != 14 || source.Steps != string.Concat(Enumerable.Repeat("PWVPW", 7)))
+            if (a.Calls != 7 || access.Calls != 14 || readings.TabReads != 14 ||
+                readings.Steps != string.Concat(Enumerable.Repeat("DTGTD", 7)) ||
+                source.Steps != string.Concat(Enumerable.Repeat("PWPW", 7)))
                 throw new Exception("Missed an independent inspection or readback");
             await a.Spent();
         }

@@ -49,7 +49,7 @@ internal static class BaselineObserverTests
         public GingerViewSample? ReadView(GingerProbe probe)
         {
             Mark("V", probe.Budget);
-            return View(new(probe, Binding, "500", "Тест 🌸", 500, true, true));
+            return View(new(probe, Binding, "500", "Тест 🌸", 500, true, true, "Grid"));
         }
     }
 
@@ -120,6 +120,7 @@ internal static class BaselineObserverTests
         }
         foreach (var bad in new Func<GingerViewSample, GingerViewSample?>[] {
             _ => null, v => v with { UniqueTable = false }, v => v with { NewMatchingTabSelected = false },
+            v => v with { TableClass = "Replacement" },
             v => v with { Total = 0 }, v => v with { Total = 501 }, v => v with { Supplier = " (null) " },
             v => v with { Document = " " }, v => v with { Document = "X\nY" },
             v => v with { Supplier = new string('Y', 513) }, v => v with { Target = Target with { Table = 44 } },

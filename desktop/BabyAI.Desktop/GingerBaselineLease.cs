@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace BabyAI.Desktop;
 
 // Issued independently by the controller of the current operation. No grant
@@ -32,12 +30,7 @@ internal sealed class GingerBaselineLease : IDisposable
     private readonly GingerObservedTarget target;
     private readonly IGingerReadAuthority authority;
     private bool checking, stopped, disposed;
-    private sealed record Lifetime(CancellationToken Revoked, DateTimeOffset Expires, long Started, TimeSpan Limit)
-    {
-        internal bool Active => !Revoked.IsCancellationRequested && DateTimeOffset.UtcNow < Expires &&
-            Stopwatch.GetElapsedTime(Started) < Limit;
-    }
-    private Lifetime? lifetime;
+    private GingerReadLifetime? lifetime;
     private GingerProbeBudget? observation;
     private bool viewAvailable;
     internal Guid Id { get; } = Guid.NewGuid();
@@ -89,10 +82,13 @@ internal sealed class GingerBaselineLease : IDisposable
             !decision.Revoked.CanBeCanceled || decision.Revoked.IsCancellationRequested) return null;
 
         // A reissued grant, even one for the same window, cannot extend this attempt.
-        lifetime ??= new(decision.Revoked, decision.ExpiresUtc, Stopwatch.GetTimestamp(),
-            decision.ExpiresUtc - DateTimeOffset.UtcNow);
-        if (decision.Revoked != lifetime.Revoked || decision.ExpiresUtc != lifetime.Expires || !Active())
-            return null;
+        lock (sync)
+        {
+            if (stopped) return null;
+            lifetime ??= new(decision.Revoked, decision.ExpiresUtc);
+            if (decision.Revoked != lifetime.Revoked || decision.ExpiresUtc != lifetime.Expires ||
+                !budget.Bind(lifetime)) return null;
+        }
         if (budget != observation)
         {
             observation = budget;
@@ -120,6 +116,7 @@ internal sealed class GingerBaselineLease : IDisposable
             if (checking || stopped)
             {
                 stopped = true;
+                lifetime?.Retire();
                 return null;
             }
             checking = true;
@@ -156,6 +153,7 @@ internal sealed class GingerBaselineLease : IDisposable
                 if (result is null || stopped || lifetime is not { Active: true })
                 {
                     stopped = true;
+                    lifetime?.Retire();
                     result = null;
                 }
                 checking = false;
@@ -171,6 +169,7 @@ internal sealed class GingerBaselineLease : IDisposable
         {
             if (disposed) return;
             stopped = disposed = true;
+            lifetime?.Retire();
             if (!checking) file.Dispose();
         }
     }

@@ -11,19 +11,54 @@ internal sealed record GingerProcessSample(int ProcessId, long Started, string I
     // Same conservative x86 ceiling as GingerMenuAccess.RequireProductReadCapacity.
     private const long X86Stop = 1792L * 1024 * 1024;
     internal bool HasReadCapacity => Running && (!Is32Bit || VirtualBytes is > 0 and < X86Stop);
+    internal bool Matches(GingerObservedTarget target) => HasReadCapacity && ProcessId == target.ProcessId &&
+        Started == target.Started && Is32Bit == target.Is32Bit &&
+        string.Equals(ImageName, "Ginger4.exe", StringComparison.OrdinalIgnoreCase);
 }
 internal sealed record GingerWindowSample(long Main, long Table, int MainPid, int TablePid, long Foreground,
     long Popup, bool MainVisible, bool MainEnabled, bool Minimized, bool Child, bool TableVisible,
     bool TableEnabled, string TableClass)
 {
     internal bool HasFocus => Main > 0 && MainVisible && MainEnabled && !Minimized && Foreground == Main && Popup == Main;
+    internal bool Matches(GingerObservedTarget target) => HasFocus && Child && TableVisible && TableEnabled &&
+        Main == target.Main && Table == target.Table && MainPid == target.ProcessId && TablePid == target.ProcessId &&
+        GingerEvidenceText.Valid(TableClass);
+}
+
+internal static class GingerEvidenceText
+{
+    internal static bool Valid(string value) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= 512 &&
+        !value.Trim().Equals("(null)", StringComparison.OrdinalIgnoreCase) &&
+        !value.Any(c => char.IsControl(c) || c is '\uFEFF' or '\u2028' or '\u2029');
+}
+
+// A local revocation fence shared by all subprobes of this observation.
+// Checking it never calls the policy provider or the window driver.
+internal sealed class GingerReadLifetime(CancellationToken revoked, DateTimeOffset expires)
+{
+    private readonly long started = Stopwatch.GetTimestamp();
+    private readonly TimeSpan limit = expires - DateTimeOffset.UtcNow;
+    private int retired;
+    internal CancellationToken Revoked { get; } = revoked;
+    internal DateTimeOffset Expires { get; } = expires;
+    internal bool Active => Volatile.Read(ref retired) == 0 && !Revoked.IsCancellationRequested &&
+        DateTimeOffset.UtcNow < Expires && Stopwatch.GetElapsedTime(started) < limit;
+    internal void Retire() => Interlocked.Exchange(ref retired, 1);
 }
 
 internal sealed class GingerProbeBudget
 {
     private readonly long start = Stopwatch.GetTimestamp(), deadline;
     private readonly TimeSpan limit;
+    private GingerReadLifetime? lifetime;
     internal CancellationToken Token { get; }
+
+    internal bool Bind(GingerReadLifetime owner)
+    {
+        var existing = Interlocked.CompareExchange(ref lifetime, owner, null);
+        return (existing is null || existing == owner) && owner.Active;
+    }
 
     internal GingerProbeBudget(TimeSpan remaining, CancellationToken token)
     {
@@ -38,6 +73,8 @@ internal sealed class GingerProbeBudget
     internal TimeSpan Remaining()
     {
         Token.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref lifetime) is { Active: false })
+            throw new InvalidDataException("Сеанс чтения Ginger завершён.");
         var left = Math.Min(deadline - DateTime.UtcNow.Ticks,
             limit.Ticks - Stopwatch.GetElapsedTime(start).Ticks);
         return left > 0 ? TimeSpan.FromTicks(left) : throw new TimeoutException();
@@ -55,15 +92,16 @@ internal interface IGingerBaselinePlatform
 // an independent observer of the selected tab and unique grid may supply facts.
 internal sealed class GingerProbe(GingerProbeBudget budget)
 {
-    private int leaseUsed;
+    private int leaseUsed, viewUsed;
     internal GingerProbeBudget Budget { get; } = budget;
     internal bool TryClaimLease() => Interlocked.Exchange(ref leaseUsed, 1) == 0;
+    internal bool TryClaimView() => Interlocked.Exchange(ref viewUsed, 1) == 0;
 }
 
 internal sealed record GingerAccessSample(GingerProbe Probe, GingerObservedTarget Target, Guid LeaseId,
     bool SessionLockHeld, bool CanRead, bool? CanMatch, bool? CanWrite);
 internal sealed record GingerViewSample(GingerProbe Probe, GingerObservedTarget Target, string Document,
-    string Supplier, int Total, bool UniqueTable, bool NewMatchingTabSelected);
+    string Supplier, int Total, bool UniqueTable, bool NewMatchingTabSelected, string TableClass);
 
 internal interface IGingerBaselineProofs
 {
@@ -92,17 +130,11 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         CheckActive(budget);
         var process = platform.ProcessSample(target.ProcessId, budget);
         CheckActive(budget);
-        if (process is not { HasReadCapacity: true } || process.ProcessId != target.ProcessId ||
-            process.Started != target.Started || process.Is32Bit != target.Is32Bit ||
-            !string.Equals(process.ImageName, "Ginger4.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        if (process is null || !process.Matches(target)) return null;
 
         var window = platform.WindowSample(process, target.Table, budget);
         CheckActive(budget);
-        if (window is not { HasFocus: true, Child: true,
-                TableVisible: true, TableEnabled: true } || window.Main != target.Main ||
-            window.Table != target.Table || window.MainPid != process.ProcessId || window.TablePid != process.ProcessId ||
-            !ValidText(window.TableClass))
-            return null;
+        if (window is null || !window.Matches(target)) return null;
         return new(new(process.ProcessId, process.Started, window.Main, window.Table, process.Is32Bit),
             window.TableClass, window.HasFocus, process.HasReadCapacity);
     }
@@ -116,11 +148,6 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         return access is { SessionLockHeld: true, CanRead: true, CanMatch: false, CanWrite: false } &&
             access.Probe == probe && access.Target == measured && access.LeaseId != Guid.Empty ? access : null;
     }
-
-    private static bool ValidText(string value) =>
-        !string.IsNullOrWhiteSpace(value) && value.Length <= 512 &&
-        !value.Trim().Equals("(null)", StringComparison.OrdinalIgnoreCase) &&
-        !value.Any(c => char.IsControl(c) || c is '\uFEFF' or '\u2028' or '\u2029');
 
     private GingerBaselineObservation? Check(GingerProbeBudget budget)
     {
@@ -136,7 +163,8 @@ internal sealed class GingerBaselineObserver(GingerObservedTarget target, IGinge
         var view = proofs.ReadView(probe);
         CheckActive(budget);
         if (view is not { UniqueTable: true, NewMatchingTabSelected: true, Total: >= 1 and <= 500 } ||
-            view.Probe != probe || view.Target != measured || !ValidText(view.Document) || !ValidText(view.Supplier))
+            view.Probe != probe || view.Target != measured || view.TableClass != before.Class ||
+            !GingerEvidenceText.Valid(view.Document) || !GingerEvidenceText.Valid(view.Supplier))
             return null;
         if (Measure(budget) != before || Access(measured, budget)?.LeaseId != access.LeaseId) return null;
 

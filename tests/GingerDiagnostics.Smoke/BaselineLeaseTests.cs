@@ -226,7 +226,7 @@ internal static class BaselineLeaseTests
             var proofs = new GingerBaselineProofs(f.Lease, p =>
             {
                 calls++;
-                return new(p, f.Target, "500", "Test", 500, true, true);
+                return new(p, f.Target, "500", "Test", 500, true, true, "Grid");
             });
             if (fault != "unapproved" && proofs.ReadAccess(new(budget)) is null)
                 throw new Exception("Missing access before view");
@@ -273,6 +273,24 @@ internal static class BaselineLeaseTests
 
     private static void Observer()
     {
+        foreach (bool close in new[] { true, false })
+        foreach (string step in new[] { "D", "DT", "DTG", "DTGT", "DTGTD" })
+        {
+            using var f = new Fixture();
+            var platform = new BaselineObserverTests.Source();
+            var fields = new BaselineViewTests.Source(f.Target);
+            fields.OnStep = (at, _) =>
+            {
+                if (at != step) return;
+                if (close) f.Lease.Dispose();
+                else f.Revocation.Cancel();
+            };
+            var reader = new GingerBaselineView(f.Target, fields);
+            var observer = new GingerBaselineObserver(f.Target, platform, new GingerBaselineProofs(f.Lease, reader.ReadView));
+            if (observer.Inspect(Limit, default) is not null || fields.Steps != step || f.Calls != 1)
+                throw new Exception("View continued after access ended");
+            f.Refused();
+        }
         using (var f = new Fixture())
         {
             var source = new BaselineObserverTests.Source();
